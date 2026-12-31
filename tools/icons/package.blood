@@ -1,0 +1,12 @@
+/// Build-time tool: rasterises the selected Lucide icons (ISC, see third_party/lucide/LICENSE)
+/// with pkg/svg and emits `core/icon_masks.blood` (base64 alpha masks) so the app ships
+/// consistent vector icons without a runtime SVG dependency.
+Package {
+    name: "gen_icons"
+    version: "0.1.0"
+    entry: "gen_icons.main"
+    caps: [.Fs, .Stdio]
+    deps: [
+        Dep { name: "svg", source: .Blood },
+    ]
+}

@@ -1,0 +1,14 @@
+#!/bin/sh
+# BLOOD_CC wrapper for the native Linux (pkg/ui desktop) build: enables the
+# wgpu-native v29 renderer.
+#
+# Install wgpu-native v29 under /usr/local:
+#   /usr/local/include/webgpu/{webgpu.h,wgpu.h}
+#   /usr/local/lib/libwgpu_native.a
+# Keep only the static archive there: the ui package links `-lwgpu_native`, so
+# a .so beside it would be preferred and the binary would need it at run time.
+# The ui package already passes -I/usr/local/include and -L/usr/local/lib.
+set -eu
+cc="${BLOOD_LINUX_CC:-clang-19}"
+if ! command -v "$cc" >/dev/null 2>&1; then cc=clang; fi
+exec "$cc" -DUI_LINUX_HAS_WGPU=1 "$@"

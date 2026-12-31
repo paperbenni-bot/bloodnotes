@@ -1,0 +1,50 @@
+/// Android NativeActivity package: the C23 host and the Blood UI compile into one cdylib.
+Package {
+    name: "bn_android"
+    version: "0.1.0"
+    entry: "bnapp.main"
+    deps: [
+        Dep { name: "bncore", source: .Path { path: "../core" } },
+        Dep {
+            name: "ui"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "blood_android_open",
+            "blood_android_close",
+            "blood_android_event",
+            "blood_android_snapshot",
+            "blood_android_update_check",
+            "blood_android_update_manual_check",
+            "blood_android_update_install",
+            "blood_android_update_status",
+            "blood_android_open_url",
+            "Java_io_github_paperbennibot_bloodnotes_UpdateBridge_nativeStatus",
+            "blood_android_store_load",
+            "blood_android_store_save",
+            "blood_android_storage_has_folder",
+            "blood_android_storage_pick",
+            "blood_android_storage_list",
+            "blood_android_storage_write",
+        ]
+        common: Link {
+            c_sources: [
+                "android/host/native_activity.c",
+                "android/host/vulkan_android.c",
+                "android/host/vulkan_text_android.c",
+                "android/host/text_android.c",
+                "android/host/text_atlas_android.c",
+                "android/host/bootstrap_android.c",
+            ]
+            include_dirs: ["android"]
+            c_flags: ["-std=c23"]
+            libs: ["android", "log", "m", "dl"]
+        }
+    }
+}

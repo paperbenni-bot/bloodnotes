@@ -1,0 +1,242 @@
+/// Linux auto-updater: checks the latest GitHub release in the background, downloads
+/// the `bloodnotes-linux-x86_64` asset next to the cache directory, and replaces the
+/// running binary when the Install button is pressed. `BLOODNOTES_UPDATE_API` can point
+/// at a mirror (or a local test server) instead of the GitHub API.
+namespace bnupd
+
+pub const API_URL: str = "https://api.github.com/repos/paperbenni-bot/bloodnotes/releases/latest"
+pub const ASSET_NAME: str = "bloodnotes-linux-x86_64"
+const STATUS_FILE: str = "update-status"
+const REQUEST_FILE: str = "update-request"
+const DOWNLOAD_FILE: str = "bloodnotes-linux-x86_64.update"
+const MAX_ASSET_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+
+@derive(std.Json)
+struct ReleaseAsset {
+    name: str = ""
+    browser_download_url: str = ""
+}
+
+@derive(std.Json)
+struct Release {
+    tag_name: str = ""
+    assets: Vec<ReleaseAsset> = []
+}
+
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    let base = std.sys.cache_dir() ?? "/tmp"
+    std.path.join(base, "bloodnotes")
+}
+
+fn ensure_cache_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    let dir = cache_dir()
+    let _ = try { std.sys.Fs.create_dir(dir)?; true } catch { std.sys.IoError { .. } => false }
+    dir
+}
+
+pub fn status_path(dir: str) -> str { std.path.join(dir, STATUS_FILE) }
+fn request_path(dir: str) -> str { std.path.join(dir, REQUEST_FILE) }
+pub fn download_path(dir: str) -> str { std.path.join(dir, DOWNLOAD_FILE) }
+
+pub fn api_url() -> str needs { std.sys.Env } {
+    let raw = std.os.env_bytes("BLOODNOTES_UPDATE_API") ?? std.bytes.Bytes.new()
+    let custom = raw.into_str_lossy()
+    if custom.len() > 0u64 { custom } else { API_URL }
+}
+
+fn write_status(dir: str, stage: u64, tag: str) needs { std.sys.Fs } {
+    let line = "$stage $tag\n"
+    let _ = try { std.sys.Fs.write_atomic(status_path(dir), std.bytes.of_str(line))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn reset_status(dir: str) needs { std.sys.Fs } {
+    write_status(dir, bn.UPDATE_NONE, "")
+    write_request(dir, 0u64)
+}
+
+/// Read `(stage, tag)` from the status file; `(0, "")` when missing or unreadable.
+pub fn read_status(dir: str) -> (u64, str) needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded(status_path(dir), 128u64)? } catch { std.sys.IoError { .. } => return (0u64, "") }
+    let text = try { raw.into_str()? } catch { std.Malformed { .. } => return (0u64, "") }
+    if text.len() == 0u64 { return (0u64, "") }
+    let first = text.byte(0u64)
+    let stage: u64 = if first >= 48u8 && first <= 57u8 { (first - 48u8).to_u64() } else { 0u64 }
+    let parts = text.split(" ")
+    let tag = if parts.len() >= 2u64 { "${std.text.trim_end(parts[1])}" } else { "" }
+    (stage, tag)
+}
+
+fn write_request(dir: str, value: u64) needs { std.sys.Fs } {
+    let line = "$value\n"
+    let _ = try { std.sys.Fs.write_atomic(request_path(dir), std.bytes.of_str(line))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn read_request(dir: str) -> u64 needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded(request_path(dir), 16u64)? } catch { std.sys.IoError { .. } => return 0u64 }
+    let text = try { raw.into_str()? } catch { std.Malformed { .. } => return 0u64 }
+    if text.len() > 0u64 && text.byte(0u64) == 49u8 { 1u64 } else { 0u64 }
+}
+
+/// Queue an immediate manual check and mark the status file as checking.
+pub fn request_manual(dir: str) needs { std.sys.Fs } {
+    write_request(dir, 1u64)
+    write_status(dir, bn.UPDATE_CHECKING, "")
+}
+
+fn fetch_release(api: str) -> Option<Release> needs { http.Client } {
+    let req = http.ClientRequest.get(api)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 5_000u64
+            headers_ms: 10_000u64
+            total_ms: 15_000u64
+            idle_ms: 10_000u64
+        })
+        .with_max_response_bytes(512u64 * 1024u64)
+    let resp = try { http.execute_with_redirects(req, http.RedirectConfig {})? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => return .None }
+    if !resp.is_ok() { return .None }
+    let release: Release = try { resp.json<Release>()? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => return .None }
+    .Some(release)
+}
+
+fn asset_url(release: Release) -> str {
+    for i in 0..release.assets.len() {
+        if release.assets[i].name == ASSET_NAME { return "${release.assets[i].browser_download_url}" }
+    }
+    ""
+}
+
+/// Check the latest release and download its Linux asset. Automatic checks are silent
+/// when nothing is newer or the network fails; manual checks report those outcomes.
+fn check_and_download(dir: str, api: str, manual: bool) needs { http.Client, std.sys.Fs } {
+    let .Some(rel) = fetch_release(api) else {
+        if manual { write_status(dir, bn.UPDATE_FAILED, "") }
+        return
+    }
+    let tag = "${rel.tag_name}"
+    if !bn.version_newer(tag, bn.APP_VERSION) {
+        if manual { write_status(dir, bn.UPDATE_UP_TO_DATE, "") }
+        return
+    }
+    write_status(dir, bn.UPDATE_DOWNLOADING, tag)
+    let url = asset_url(rel)
+    if url.len() == 0u64 {
+        write_status(dir, bn.UPDATE_FAILED, tag)
+        return
+    }
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 10_000u64
+            headers_ms: 30_000u64
+            total_ms: 180_000u64
+            idle_ms: 30_000u64
+        })
+        .with_max_response_bytes(MAX_ASSET_BYTES)
+    let resp = try { http.execute_with_redirects(req, http.RedirectConfig {})? } catch {
+        http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
+            write_status(dir, bn.UPDATE_FAILED, tag)
+            return
+        }
+    }
+    if !resp.is_ok() || resp.body.len() < 4096u64 {
+        write_status(dir, bn.UPDATE_FAILED, tag)
+        return
+    }
+    let wrote = try { std.sys.Fs.write_atomic(download_path(dir), resp.body)?; true } catch { std.sys.IoError { .. } => false }
+    if wrote {
+        write_status(dir, bn.UPDATE_READY, tag)
+    } else {
+        write_status(dir, bn.UPDATE_FAILED, tag)
+    }
+}
+
+fn worker_sleep() -> bool needs { std.tasks.Tasks } {
+    try { std.tasks.sleep(std.time.millis(200i64))?; true } catch { std.tasks.Cancelled { .. } => false }
+}
+
+/// Long-lived background updater: one automatic check at startup, then a manual check
+/// whenever the UI writes a request file. Sleeps between checks so shutdown is quick.
+pub fn worker(dir: str, api: str) needs { http.Client, std.sys.Fs, std.tasks.Tasks } {
+    check_and_download(dir, api, false)
+    loop {
+        if !worker_sleep() { return }
+        if read_request(dir) != 0u64 {
+            write_request(dir, 0u64)
+            check_and_download(dir, api, true)
+        }
+    }
+}
+
+/// Refresh `s` from the background worker's status file. Final stages (ready, failed or
+/// up to date) do not poll until a new manual check switches back to checking.
+pub fn poll(mut s: bn.State) needs { std.sys.Env, std.sys.Fs } {
+    if s.update_dismissed { return }
+    if s.update_stage == bn.UPDATE_READY || s.update_stage == bn.UPDATE_FAILED
+        || s.update_stage == bn.UPDATE_UP_TO_DATE {
+        return
+    }
+    let dir = cache_dir()
+    let (stage, tag) = read_status(dir)
+    if stage == bn.UPDATE_NONE { return }
+    if stage == bn.UPDATE_CHECKING {
+        s.update_stage = bn.UPDATE_CHECKING
+        s.update_tag = ""
+        return
+    }
+    if stage == bn.UPDATE_UP_TO_DATE {
+        s.update_stage = bn.UPDATE_UP_TO_DATE
+        s.update_tag = ""
+        return
+    }
+    if stage == bn.UPDATE_FAILED && tag.len() == 0u64 {
+        s.update_stage = bn.UPDATE_FAILED
+        s.update_tag = ""
+        return
+    }
+    if tag.len() == 0u64 { return }
+    if stage == bn.UPDATE_READY && !bn.version_newer(tag, bn.APP_VERSION) { return }
+    s.update_stage = stage
+    s.update_tag = tag
+}
+
+/// Replace the running executable with the downloaded binary (atomic rename, mode 0755).
+pub fn install(dir: str) -> bool needs { std.os.Libc, std.sys.Fs } {
+    let path = download_path(dir)
+    let data = try { std.sys.Fs.read_regular_bounded(path, MAX_ASSET_BYTES)? } catch { std.sys.IoError { .. } => return false }
+    if data.len() < 4096u64 { return false }
+    let exe = try { std.os.self_path()? } catch { std.os.Errno { .. } => return false }
+    let bytes = data.into_vec()
+    let ok = try {
+        std.os.replace_file_bytes_with_mode(std.bytes.of_str(exe), bytes, std.os.Durability.Synced, 0o755u32)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+    if !ok { return false }
+    let _ = try { std.os.unlink(path)?; true } catch { std.os.Errno { .. } => false }
+    true
+}
+
+/// Start the newly installed executable in its own session so it outlives this process.
+pub fn spawn_self(exe: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(exe)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: .Null
+        own_group: false
+        reset_sigpipe: false
+        detached: true
+    }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { std.sys.IoError { .. } => return false }
+    match std.sys.IoChild.detach(move child) {
+        std.Result.Ok { value } => {
+            let _ = value
+            true
+        }
+        std.Result.Err { error: std.sys.IoDetachError { child: leftover, error } } => {
+            std.sys.IoChild.abort(move leftover)
+            let _ = error
+            false
+        }
+    }
+}

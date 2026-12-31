@@ -1,0 +1,243 @@
+/// Host tests for the notebook model, vector ink state machine, undo/redo and agent scripts.
+namespace bn
+
+fn new_editor() -> State {
+    let s = State.new()
+    s.view_w = 411.0
+    s.view_h = 860.0
+    fire(mut s, Msg.CreateNotebook(TEMPLATE_RULED))
+    s
+}
+
+fn draw_line(mut s: State, x0: f32, y0: f32, x1: f32, y1: f32) {
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: x0, y: y0, p: 0.4, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Move { x: x1, y: y1, p: 0.8, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Release)
+}
+
+fn page_of(s: State) -> Page {
+    let .Some((ni, pi)) = s.page_slot() else { return Page {} }
+    s.doc.notebooks[ni].pages[pi].clone()
+}
+
+test "creating a notebook opens the editor with one ruled page and saves" {
+    let s = new_editor()
+    assert s.screen == SCREEN_EDITOR
+    assert s.doc.notebooks.len() == 1u64
+    assert s.doc.notebooks[0].pages.len() == 1u64
+    assert s.doc.notebooks[0].template == TEMPLATE_RULED
+    assert s.doc.notebooks[0].title == "Untitled notebook"
+    assert s.save_requested
+    assert s.dirty
+    fire(mut s, Msg.Back)
+    assert s.screen == SCREEN_HOME
+    assert s.open_id == 0u64
+}
+
+test "pen capture stores pressure points and undo/redo restores the page" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 120.0, 260.0, 180.0)
+    let p = page_of(s)
+    assert p.strokes.len() == 1u64
+    assert p.strokes[0].tool == TOOL_PEN
+    assert p.strokes[0].points.len() == 2u64
+    assert p.strokes[0].points[0].p == 0.4
+    assert p.strokes[0].points[1].p == 0.8
+    assert s.undo.len() == 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 0u64
+    assert s.redo.len() == 1u64
+    fire(mut s, Msg.Redo)
+    assert page_of(s).strokes.len() == 1u64
+    assert s.undo.len() == 1u64
+}
+
+test "tiny moves are filtered and a single tap becomes a dot stroke" {
+    let s = new_editor()
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Move { x: 100.1, y: 100.1, p: 0.5, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Release)
+    let p = page_of(s)
+    assert p.strokes.len() == 1u64
+    assert p.strokes[0].points.len() == 1u64
+}
+
+test "highlighter uses its own palette and tool tag" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
+    fire(mut s, Msg.SetColor(2u64))
+    assert s.hl_color == palette_color(TOOL_HIGHLIGHT, 2u64)
+    draw_line(mut s, 80.0, 200.0, 400.0, 200.0)
+    let p = page_of(s)
+    assert p.strokes[0].tool == TOOL_HIGHLIGHT
+    assert p.strokes[0].color == 0xBFDBFEu32
+    assert p.strokes[0].size == HL_SIZES[1]
+}
+
+test "eraser removes whole strokes, supports undo, and ignores misses" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 140.0, 100.0)
+    draw_line(mut s, 300.0, 300.0, 340.0, 300.0)
+    assert page_of(s).strokes.len() == 2u64
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    // miss: no undo entry, no change
+    fire(mut s, Msg.Press { mode: GESTURE_ERASE, x: 600.0, y: 700.0, p: 0.5, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 2u64
+    assert s.undo.len() == 2u64
+    fire(mut s, Msg.Press { mode: GESTURE_ERASE, x: 120.0, y: 102.0, p: 0.5, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 1u64
+    assert s.undo.len() == 3u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 2u64
+}
+
+test "page navigation and adding pages keep ink per page" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 100.0)
+    fire(mut s, Msg.AddPage)
+    assert s.page_ix == 1u64
+    assert s.doc.notebooks[0].pages.len() == 2u64
+    draw_line(mut s, 100.0, 100.0, 220.0, 140.0)
+    draw_line(mut s, 100.0, 160.0, 260.0, 180.0)
+    assert page_of(s).strokes.len() == 2u64
+    fire(mut s, Msg.PrevPage)
+    assert s.page_ix == 0u64
+    assert page_of(s).strokes.len() == 1u64
+    fire(mut s, Msg.NextPage)
+    assert page_of(s).strokes.len() == 2u64
+    // Undo history is per page and starts clean after navigation.
+    assert s.undo.len() == 0u64
+}
+
+test "zoom clamps and resets pan when back at fit" {
+    let s = new_editor()
+    fire(mut s, Msg.ZoomIn)
+    assert s.zoom > 1.0
+    fire(mut s, Msg.ZoomOut)
+    assert s.zoom == 1.0
+    assert s.pan_x == 0.0 && s.pan_y == 0.0
+    for i in 0..20u64 { fire(mut s, Msg.ZoomIn) }
+    assert s.zoom <= ZOOM_MAX
+    fire(mut s, Msg.ZoomReset)
+    assert s.zoom == 1.0
+}
+
+test "document JSON round-trips notebooks, pages and stroke samples" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 150.0)
+    fire(mut s, Msg.AddPage)
+    draw_line(mut s, 150.0, 200.0, 250.0, 250.0)
+    let json = doc_json(s.doc)
+    assert doc_from_bytes(std.bytes.of_str(json)) is .Some(_)
+    let back = doc_from_bytes(std.bytes.of_str(json)) ?? Doc {}
+    assert back.notebooks.len() == 1u64
+    assert back.notebooks[0].pages.len() == 2u64
+    assert back.notebooks[0].pages[0].strokes.len() == 1u64
+    assert back.notebooks[0].pages[1].strokes.len() == 1u64
+    assert back.notebooks[0].pages[0].strokes[0].points.len() == 2u64
+    let s2 = State.new()
+    assert apply_doc_bytes(mut s2, std.bytes.of_str(json))
+    assert s2.doc.notebooks[0].pages[1].strokes[0].points[0].x == 150.0
+}
+
+test "malformed JSON is ignored instead of wiping the document" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 150.0)
+    assert !apply_doc_bytes(mut s, std.bytes.of_str("{not json"))
+    assert s.doc.notebooks.len() == 1u64
+    assert s.screen == SCREEN_EDITOR
+}
+
+test "demo states seed notebooks and open the right one" {
+    let s = State.new()
+    load_demo(mut s, "editor")
+    assert s.screen == SCREEN_EDITOR
+    assert s.doc.notebooks.len() == 3u64
+    assert s.doc.notebooks[0].title == "Lecture notes"
+    assert s.doc.notebooks[0].pages.len() == 2u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() > 10u64
+    assert s.page_slot() is .Some((0u64, 0u64))
+    load_demo(mut s, "home")
+    assert s.screen == SCREEN_HOME
+    assert s.open_id == 0u64
+    load_demo(mut s, "empty")
+    assert s.doc.notebooks.len() == 0u64
+}
+
+test "agent script creates, draws, erases, undoes and reports state" {
+    let s = State.new()
+    s.view_w = 411.0
+    s.view_h = 860.0
+    run_script(mut s, "demo empty; new dots; title Field notes; tool pen; color 1; stroke 0.2,0.3,0.6 0.5,0.4,0.8 0.7,0.5,0.4; tool eraser; erase 0.2,0.3; undo")
+    assert s.screen == SCREEN_EDITOR
+    assert s.doc.notebooks[0].title == "Field notes"
+    assert s.doc.notebooks[0].template == TEMPLATE_DOTS
+    assert page_of(s).strokes.len() == 1u64
+    let st = page_of(s).strokes[0]
+    assert st.points.len() == 3u64
+    assert st.color == 0x2F5BFFu32
+    assert st.points[1].p == 0.8
+    run_script(mut s, "undo; stroke 0.1,0.1,0.5 0.2,0.2,0.5")
+    assert page_of(s).strokes.len() == 1u64
+    // A fresh stroke clears the redo branch, so redo is a no-op now.
+    run_script(mut s, "redo")
+    assert page_of(s).strokes.len() == 1u64
+}
+
+test "version comparison parses release tags" {
+    assert version_newer("v0.2.0", "0.1.0")
+    assert !version_newer("v0.1.0", "0.1.0")
+    assert version_newer("0.1.10", "0.1.9")
+    assert !version_newer("nightly", "0.1.0")
+    assert parse_version("v1.2.3") == .Some((1u64, 2u64, 3u64))
+    assert parse_version("1.2") is .None
+}
+
+test "sync file names are readable slugs with the notebook id" {
+    assert slugify("Lecture notes!") == "lecture-notes"
+    assert slugify("  ??  ") == "notebook"
+    assert filename_for("My Ideas", 7u64) == "my-ideas-7.bnote"
+    let s = new_editor()
+    assert s.doc.notebooks[0].file == "untitled-notebook-1.bnote"
+    fire(mut s, Msg.AddPage)
+    draw_line(mut s, 100.0, 100.0, 200.0, 100.0)
+    let json = notebook_json(s.doc.notebooks[0])
+    assert notebook_from_bytes(std.bytes.of_str(json)) is .Some(_)
+    let nb = notebook_from_bytes(std.bytes.of_str(json)) ?? Notebook {}
+    assert nb.pages.len() == 2u64
+    assert nb.pages[0].strokes.len() == 0u64
+    assert nb.pages[1].strokes.len() == 1u64
+    assert nb.file == "untitled-notebook-1.bnote"
+}
+
+test "folder entries build a library, override file names and repair duplicate ids" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 120.0)
+    let json = notebook_json(s.doc.notebooks[0])
+    let entries: [FolderNote; 3] = [
+        FolderNote { file: "alpha.bnote", content: json.clone() },
+        FolderNote { file: "copy.bnote", content: json.clone() },
+        FolderNote { file: "broken.bnote", content: "not json" },
+    ]
+    let d = doc_from_folder_notes(entries, 0u64)
+    assert d.notebooks.len() == 2u64
+    assert d.notebooks[0].file == "alpha.bnote"
+    assert d.notebooks[1].file == "copy.bnote"
+    assert d.notebooks[1].id != d.notebooks[0].id
+    assert d.next_id > d.notebooks[1].id
+    assert doc_from_folder_json("[{\"file\":\"a.bnote\",\"content\":\"{}\"}]", 0u64) is .Some(_)
+    let d2 = doc_from_folder_json("[{\"file\":\"a.bnote\",\"content\":\"{}\"}]", 0u64) ?? Doc {}
+    assert d2.notebooks.len() == 0u64
+    let rendered = notebook_json(d.notebooks[0])
+    assert notebook_from_bytes(std.bytes.of_str(rendered)) is .Some(_)
+}
+
+test "choose folder and refresh folder set host requests" {
+    let s = State.new()
+    fire(mut s, Msg.ChooseFolder)
+    assert s.folder_requested
+    fire(mut s, Msg.RefreshFolder)
+    assert s.folder_refresh_requested
+}

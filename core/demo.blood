@@ -1,0 +1,241 @@
+/// Seeded sample notebooks and named demo states for screenshots, Linux preview and agents.
+namespace bn
+
+fn add_stroke(mut page: Page, tool: u8, color: u32, size: f32, move pts: Vec<Pt>) {
+    page.strokes.push(Stroke { tool, color, size, points: move pts })
+}
+
+/// A cursive-looking word built from smooth hemicycles, with pressure swelling on the upstroke.
+fn hand_word(mut page: Page, x0: f32, y0: f32, chars: u64, chw: f32, amp: f32, color: u32, size: f32) {
+    let pts: Vec<Pt> = []
+    let pi: f32 = 3.14159265
+    let x = x0
+    for c in 0..chars {
+        let cur = y0 + amp * 0.16 * std.f32.sin(c.to_f32() * 1.7)
+        for k in 0..5u64 {
+            let u = k.to_f32() / 4.0
+            let s = std.f32.sin(u * pi)
+            pts.push(Pt { x: x + u * chw * 0.56, y: cur - amp * s, p: 0.30 + 0.5 * s })
+        }
+        for k in 1..5u64 {
+            let u = k.to_f32() / 4.0
+            let s = std.f32.sin(u * pi)
+            pts.push(Pt { x: x + chw * 0.56 + u * chw * 0.44, y: cur - amp * 0.42 * s, p: 0.62 - 0.22 * u })
+        }
+        x += chw
+    }
+    add_stroke(mut page, TOOL_PEN, color, size, move pts)
+}
+
+fn hand_line(mut page: Page, x0: f32, y0: f32, words: u64, chars: u64, chw: f32, amp: f32, color: u32, size: f32) {
+    let x = x0
+    let pi: f32 = 3.14159265
+    for w in 0..words {
+        let n = chars + (w * 3u64 + 1u64) % 4u64
+        hand_word(mut page, x, y0 + 1.5 * std.f32.sin(w.to_f32() * 1.3 + pi * 0.25), n, chw, amp, color, size)
+        x += n.to_f32() * chw + chw * 0.72
+    }
+}
+
+fn hand_bar(mut page: Page, x0: f32, x1: f32, y: f32, color: u32, size: f32) {
+    let pts: Vec<Pt> = []
+    let n: u64 = 14u64
+    for k in 0..=n {
+        let u = k.to_f32() / n.to_f32()
+        pts.push(Pt { x: x0 + (x1 - x0) * u, y: y + 1.6 * std.f32.sin(u * 7.0), p: 0.5 })
+    }
+    add_stroke(mut page, TOOL_HIGHLIGHT, color, size, move pts)
+}
+
+fn hand_rule(mut page: Page, x0: f32, y0: f32, x1: f32, y1: f32, color: u32, size: f32) {
+    let pts: Vec<Pt> = []
+    for k in 0..=10u64 {
+        let u = k.to_f32() / 10.0
+        pts.push(Pt { x: x0 + (x1 - x0) * u, y: y0 + (y1 - y0) * u + 1.1 * std.f32.sin(u * 6.0), p: 0.55 })
+    }
+    add_stroke(mut page, TOOL_PEN, color, size, move pts)
+}
+
+fn hand_bullet(mut page: Page, x: f32, y: f32, color: u32) {
+    add_stroke(mut page, TOOL_PEN, color, 5.0, [Pt { x, y, p: 0.7 }])
+}
+
+fn seed_lecture_p1(mut page: Page) {
+    let ink: u32 = 0x23262D
+    hand_bar(mut page, 58.0, 326.0, 116.0, 0xFFE066, 19.0)
+    hand_word(mut page, 64.0, 128.0, 7u64, 32.0, 27.0, ink, 4.8)
+    hand_word(mut page, 318.0, 128.0, 4u64, 32.0, 27.0, ink, 4.8)
+    hand_rule(mut page, 314.0, 152.0, 448.0, 148.0, 0x2F5BFF, 3.2)
+    hand_line(mut page, 68.0, 230.0, 3u64, 4u64, 22.0, 15.0, ink, 3.3)
+    hand_line(mut page, 68.0, 264.0, 3u64, 5u64, 22.0, 15.0, ink, 3.3)
+    hand_bar(mut page, 60.0, 352.0, 289.0, 0xA7F3D0, 21.0)
+    hand_line(mut page, 68.0, 298.0, 3u64, 4u64, 22.0, 15.0, ink, 3.3)
+    hand_line(mut page, 68.0, 332.0, 2u64, 5u64, 22.0, 15.0, ink, 3.3)
+
+    hand_word(mut page, 68.0, 402.0, 6u64, 26.0, 17.0, 0x2F5BFF, 3.6)
+    hand_rule(mut page, 68.0, 420.0, 224.0, 420.0, 0x2F5BFF, 2.4)
+    hand_bullet(mut page, 74.0, 452.0, 0x1F9D63)
+    hand_line(mut page, 92.0, 458.0, 3u64, 5u64, 21.0, 13.0, ink, 3.1)
+    hand_bullet(mut page, 74.0, 488.0, 0x1F9D63)
+    hand_line(mut page, 92.0, 494.0, 2u64, 5u64, 21.0, 13.0, ink, 3.1)
+    hand_bullet(mut page, 74.0, 524.0, 0x1F9D63)
+    hand_line(mut page, 92.0, 530.0, 3u64, 4u64, 21.0, 13.0, ink, 3.1)
+
+    // A quick triangle sketch in the lower right with an orange accent.
+    hand_rule(mut page, 390.0, 582.0, 506.0, 582.0, 0x8E4EC6, 3.4)
+    hand_rule(mut page, 506.0, 582.0, 452.0, 500.0, 0x8E4EC6, 3.4)
+    hand_rule(mut page, 452.0, 500.0, 390.0, 582.0, 0x8E4EC6, 3.4)
+    hand_rule(mut page, 428.0, 636.0, 476.0, 620.0, 0xF76B15, 3.0)
+    hand_rule(mut page, 476.0, 620.0, 458.0, 616.0, 0xF76B15, 3.0)
+    hand_rule(mut page, 476.0, 620.0, 470.0, 637.0, 0xF76B15, 3.0)
+}
+
+fn seed_lecture_p2(mut page: Page) {
+    let ink: u32 = 0x23262D
+    hand_word(mut page, 68.0, 126.0, 7u64, 27.0, 21.0, ink, 4.2)
+    hand_rule(mut page, 64.0, 146.0, 260.0, 146.0, 0xE5484D, 3.0)
+    hand_line(mut page, 68.0, 222.0, 3u64, 4u64, 22.0, 15.0, ink, 3.3)
+    hand_line(mut page, 68.0, 256.0, 3u64, 5u64, 22.0, 15.0, ink, 3.3)
+    hand_bar(mut page, 60.0, 280.0, 315.0, 0xBFDBFE, 21.0)
+    hand_line(mut page, 68.0, 324.0, 3u64, 4u64, 22.0, 15.0, ink, 3.3)
+    hand_line(mut page, 68.0, 358.0, 3u64, 4u64, 22.0, 15.0, ink, 3.3)
+    hand_line(mut page, 68.0, 392.0, 2u64, 5u64, 22.0, 15.0, ink, 3.3)
+}
+
+fn seed_reading(mut page: Page) {
+    let ink: u32 = 0x23262D
+    hand_word(mut page, 72.0, 118.0, 7u64, 28.0, 23.0, ink, 4.4)
+    hand_rule(mut page, 70.0, 138.0, 250.0, 138.0, 0xE07A4F, 3.0)
+    hand_bar(mut page, 64.0, 420.0, 232.0, 0xFBCFE8, 20.0)
+    hand_line(mut page, 72.0, 242.0, 3u64, 4u64, 22.0, 14.0, ink, 3.2)
+    hand_line(mut page, 72.0, 276.0, 3u64, 5u64, 22.0, 14.0, ink, 3.2)
+    hand_line(mut page, 72.0, 344.0, 3u64, 4u64, 22.0, 14.0, ink, 3.2)
+    hand_line(mut page, 72.0, 378.0, 2u64, 5u64, 22.0, 14.0, ink, 3.2)
+    // margin note in teal with an arrow
+    hand_word(mut page, 400.0, 456.0, 4u64, 22.0, 14.0, 0x1F9D63, 3.0)
+    hand_rule(mut page, 398.0, 474.0, 456.0, 518.0, 0x1F9D63, 2.8)
+    hand_rule(mut page, 456.0, 518.0, 442.0, 512.0, 0x1F9D63, 2.8)
+    hand_rule(mut page, 456.0, 518.0, 455.0, 501.0, 0x1F9D63, 2.8)
+}
+
+fn seed_project(mut page: Page) {
+    let ink: u32 = 0x23262D
+    hand_bar(mut page, 58.0, 290.0, 112.0, 0xBFDBFE, 20.0)
+    hand_word(mut page, 66.0, 124.0, 7u64, 30.0, 25.0, ink, 4.6)
+    hand_word(mut page, 66.0, 176.0, 5u64, 24.0, 18.0, 0x8E4EC6, 3.5)
+    let ys: [f32; 4] = [236.0, 300.0, 364.0, 428.0]
+    for k in 0..4u64 {
+        let y = ys[k]
+        // little hand-drawn checkbox
+        hand_rule(mut page, 68.0, y - 14.0, 86.0, y - 15.0, 0x4C5BF5, 2.6)
+        hand_rule(mut page, 86.0, y - 15.0, 86.0, y + 2.0, 0x4C5BF5, 2.6)
+        hand_rule(mut page, 86.0, y + 2.0, 68.0, y + 2.0, 0x4C5BF5, 2.6)
+        hand_rule(mut page, 68.0, y + 2.0, 68.0, y - 14.0, 0x4C5BF5, 2.6)
+        if k == 1u64 {
+            hand_rule(mut page, 74.0, y - 5.0, 84.0, y - 14.0, 0x1F9D63, 3.2)
+            hand_rule(mut page, 84.0, y - 14.0, 94.0, y + 3.0, 0x1F9D63, 3.2)
+        }
+        hand_line(mut page, 114.0, y, 3u64, 4u64, 21.0, 14.0, ink, 3.2)
+    }
+}
+
+fn set_title(mut s: State, id: u64, move title: str) {
+    if notebook_index(s.doc, id) is .Some(i) { s.doc.notebooks[i].title = title }
+}
+
+/// Three sample notebooks so the library and editor demos look lived-in.
+pub fn seed_demo_doc(mut s: State) -> u64 {
+    let t0: u64 = 1_767_200_000_000_000_000u64
+    let id1 = add_notebook(mut s.doc, TEMPLATE_RULED, t0)
+    set_title(mut s, id1, "Lecture notes")
+    if notebook_index(s.doc, id1) is .Some(i) {
+        seed_lecture_p1(mut s.doc.notebooks[i].pages[0])
+        let at = add_page(mut s.doc.notebooks[i], 0u64, t0 + 1000u64)
+        seed_lecture_p2(mut s.doc.notebooks[i].pages[at])
+    }
+    let id2 = add_notebook(mut s.doc, TEMPLATE_DOTS, t0 + 2000u64)
+    set_title(mut s, id2, "Reading journal")
+    if notebook_index(s.doc, id2) is .Some(i) {
+        seed_reading(mut s.doc.notebooks[i].pages[0])
+    }
+    let id3 = add_notebook(mut s.doc, TEMPLATE_GRID, t0 + 4000u64)
+    set_title(mut s, id3, "Project ideas")
+    if notebook_index(s.doc, id3) is .Some(i) {
+        seed_project(mut s.doc.notebooks[i].pages[0])
+    }
+    id1
+}
+
+/// Reset document/editor state while keeping host capabilities (icons, safe areas, updater).
+pub fn reset_doc_state(mut s: State) {
+    s.doc = Doc {}
+    s.screen = SCREEN_HOME
+    s.open_id = 0u64
+    s.page_ix = 0u64
+    s.tool = TOOL_PEN
+    s.pen_color = 0x23262D
+    s.hl_color = 0xFFE066
+    s.size_ix = 1u8
+    s.zoom = 1.0
+    s.pan_x = 0.0
+    s.pan_y = 0.0
+    s.pressure = 0.55
+    s.tool_kind = TOOLKIND_UNKNOWN
+    s.gesture = GESTURE_NONE
+    s.current = Stroke {}
+    s.pending_page = Page {}
+    s.pending_valid = false
+    s.undo.clear()
+    s.redo.clear()
+    s.dirty = false
+    s.save_requested = false
+}
+
+/// Load a named demo state. `home`/`templates` seed sample notebooks; `editor` opens
+/// "Lecture notes"; `grid`/`dots` open the other seeded notebooks; `empty` is a blank library.
+pub fn load_demo(mut s: State, name: str) {
+    reset_doc_state(mut s)
+    if name == "folder" {
+        s.folder_ready = false
+        s.folder_label = ""
+        s.screen = SCREEN_HOME
+        return
+    }
+    s.folder_ready = true
+    if s.folder_label.len() == 0u64 { s.folder_label = "~/Bloodnotes" }
+    if name == "empty" {
+        return
+    }
+    let first = seed_demo_doc(mut s)
+    if name == "templates" {
+        s.screen = SCREEN_TEMPLATES
+    } else if name == "editor" || name == "pen" {
+        open_notebook(mut s, first)
+    } else if name == "highlight" {
+        open_notebook(mut s, first)
+        s.tool = TOOL_HIGHLIGHT
+    } else if name == "eraser" {
+        open_notebook(mut s, first)
+        s.tool = TOOL_ERASER
+    } else if name == "zoom" {
+        open_notebook(mut s, first)
+        s.zoom = 1.6
+        s.pan_x = 40.0
+        s.pan_y = -60.0
+    } else if name == "page2" {
+        open_notebook(mut s, first)
+        fire(mut s, Msg.NextPage)
+    } else if name == "grid" {
+        if notebook_index(s.doc, 3u64) is .Some(i) {
+            let id = s.doc.notebooks[i].id
+            open_notebook(mut s, id)
+        }
+    } else if name == "dots" {
+        if notebook_index(s.doc, 2u64) is .Some(i) {
+            let id = s.doc.notebooks[i].id
+            open_notebook(mut s, id)
+        }
+    } else {
+        s.screen = SCREEN_HOME
+    }
+}

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Builds the VitePress site into dist/site/ plus version.json for GitHub Pages.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+manifest=app/AndroidManifest.xml
+version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$manifest" | head -1)
+code=$(sed -n 's/.*android:versionCode="\([^"]*\)".*/\1/p' "$manifest" | head -1)
+[ -n "$version" ] && [ -n "$code" ] || { echo "could not read version from $manifest" >&2; exit 1; }
+
+if [ ! -x site/node_modules/.bin/vitepress ]; then
+  echo "site dependencies are missing; run: npm ci --prefix site" >&2
+  exit 1
+fi
+
+repo="https://github.com/paperbenni-bot/bloodnotes"
+export SITE_BASE="${SITE_BASE:-/bloodnotes/}"
+npm --prefix site run build
+
+rm -rf dist/site
+mkdir -p dist/site
+cp -R site/.vitepress/dist/. dist/site/
+cp -R screenshots/. dist/site/screenshots/
+
+cat > dist/site/version.json <<JSON
+{
+  "version": "$version",
+  "versionCode": $code,
+  "tag": "v$version",
+  "release_url": "$repo/releases/tag/v$version",
+  "releases_url": "$repo/releases",
+  "assets": {
+    "android_apk": "$repo/releases/latest/download/bloodnotes.apk",
+    "linux_x86_64": "$repo/releases/latest/download/bloodnotes-linux-x86_64"
+  }
+}
+JSON
+chmod 644 dist/site/version.json
+ls -la dist/site

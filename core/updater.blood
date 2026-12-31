@@ -1,0 +1,35 @@
+/// Pure version helpers for the auto-updater (`v0.2.1` style tags).
+namespace bn
+
+/// Parse `vMAJOR.MINOR.PATCH` (the `v` is optional). Returns `.None` for anything else.
+pub fn parse_version(tag: str) -> Option<(u64, u64, u64)> {
+    let i: u64 = if tag.len() > 0u64 && tag.byte(0u64) == 118u8 { 1u64 } else { 0u64 }
+    let parts: [u64; 3] = [0u64, 0u64, 0u64]
+    let part: u64 = 0u64
+    let digits: u64 = 0u64
+    while i < tag.len() {
+        let b = tag.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            if part < 3u64 { parts[part] = parts[part] * 10u64 + (b - 48u8).to_u64() }
+            digits += 1u64
+        } else if b == 46u8 {
+            if digits == 0u64 || part >= 2u64 { return .None }
+            part += 1u64
+            digits = 0u64
+        } else {
+            return .None
+        }
+        i += 1u64
+    }
+    if part != 2u64 || digits == 0u64 { return .None }
+    .Some((parts[0], parts[1], parts[2]))
+}
+
+/// Whether release tag `latest` is a strictly newer version than `current`.
+pub fn version_newer(latest: str, current: str) -> bool {
+    let .Some(a) = parse_version(latest) else { return false }
+    let .Some(b) = parse_version(current) else { return false }
+    if a.0 != b.0 { return a.0 > b.0 }
+    if a.1 != b.1 { return a.1 > b.1 }
+    a.2 > b.2
+}

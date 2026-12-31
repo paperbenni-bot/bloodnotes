@@ -1,0 +1,212 @@
+package io.github.paperbennibot.bloodnotes;
+
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+
+/*
+ * Notes-folder bridge: the user picks one folder with the system document picker (SAF);
+ * Bloodnotes stores every notebook as a plain "<slug>-<id>.bnote" JSON file in it. Because
+ * the folder is an ordinary shared-storage directory, Syncthing (or any file sync tool) can
+ * synchronize it with the desktop build. The tree URI is persisted across launches.
+ */
+public final class StorageBridge {
+    private static final String PREFS = "bloodnotes";
+    private static final String KEY_TREE = "tree_uri";
+    private static final int REQ_PICK = 4107;
+    private static final String EXT = ".bnote";
+    private static final int MAX_FILES = 512;
+    private static final long MAX_FILE = 16L * 1024L * 1024L;
+
+    private static Activity activity;
+
+    private StorageBridge() {
+    }
+
+    static void attach(Activity a) {
+        activity = a;
+    }
+
+    static void pickFolder(Context ctx) {
+        Activity a = activity;
+        if (a == null) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+            a.startActivityForResult(intent, REQ_PICK);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQ_PICK || resultCode != Activity.RESULT_OK || data == null) return;
+        Activity a = activity;
+        Uri uri = data.getData();
+        if (a == null || uri == null) return;
+        try {
+            a.getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Throwable ignored) {
+        }
+        a.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TREE, uri.toString()).apply();
+    }
+
+    private static Uri treeUri(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String raw = p.getString(KEY_TREE, null);
+        if (raw == null || raw.isEmpty()) return null;
+        return Uri.parse(raw);
+    }
+
+    static boolean hasFolder(Context ctx) {
+        return treeUri(ctx) != null;
+    }
+
+    private static Uri rootDocument(Uri tree) {
+        return DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+    }
+
+    private static Uri childrenUri(Uri tree) {
+        return DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+    }
+
+    private static byte[] readDocument(ContentResolver cr, Uri uri) {
+        InputStream in = null;
+        try {
+            in = cr.openInputStream(uri);
+            if (in == null) return null;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            long total = 0L;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > MAX_FILE) return null;
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** JSON array [{"file": "...", "content": "..."}] for every readable .bnote file. */
+    static byte[] listNotes(Context ctx) {
+        JSONArray arr = new JSONArray();
+        Uri tree = treeUri(ctx);
+        if (tree != null) {
+            ContentResolver cr = ctx.getContentResolver();
+            Cursor c = null;
+            try {
+                c = cr.query(childrenUri(tree), new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null);
+                int count = 0;
+                while (c != null && c.moveToNext() && count < MAX_FILES) {
+                    String id = c.getString(0);
+                    String name = c.getString(1);
+                    String mime = c.getString(2);
+                    if (id == null || name == null || mime == null) continue;
+                    if (mime.equals(DocumentsContract.Document.MIME_TYPE_DIR)) continue;
+                    if (!name.endsWith(EXT)) continue;
+                    byte[] data = readDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id));
+                    if (data == null) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("file", name);
+                    o.put("content", new String(data, StandardCharsets.UTF_8));
+                    arr.put(o);
+                    count++;
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) {
+                    try {
+                        c.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        return arr.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Creates or replaces `<name>` in the chosen folder. */
+    static boolean writeNote(Context ctx, String name, byte[] data) {
+        Uri tree = treeUri(ctx);
+        if (tree == null || name == null || data == null) return false;
+        if (name.isEmpty() || name.contains("/") || name.contains("\\") || !name.endsWith(EXT)) return false;
+        ContentResolver cr = ctx.getContentResolver();
+        Uri target = null;
+        Cursor c = null;
+        try {
+            c = cr.query(childrenUri(tree), new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null);
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0);
+                String nm = c.getString(1);
+                String mime = c.getString(2);
+                if (id == null || nm == null || mime == null) continue;
+                if (mime.equals(DocumentsContract.Document.MIME_TYPE_DIR)) continue;
+                if (name.equals(nm)) {
+                    target = DocumentsContract.buildDocumentUriUsingTree(tree, id);
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        OutputStream os = null;
+        try {
+            if (target == null) {
+                target = DocumentsContract.createDocument(cr, rootDocument(tree), "application/octet-stream", name);
+            }
+            if (target == null) return false;
+            os = cr.openOutputStream(target, "wt");
+            if (os == null) return false;
+            os.write(data);
+            os.flush();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (os != null) {
+                try {
+                    os.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+}

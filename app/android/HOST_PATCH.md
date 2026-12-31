@@ -1,0 +1,64 @@
+# Local patches to the vendored Android host
+
+The C23 host under `app/android/host/` (and `app/android/AndroidApp.h`, `app/ui_host_abi*.h`,
+`app/mac/ui_types.h`, `app/ui_icons.h`) is vendored from Blood `pkg/ui` at tag `v0.0.28`
+(MIT, see `BLOOD-LICENSE`). Everything below is the delta over upstream. Re-apply it when
+updating the vendored host.
+
+The app builds the NativeActivity host without `BLOOD_ANDROID_VIEW`, so the BloodView-only
+files are not vendored.
+
+## `host/native_activity.c`
+
+1. **Safe-area insets (event 200 / 203).**
+   - `blood_android_read_insets_px()` reads `WindowInsets` and `DisplayCutout` over JNI;
+     `blood_android_dispatch_insets()` sends `a = top`, `b = bottom` (1/16 dp), plus left/right
+     as event 203. Handled in `app/main.blood` into `State.safe_top/bottom/left/right`.
+2. **Auto-updater bridge (event 201).**
+   - Same design as the Set game: exported C functions back the `AndroidUpdateHost` Blood
+     extern service and call `io.github.paperbennibot.bloodnotes.UpdateBridge`; results arrive
+     as event 201 (`a` = stage, text = release tag). The JNI wrapper
+     `Java_io_github_paperbennibot_bloodnotes_UpdateBridge_nativeStatus` is exported through
+     `@export` in `app/main.blood`.
+3. **Internal notes store (kept as a fallback / legacy path).**
+   - `blood_android_store_load/save` now use `notes.json` and a 16 MiB cap instead of
+     `profile.json`/64 KiB. The app no longer uses this for persistence (it uses the shared
+     storage folder below), but the symbols stay wired.
+4. **Stylus pressure + tool type (event 204, local).**
+   - `blood_android_dispatch_pointer_sample()` reads `AMotionEvent_getPressure` (fixed 1/4096
+     into `a`) and `AMotionEvent_getToolType` (into `mods`) and dispatches event 204 before the
+     active pointer's DOWN/MOVE. `app/main.blood` stores it via `bn.set_pointer_sample`.
+   - Pressure drives pen width; `TOOL_TYPE_ERASER` (4) erases instead of drawing;
+     `TOOL_TYPE_FINGER` (1) pans instead of drawing.
+5. **Stylus-priority palm handling (local).**
+   - `ACTION_POINTER_DOWN`: a stylus/eraser pointer arriving while a finger or palm owns the
+     gesture blurs the finger (`EV_BLUR`, so the app cancels its pan) and starts the gesture
+     from the stylus pointer; a finger never steals an active stylus gesture.
+   - `ACTION_DOWN` of `AMOTION_EVENT_TOOL_TYPE_PALM` is dropped entirely.
+   - When a stylus is active the single-active-pointer logic already ignores other pointers;
+     `ACTION_POINTER_UP` of a non-active pointer returns 0.
+6. **Notes folder bridge (Java `StorageBridge`).**
+   - Exported C functions `blood_android_storage_has_folder`, `blood_android_storage_pick`,
+     `blood_android_storage_list` and `blood_android_storage_write` call
+     `io.github.paperbennibot.bloodnotes.StorageBridge` over JNI. `list` returns a UTF-8 JSON
+     array `[{file, content}]`; `write` creates or replaces one `.bnote` document in the
+     persisted SAF tree.
+   - No Java→C callback is needed: Blood calls `pick_folder`, and the app re-reads the folder
+     when Android delivers `EV_FOCUS` after the picker returns.
+7. Host C string package names were updated from `io.github.paperbennibot.set` to
+   `io.github.paperbennibot.bloodnotes`; the IME helper block is unused (no text fields in
+   v0.1) and left dormant.
+
+## Java shims (`app/android/java/io/github/paperbennibot/bloodnotes/`)
+
+- `UpdateBridge.java`, `UpdateReceiver.java`: copied from Set and pointed at
+  `paperbenni-bot/bloodnotes` + `bloodnotes.apk`; background check, APK download and
+  `PackageInstaller` install, plus `openUrl`.
+- `StorageBridge.java`: `ACTION_OPEN_DOCUMENT_TREE` picker with persisted read/write permission,
+  `DocumentsContract` listing/reading/writing of `.bnote` files (no AndroidX dependency).
+- `BloodnotesActivity.java`: a 20-line `NativeActivity` subclass that calls
+  `StorageBridge.attach(this)` in `onCreate` and forwards `onActivityResult`.
+
+Upstream Blood issues behind these shims are the same as for Set: #5895 (generated Android
+component classes), #12319 (first-party OS services / pickers), #12097 (end-to-end Android
+example), #5894 (host vendoring), #5893 (no android FFI link section).

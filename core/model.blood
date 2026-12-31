@@ -1,0 +1,295 @@
+/// Notebook model: pages, vector ink strokes, templates and JSON persistence.
+namespace bn
+
+/// Logical page size in points (A4 portrait ratio).
+pub const PAGE_W: f32 = 595.0
+pub const PAGE_H: f32 = 842.0
+
+pub const TEMPLATE_BLANK: u8 = 0u8
+pub const TEMPLATE_RULED: u8 = 1u8
+pub const TEMPLATE_GRID: u8 = 2u8
+pub const TEMPLATE_DOTS: u8 = 3u8
+pub const TEMPLATE_COUNT: u64 = 4u64
+
+pub const TOOL_PEN: u8 = 0u8
+pub const TOOL_HIGHLIGHT: u8 = 1u8
+pub const TOOL_ERASER: u8 = 2u8
+
+/// Ink colours (0xRRGGBB). Highlighters use their own softer palette.
+pub const PEN_PALETTE: [u32; 6] = [0x23262D, 0x2F5BFF, 0xE5484D, 0x1F9D63, 0xF76B15, 0x8E4EC6]
+pub const HL_PALETTE: [u32; 4] = [0xFFE066, 0xA7F3D0, 0xBFDBFE, 0xFBCFE8]
+
+/// One sampled stylus point: page coordinates in points plus pressure (0..1).
+@derive(std.Json, Copy)
+pub struct Pt {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub p: f32 = 0.5
+}
+
+/// A single vector stroke. `size` is the nominal diameter in page points at pressure 0.55.
+@derive(std.Json)
+pub struct Stroke {
+    pub tool: u8 = TOOL_PEN
+    pub color: u32 = 0x23262D
+    pub size: f32 = 3.2
+    pub points: Vec<Pt> = []
+}
+
+@derive(std.Json)
+pub struct Page {
+    pub strokes: Vec<Stroke> = []
+}
+
+/// A notebook can be paper-only or backed by an imported PDF (`pdf_pages > 0`); its pages
+/// then hold ink for the corresponding PDF page.
+@derive(std.Json)
+pub struct Notebook {
+    pub id: u64 = 0u64
+    pub title: str = ""
+    pub template: u8 = TEMPLATE_RULED
+    pub pages: Vec<Page> = []
+    pub created_ns: u64 = 0u64
+    pub updated_ns: u64 = 0u64
+    pub pdf: str = ""
+    pub pdf_pages: u32 = 0u32
+    /// File name inside the notes folder (`.bnote`), assigned on creation/load.
+    pub file: str = ""
+}
+
+@derive(std.Json)
+pub struct Doc {
+    pub notebooks: Vec<Notebook> = []
+    pub next_id: u64 = 1u64
+    pub last_open: u64 = 0u64
+}
+
+pub fn template_name(t: u8) -> str {
+    match t {
+        TEMPLATE_BLANK => "Blank"
+        TEMPLATE_RULED => "Ruled"
+        TEMPLATE_GRID => "Grid"
+        TEMPLATE_DOTS => "Dots"
+        _ => "Blank"
+    }
+}
+
+pub fn template_blurb(t: u8) -> str {
+    match t {
+        TEMPLATE_BLANK => "Free page for drawing and notes"
+        TEMPLATE_RULED => "Lined pages for writing"
+        TEMPLATE_GRID => "Squared paper for diagrams"
+        TEMPLATE_DOTS => "Dot grid for clean layouts"
+        _ => "Free page"
+    }
+}
+
+pub fn template_color(t: u8) -> u32 {
+    match t {
+        TEMPLATE_BLANK => 0x4C5BF5u32
+        TEMPLATE_RULED => 0x2F9E8F
+        TEMPLATE_GRID => 0xE07A4F
+        TEMPLATE_DOTS => 0x8B6FE8
+        _ => 0x4C5BF5u32
+    }
+}
+
+pub fn palette_len(tool: u8) -> u64 {
+    if tool == TOOL_HIGHLIGHT { HL_PALETTE.len() } else { PEN_PALETTE.len() }
+}
+
+pub fn palette_color(tool: u8, ix: u64) -> u32 {
+    if tool == TOOL_HIGHLIGHT {
+        if ix < HL_PALETTE.len() { HL_PALETTE[ix] } else { HL_PALETTE[0] }
+    } else {
+        if ix < PEN_PALETTE.len() { PEN_PALETTE[ix] } else { PEN_PALETTE[0] }
+    }
+}
+
+pub fn palette_index(tool: u8, color: u32) -> u64 {
+    let n = palette_len(tool)
+    for i in 0..n {
+        if palette_color(tool, i) == color { return i }
+    }
+    0u64
+}
+
+/// A clean, short default title for a new notebook.
+pub fn new_title(n: u64) -> str {
+    if n <= 1u64 { "Untitled notebook" } else { "Untitled notebook $n" }
+}
+
+pub fn notebook_index(doc: Doc, id: u64) -> Option<u64> {
+    for i in 0..doc.notebooks.len() {
+        if doc.notebooks[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Lowercase ASCII slug used for readable, sync-friendly `.bnote` file names.
+pub fn slugify(title: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(title.len())
+    let last_dash = false
+    for i in 0..title.len() {
+        let b = title.byte(i)
+        let c: u8 = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        let keep = (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+        if keep {
+            out.push_byte(c)
+            last_dash = false
+        } else if !last_dash && out.len() > 0u64 && out.len() < 40u64 {
+            out.push_byte(45u8)
+            last_dash = true
+        }
+        if out.len() >= 40u64 { break }
+    }
+    let raw = out.to_str() ?? ""
+    let trimmed = std.text.trim(raw)
+    let cut = trimmed.len()
+    while cut > 0u64 && trimmed.byte(cut - 1u64) == 45u8 { cut -= 1u64 }
+    if cut == 0u64 { "notebook" } else { trimmed[0u64..cut].clone() }
+}
+
+/// Stable sync-file name for a notebook: readable slug plus its numeric id.
+pub fn filename_for(title: str, id: u64) -> str {
+    "${slugify(title)}-$id.bnote"
+}
+
+/// Adds a fresh notebook with a single page and returns its id.
+pub fn add_notebook(mut doc: Doc, template: u8, now_ns: u64) -> u64 {
+    let id = doc.next_id
+    doc.next_id += 1u64
+    let count = doc.notebooks.len() + 1u64
+    let title = new_title(count)
+    let nb = Notebook {
+        id
+        title
+        template
+        pages: [Page {}]
+        created_ns: now_ns
+        updated_ns: now_ns
+        file: filename_for(title, id)
+    }
+    doc.notebooks.push(move nb)
+    id
+}
+
+pub fn add_page(mut nb: Notebook, after_ix: u64, now_ns: u64) -> u64 {
+    let at = std.num.min<u64>(after_ix + 1u64, nb.pages.len())
+    nb.pages.push(Page {})
+    let n = nb.pages.len()
+    let i = n - 1u64
+    while i > at {
+        let tmp = nb.pages[i - 1u64].clone()
+        nb.pages[i] = nb.pages[i - 1u64].clone()
+        nb.pages[i - 1u64] = move tmp
+        i -= 1u64
+    }
+    nb.updated_ns = now_ns
+    at
+}
+
+pub fn delete_page(mut nb: Notebook, ix: u64, now_ns: u64) -> bool {
+    if nb.pages.len() <= 1u64 || ix >= nb.pages.len() { return false }
+    let kept: Vec<Page> = []
+    for i in 0..nb.pages.len() {
+        if i != ix { kept.push(nb.pages[i].clone()) }
+    }
+    nb.pages = move kept
+    nb.updated_ns = now_ns
+    true
+}
+
+/// Encode the whole library as JSON for host persistence.
+pub fn doc_json(doc: Doc) -> str {
+    std.json.encode(doc)
+}
+
+/// Decode persisted JSON, keeping only structurally valid notebooks.
+pub fn doc_from_bytes(bytes: [u8]) -> Option<Doc> {
+    if bytes.len() == 0u64 { return .None }
+    let text = std.text.from_utf8_slice(bytes) ?? return .None
+    let raw: Doc = std.json.decode<Doc>(text) ?? return .None
+    let d = Doc {}
+    let max_id = raw.next_id
+    for i in 0..raw.notebooks.len() {
+        let nb = raw.notebooks[i].clone()
+        if nb.id >= max_id { continue }
+        if nb.pages.len() == 0u64 { continue }
+        if nb.template >= TEMPLATE_COUNT.to_u8() { nb.template = TEMPLATE_RULED }
+        if nb.file.len() == 0u64 { nb.file = filename_for(nb.title, nb.id) }
+        let nbid = nb.id
+        d.notebooks.push(move nb)
+        if nbid >= d.next_id { d.next_id = nbid + 1u64 }
+    }
+    if raw.next_id > d.next_id { d.next_id = raw.next_id }
+    d.last_open = raw.last_open
+    .Some(move d)
+}
+
+pub fn page_stroke_count(nb: Notebook) -> u64 {
+    let n = 0u64
+    for i in 0..nb.pages.len() { n += nb.pages[i].strokes.len() }
+    n
+}
+
+/// Encode one notebook as its `.bnote` file (JSON).
+pub fn notebook_json(nb: Notebook) -> str {
+    let out = nb.clone()
+    if out.file.len() == 0u64 { out.file = filename_for(out.title, out.id) }
+    std.json.encode(out)
+}
+
+/// Decode a `.bnote` file, keeping only a structurally valid notebook.
+pub fn notebook_from_bytes(bytes: [u8]) -> Option<Notebook> {
+    if bytes.len() == 0u64 { return .None }
+    let text = std.text.from_utf8_slice(bytes) ?? return .None
+    let nb: Notebook = std.json.decode<Notebook>(text) ?? return .None
+    if nb.id == 0u64 || nb.pages.len() == 0u64 { return .None }
+    if nb.template >= TEMPLATE_COUNT.to_u8() { nb.template = TEMPLATE_RULED }
+    if nb.title.len() == 0u64 { nb.title = "Untitled notebook" }
+    if nb.file.len() == 0u64 { nb.file = filename_for(nb.title, nb.id) }
+    .Some(move nb)
+}
+
+/// One file read from the chosen notes folder (Android sends these as JSON).
+@derive(std.Json)
+pub struct FolderNote {
+    pub file: str = ""
+    pub content: str = ""
+}
+
+/// Build a library from folder entries, overriding each notebook's `file` with the real
+/// folder name and repairing duplicate ids (for example a copied `.bnote` file).
+pub fn doc_from_folder_notes(notes: [FolderNote], last_open: u64) -> Doc {
+    let d = Doc {}
+    for i in 0..notes.len() {
+        let entry = notes[i]
+        let .Some(nb0) = notebook_from_bytes(std.bytes.of_str(entry.content)) else { continue }
+        let nb = nb0.clone()
+        nb.file = entry.file.clone()
+        if notebook_index(d, nb.id) is .Some(_) {
+            nb.id = d.next_id
+            d.next_id += 1u64
+        }
+        if nb.id >= d.next_id { d.next_id = nb.id + 1u64 }
+        d.notebooks.push(move nb)
+    }
+    d.last_open = last_open
+    move d
+}
+
+/// Parse the JSON array produced by the Android StorageBridge.
+pub fn doc_from_folder_json(text: str, last_open: u64) -> Option<Doc> {
+    if text.len() == 0u64 { return .None }
+    let notes: Vec<FolderNote> = std.json.decode<Vec<FolderNote>>(text) ?? return .None
+    .Some(doc_from_folder_notes(notes.view_of(), last_open))
+}
+
+/// Find the notebook that should be written when a save is requested.
+pub fn notebook_for_save(doc: Doc, id: u64) -> Option<(u64, str, str)> {
+    let .Some(i) = notebook_index(doc, id) else { return .None }
+    let nb = doc.notebooks[i]
+    let file = if nb.file.len() > 0u64 { nb.file.clone() } else { filename_for(nb.title, nb.id) }
+    .Some((i, file, notebook_json(nb)))
+}

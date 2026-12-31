@@ -1,0 +1,134 @@
+/// Agent control surface: a tiny text command language that drives the same pure state as
+/// real touches. Linux runs `--exec "<commands>"`; commands are separated by `;` or newlines.
+namespace bn
+
+fn parse_f32(tok: str) -> f32 {
+    let v = std.num.parse_f64(tok) ?? 0.0
+    v.to_f32()
+}
+
+fn template_by_name(name: str) -> u8 {
+    match name {
+        "blank" => TEMPLATE_BLANK
+        "ruled" => TEMPLATE_RULED
+        "grid" => TEMPLATE_GRID
+        "dots" => TEMPLATE_DOTS
+        _ => TEMPLATE_RULED
+    }
+}
+
+fn cmd_back_home(mut s: State) {
+    let guard = 0u64
+    while s.screen != SCREEN_HOME && guard < 4u64 {
+        go_back(mut s)
+        guard += 1u64
+    }
+}
+
+fn run_cmd(mut s: State, cmd: str) {
+    if cmd == "home" {
+        cmd_back_home(mut s)
+    } else if cmd == "templates" {
+        cmd_back_home(mut s)
+        s.screen = SCREEN_TEMPLATES
+    } else if cmd.starts_with("demo ") {
+        load_demo(mut s, std.text.trim(cmd[5u64..cmd.len]))
+    } else if cmd.starts_with("new") {
+        let rest = std.text.trim(cmd[3u64..cmd.len])
+        create_notebook(mut s, template_by_name(rest))
+    } else if cmd.starts_with("open ") {
+        let ix = std.num.parse_u64(std.text.trim(cmd[5u64..cmd.len])) ?? 0u64
+        if ix < s.doc.notebooks.len() {
+            let id = s.doc.notebooks[ix].id
+            open_notebook(mut s, id)
+        }
+    } else if cmd.starts_with("title ") {
+        let text = std.text.trim(cmd[6u64..cmd.len])
+        if s.open_index() is .Some(ni) {
+            s.doc.notebooks[ni].title = text
+            mark_dirty(mut s)
+        }
+    } else if cmd == "page2" || cmd == "next-page" {
+        fire(mut s, Msg.NextPage)
+    } else if cmd == "prev-page" {
+        fire(mut s, Msg.PrevPage)
+    } else if cmd == "add-page" {
+        fire(mut s, Msg.AddPage)
+    } else if cmd.starts_with("page ") {
+        let n = std.num.parse_u64(std.text.trim(cmd[5u64..cmd.len])) ?? 1u64
+        if s.page_slot() is .Some((ni, _)) {
+            let total = s.doc.notebooks[ni].pages.len()
+            let ix = if n > 0u64 { std.num.min<u64>(n - 1u64, total - 1u64) } else { 0u64 }
+            s.page_ix = ix
+            reset_view(mut s)
+            s.undo.clear()
+            s.redo.clear()
+            s.gesture = GESTURE_NONE
+        }
+    } else if cmd == "tool pen" {
+        fire(mut s, Msg.SetTool(TOOL_PEN))
+    } else if cmd == "tool highlighter" || cmd == "tool hl" || cmd == "highlight" {
+        fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
+    } else if cmd == "tool eraser" || cmd == "eraser" {
+        fire(mut s, Msg.SetTool(TOOL_ERASER))
+    } else if cmd.starts_with("color ") {
+        let ix = std.num.parse_u64(std.text.trim(cmd[6u64..cmd.len])) ?? 0u64
+        fire(mut s, Msg.SetColor(ix))
+    } else if cmd.starts_with("size ") {
+        let ix = std.num.parse_u64(std.text.trim(cmd[5u64..cmd.len])) ?? 1u64
+        fire(mut s, Msg.SetSize(ix.to_u8()))
+    } else if cmd.starts_with("zoom ") {
+        let z = parse_f32(std.text.trim(cmd[5u64..cmd.len]))
+        s.zoom = std.num.clamp<f32>(z, ZOOM_MIN, ZOOM_MAX)
+        if s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+        clamp_pan(mut s, s.view_w, canvas_area_h(s))
+    } else if cmd.starts_with("pan ") {
+        let arg = cmd[4u64..cmd.len].clone()
+        let rest = std.text.replace(arg, ",", " ")
+        let parts = rest.split(" ")
+        let vals: Vec<f32> = []
+        for i in 0..parts.len() {
+            let t = std.text.trim(parts[i])
+            if t.len() > 0u64 { vals.push(parse_f32(t)) }
+        }
+        if vals.len() >= 2u64 {
+            s.pan_x = vals[0]
+            s.pan_y = vals[1]
+            clamp_pan(mut s, s.view_w, canvas_area_h(s))
+        }
+    } else if cmd == "undo" {
+        fire(mut s, Msg.Undo)
+    } else if cmd == "redo" {
+        fire(mut s, Msg.Redo)
+    } else if cmd.starts_with("stroke ") {
+        let arg = cmd[7u64..cmd.len].clone()
+        let rest = std.text.replace(arg, ",", " ")
+        let parts = rest.split(" ")
+        let vals: Vec<f32> = []
+        for i in 0..parts.len() {
+            let t = std.text.trim(parts[i])
+            if t.len() > 0u64 { vals.push(parse_f32(t)) }
+        }
+        agent_stroke(mut s, vals.view_of())
+    } else if cmd.starts_with("erase ") {
+        let arg = cmd[6u64..cmd.len].clone()
+        let rest = std.text.replace(arg, ",", " ")
+        let parts = rest.split(" ")
+        let vals: Vec<f32> = []
+        for i in 0..parts.len() {
+            let t = std.text.trim(parts[i])
+            if t.len() > 0u64 { vals.push(parse_f32(t)) }
+        }
+        if vals.len() >= 2u64 { agent_erase(mut s, vals[0], vals[1]) }
+    }
+}
+
+/// Runs a `;`/newline separated agent script against `s`.
+pub fn run_script(mut s: State, script: str) {
+    let cleaned = std.text.replace(script, "\n", ";")
+    let parts = cleaned.split(";")
+    for i in 0..parts.len() {
+        let cmd = std.text.trim(parts[i])
+        if cmd.len() > 0u64 { run_cmd(mut s, cmd) }
+    }
+}

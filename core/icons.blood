@@ -1,0 +1,67 @@
+/// Icon textures: Lucide (ISC License, see third_party/lucide/LICENSE) alpha masks are baked
+/// at build time by `tools/icons` into `icon_masks.blood` and uploaded as dark and white
+/// tinted 64×64 RGBA textures.
+namespace bn
+
+pub const ICON_PX: u64 = 64u64
+pub const ICON_COUNT: u64 = 21u64
+
+pub const ICON_PEN: u64 = 0u64
+pub const ICON_HIGHLIGHTER: u64 = 1u64
+pub const ICON_ERASER: u64 = 2u64
+pub const ICON_UNDO: u64 = 3u64
+pub const ICON_REDO: u64 = 4u64
+pub const ICON_PLUS: u64 = 5u64
+pub const ICON_CHEVRON_LEFT: u64 = 6u64
+pub const ICON_CHEVRON_RIGHT: u64 = 7u64
+pub const ICON_SHARE: u64 = 8u64
+pub const ICON_X: u64 = 9u64
+pub const ICON_ZOOM_IN: u64 = 10u64
+pub const ICON_ZOOM_OUT: u64 = 11u64
+pub const ICON_GRID: u64 = 12u64
+pub const ICON_BOOK: u64 = 13u64
+pub const ICON_MORE: u64 = 14u64
+pub const ICON_FILE_TEXT: u64 = 15u64
+pub const ICON_DOWNLOAD: u64 = 16u64
+pub const ICON_CHECK: u64 = 17u64
+pub const ICON_TRASH: u64 = 18u64
+pub const ICON_HOME: u64 = 19u64
+pub const ICON_SEARCH: u64 = 20u64
+
+/// Image handle of icon `index`; `light` selects the white tint used on accent buttons.
+pub fn State.icon_image(s: State, index: u64, light: bool) -> ui.ImageId {
+    let slot = if light { index + ICON_COUNT } else { index }
+    let raw = if slot < s.icons.len() { s.icons[slot] } else { 0u32 }
+    ui.ImageId { raw }
+}
+
+/// Decode the baked masks and upload one dark and one white texture per icon.
+pub fn upload_icon_images(host: u64) -> Vec<u32> needs { ui.WindowHost } {
+    let ids: Vec<u32> = []
+    if host == 0u64 { return ids }
+    let area = ICON_PX * ICON_PX
+    let masks: Vec<u8> = try {
+        std.enc.base64_decode_vec(std.bytes.of_str(ICON_MASKS_B64), .Standard)?
+    } catch {
+        std.Malformed { .. } => return ids
+    }
+    if masks.len() != area * ICON_COUNT { return ids }
+    for pass in 0..2u64 {
+        let r: u8 = if pass == 0u64 { 0x26u8 } else { 0xFFu8 }
+        let g: u8 = if pass == 0u64 { 0x28u8 } else { 0xFFu8 }
+        let b: u8 = if pass == 0u64 { 0x2Eu8 } else { 0xFFu8 }
+        for index in 0..ICON_COUNT {
+            let offset = index * area
+            let rgba = Vec.with_capacity<u8>(area * 4u64)
+            for i in 0..area {
+                rgba.push(r)
+                rgba.push(g)
+                rgba.push(b)
+                rgba.push(masks[offset + i])
+            }
+            let raw = ui.WindowHost.image(host, 0u64, rgba, ICON_PX, ICON_PX)
+            ids.push(raw.to_u32())
+        }
+    }
+    ids
+}

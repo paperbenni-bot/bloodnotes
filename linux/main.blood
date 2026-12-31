@@ -1,0 +1,239 @@
+/// Native Linux entry point: the same Bloodnotes UI in a `pkg/ui` desktop window.
+///
+/// Notes live as one `.bnote` JSON file per notebook in a folder (default `~/Bloodnotes`,
+/// or `--folder DIR`). Point that folder at Syncthing to sync with Android.
+///
+///   bloodnotes-linux --folder DIR                        interactive window
+///   bloodnotes-linux --demo editor --headless-render editor.png --frames 2
+///   bloodnotes-linux --folder DIR --exec "new ruled; title Test; tool pen; stroke 0.2,0.3,0.6 0.5,0.4,0.3" --save --dump
+namespace bnlinux
+
+fn default_folder() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    std.path.join(home, "Bloodnotes")
+}
+
+fn ensure_dir(dir: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Replaces `s.doc` with every valid `*.bnote` file in `dir`.
+fn load_folder(mut s: bn.State, dir: str) needs { std.sys.Fs } {
+    s.folder_ready = true
+    s.folder_label = "${dir}"
+    let last = s.doc.last_open
+    let d = bn.Doc {}
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.kind != std.sys.FileKind.File { continue }
+        if !e.name.ends_with(".bnote") { continue }
+        let path = std.path.join(dir, e.name.clone())
+        let raw = try { std.sys.Fs.read_regular_bounded(path, 16u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => continue }
+        let .Some(nb0) = bn.notebook_from_bytes(raw.view_of()) else { continue }
+        let nb = nb0.clone()
+        nb.file = e.name.clone()
+        if bn.notebook_index(d, nb.id) is .Some(_) {
+            nb.id = d.next_id
+            d.next_id += 1u64
+        }
+        if nb.id >= d.next_id { d.next_id = nb.id + 1u64 }
+        d.notebooks.push(move nb)
+    }
+    d.last_open = last
+    s.doc = move d
+    s.open_id = 0u64
+    s.page_ix = 0u64
+    s.screen = bn.SCREEN_HOME
+    bn.reset_view(mut s)
+    bn.reset_history(mut s)
+}
+
+/// Writes the notebook named by `s.save_id` into the notes folder.
+fn save_notebook(s: bn.State, dir: str) -> bool needs { std.sys.Fs } {
+    if s.save_id == 0u64 { return true }
+    let .Some((i, file, json)) = bn.notebook_for_save(s.doc, s.save_id) else { return true }
+    let _ = i
+    ensure_dir(dir)
+    let path = std.path.join(dir, file)
+    let ok = try { std.sys.Fs.write_atomic(path, std.bytes.of_str(json))?; true } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+fn open_url(url: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, url)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: .Null
+        own_group: false
+        reset_sigpipe: false
+        detached: true
+    }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { std.sys.IoError { .. } => return false }
+    match std.sys.IoChild.detach(move child) {
+        std.Result.Ok { value } => {
+            let _ = value
+            true
+        }
+        std.Result.Err { error: std.sys.IoDetachError { child: leftover, error } } => {
+            std.sys.IoChild.abort(move leftover)
+            let _ = error
+            false
+        }
+    }
+}
+
+fn open_folder_window(dir: str) needs { std.sys.Process } {
+    let _ = open_url(dir)
+}
+
+fn linux_on(
+    mut s: bn.State,
+    move msg: bn.Msg,
+    move cmds: ui.Cmds<bn.Msg>,
+) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process } {
+    let out = bn.on(mut s, move msg, move cmds)
+    if s.open_url_requested {
+        s.open_url_requested = false
+        let _ = open_url(bn.APP_URL)
+    }
+    if s.save_requested {
+        if save_notebook(s, s.notes_path) {
+            s.save_requested = false
+            s.save_id = 0u64
+            s.dirty = false
+        }
+    }
+    if s.folder_requested {
+        s.folder_requested = false
+        if s.notes_path.len() > 0u64 { open_folder_window(s.notes_path) }
+    }
+    if s.folder_refresh_requested {
+        s.folder_refresh_requested = false
+        if s.notes_path.len() > 0u64 { load_folder(mut s, s.notes_path) }
+    }
+    if s.update_check_requested {
+        s.update_check_requested = false
+        if s.updater_dir.len() > 0u64 { bnupd.request_manual(s.updater_dir) }
+    }
+    if s.updater_dir.len() > 0u64 {
+        bnupd.poll(mut s)
+    }
+    if s.update_install_requested {
+        s.update_install_requested = false
+        if s.updater_dir.len() > 0u64 && bnupd.install(s.updater_dir) {
+            s.restart_requested = true
+            out.quit()
+        } else {
+            s.update_stage = bn.UPDATE_FAILED
+        }
+    }
+    move out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+    let args = std.os.args()
+    let demo = ""
+    let demo_arg = false
+    let headless = false
+    let landscape = false
+    let folder_arg = false
+    let folder = ""
+    let exec = ""
+    let dump = false
+    let save_flag = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--demo" && i + 1u64 < args.len() {
+            demo = args[i + 1u64].clone()
+            demo_arg = true
+            i += 1u64
+        } else if args[i] == "--headless-render" {
+            headless = true
+        } else if args[i] == "--landscape" {
+            landscape = true
+        } else if args[i] == "--folder" && i + 1u64 < args.len() {
+            folder = args[i + 1u64].clone()
+            folder_arg = true
+            i += 1u64
+        } else if args[i] == "--exec" && i + 1u64 < args.len() {
+            exec = args[i + 1u64].clone()
+            i += 1u64
+        } else if args[i] == "--dump" {
+            dump = true
+        } else if args[i] == "--save" {
+            save_flag = true
+        }
+        i += 1u64
+    }
+    let win_w: f32 = if landscape { 860.0 } else { 411.0 }
+    let win_h: f32 = if landscape { 411.0 } else { 860.0 }
+    let exe_path = std.os.self_path()?
+    let interactive = !headless && !dump
+    let state = bn.State.new()
+    state.view_w = win_w
+    state.view_h = win_h
+    let notes_dir = if folder_arg { folder } else if interactive { default_folder() } else { "" }
+    state.notes_path = notes_dir.clone()
+    if notes_dir.len() > 0u64 {
+        if interactive || save_flag { ensure_dir(notes_dir) }
+        load_folder(mut state, notes_dir)
+    } else {
+        state.folder_ready = true
+        state.folder_label = ""
+    }
+    if demo_arg {
+        bn.load_demo(mut state, demo)
+    } else if headless && exec.len() == 0u64 && notes_dir.len() == 0u64 {
+        bn.load_demo(mut state, "home")
+    }
+    if exec.len() > 0u64 {
+        bn.run_script(mut state, exec)
+    }
+    if save_flag && notes_dir.len() > 0u64 && state.save_requested {
+        if save_notebook(state, notes_dir) {
+            state.save_requested = false
+            state.save_id = 0u64
+            state.dirty = false
+        }
+    }
+    if dump {
+        let json = bn.doc_json(state.doc)
+        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(json))?; true } catch { std.sys.IoError { .. } => false }
+        return 0u8
+    }
+    let updater_dir = if interactive { bnupd.ensure_cache_dir() } else { "" }
+    if interactive {
+        bnupd.reset_status(updater_dir)
+    }
+    let api = bnupd.api_url()
+    let local_api = api.starts_with("http://")
+    let fetch_cfg = http.ClientFetchConfig { allow_http: local_api, allow_private_ips: local_api }
+    state.updater_dir = updater_dir.clone()
+    state.updater_api = api.clone()
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(win_w, win_h, "Bloodnotes", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        let host = ui.Window.host_handle(sh)
+        state.icons = bn.upload_icon_images(host)
+        let scene = ui.Scene.new<bn.Msg>(win_w, win_h)
+        if interactive {
+            provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+                scope {
+                    let task = fork { bnupd.worker(updater_dir, api) }
+                    sh.run_with(mut scene, mut state, 16u64, bn.draw, linux_on)
+                    std.tasks.Task.cancel(move task)
+                }
+            }
+        } else {
+            sh.run_with(mut scene, mut state, 16u64, bn.draw, bn.on)
+        }
+    }
+    if state.restart_requested && exe_path.len() > 0u64 {
+        let _ = bnupd.spawn_self(exe_path)
+    }
+    0u8
+}

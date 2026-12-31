@@ -1,0 +1,181 @@
+/// App state, messages and persistence glue for Bloodnotes.
+namespace bn
+
+/// Kept in sync with the Android manifest and release tags.
+pub const APP_VERSION: str = "0.1.0"
+pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
+
+pub const SCREEN_HOME: u64 = 0u64
+pub const SCREEN_TEMPLATES: u64 = 1u64
+pub const SCREEN_EDITOR: u64 = 2u64
+
+/// Updater stages shown in the banner at the top of the screen.
+pub const UPDATE_NONE: u64 = 0u64
+pub const UPDATE_DOWNLOADING: u64 = 1u64
+pub const UPDATE_READY: u64 = 2u64
+pub const UPDATE_FAILED: u64 = 3u64
+pub const UPDATE_CHECKING: u64 = 4u64
+pub const UPDATE_UP_TO_DATE: u64 = 5u64
+
+pub const PEN_SIZES: [f32; 3] = [2.2, 3.4, 5.0]
+pub const HL_SIZES: [f32; 3] = [10.0, 15.0, 22.0]
+pub const ERASER_RADIUS: f32 = 9.0
+
+/// Pointer gesture kinds used while a pointer is captured on the canvas.
+pub const GESTURE_NONE: u8 = 0u8
+pub const GESTURE_DRAW: u8 = 1u8
+pub const GESTURE_ERASE: u8 = 2u8
+pub const GESTURE_PAN: u8 = 3u8
+
+/// Host-reported pointer tool kinds (`MotionEvent.TOOL_TYPE_*`; 0 = unknown/mouse).
+pub const TOOLKIND_UNKNOWN: u8 = 0u8
+pub const TOOLKIND_FINGER: u8 = 1u8
+pub const TOOLKIND_STYLUS: u8 = 2u8
+pub const TOOLKIND_ERASER: u8 = 4u8
+
+@derive(Copy, Show)
+pub enum Msg {
+    NewNotebook
+    CreateNotebook(u8)
+    OpenNotebook(u64)
+    Back
+    SetTool(u8)
+    SetColor(u64)
+    SetSize(u8)
+    Undo
+    Redo
+    ZoomIn
+    ZoomOut
+    ZoomReset
+    PrevPage
+    NextPage
+    AddPage
+    Press { mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32 }
+    Move { x: f32, y: f32, p: f32, w: f32, h: f32 }
+    Release
+    Cancel
+    DismissUpdate
+    InstallUpdate
+    CheckUpdate
+    OpenWebsite
+    ChooseFolder
+    RefreshFolder
+}
+
+pub struct State {
+    // --- persisted document -------------------------------------------------
+    pub doc: Doc = Doc {}
+    // --- navigation / tools -------------------------------------------------
+    pub screen: u64 = SCREEN_HOME
+    pub open_id: u64 = 0u64
+    pub page_ix: u64 = 0u64
+    pub tool: u8 = TOOL_PEN
+    pub pen_color: u32 = 0x23262D
+    pub hl_color: u32 = 0xFFE066
+    pub size_ix: u8 = 1u8
+    pub zoom: f32 = 1.0
+    pub pan_x: f32 = 0.0
+    pub pan_y: f32 = 0.0
+    // --- live pointer / gesture state (runtime only) -------------------------
+    pub pressure: f32 = 0.55
+    pub tool_kind: u8 = 0u8
+    pub gesture: u8 = GESTURE_NONE
+    pub current: Stroke = Stroke {}
+    pub pending_page: Page = Page {}
+    pub pending_valid: bool = false
+    pub pan_last_x: f32 = 0.0
+    pub pan_last_y: f32 = 0.0
+    pub undo: Vec<Page> = []
+    pub redo: Vec<Page> = []
+    // --- host / persistence flags -------------------------------------------
+    /// The document changed and should be written by the host after this event.
+    pub dirty: bool = false
+    /// Set by `on` when the host should persist `doc_json` now.
+    pub save_requested: bool = false
+    /// Notebook id whose `.bnote` file should be written on the next save.
+    pub save_id: u64 = 0u64
+    /// True when the host has an accessible notes folder selected.
+    pub folder_ready: bool = true
+    /// Human-readable folder label (desktop path or Android folder name).
+    pub folder_label: str = ""
+    /// UI asked the host to open the folder picker.
+    pub folder_requested: bool = false
+    /// UI asked the host to re-read the notes folder.
+    pub folder_refresh_requested: bool = false
+    pub icons: Vec<u32> = []
+    pub view_w: f32 = 411.0
+    pub view_h: f32 = 860.0
+    pub safe_top: f32 = 0.0
+    pub safe_bottom: f32 = 0.0
+    pub safe_left: f32 = 0.0
+    pub safe_right: f32 = 0.0
+    pub reduce_motion: bool = false
+    // --- updater -------------------------------------------------------------
+    pub update_stage: u64 = UPDATE_NONE
+    pub update_dismissed: bool = false
+    pub update_tag: str = ""
+    pub update_check_requested: bool = false
+    pub update_install_requested: bool = false
+    pub restart_requested: bool = false
+    /// Linux-only runtime paths set by the host entry point.
+    pub notes_path: str = ""
+    pub updater_dir: str = ""
+    pub updater_api: str = ""
+    pub open_url_requested: bool = false
+}
+
+pub fn State.new() -> State {
+    State {}
+}
+
+pub fn State.tool_size(s: State) -> f32 {
+    let ix = std.num.min<u64>(s.size_ix.to_u64(), 2u64)
+    if s.tool == TOOL_HIGHLIGHT { HL_SIZES[ix] } else { PEN_SIZES[ix] }
+}
+
+pub fn State.current_tool_color(s: State) -> u32 {
+    if s.tool == TOOL_HIGHLIGHT { s.hl_color } else { s.pen_color }
+}
+
+/// Index of the open notebook in `doc.notebooks`, if it still exists.
+pub fn State.open_index(s: State) -> Option<u64> {
+    if s.open_id == 0u64 { return .None }
+    notebook_index(s.doc, s.open_id)
+}
+
+/// `(notebook index, page index)` for the open notebook with a valid page.
+pub fn State.page_slot(s: State) -> Option<(u64, u64)> {
+    let .Some(ni) = s.open_index() else { return .None }
+    let pages = s.doc.notebooks[ni].pages.len()
+    if pages == 0u64 { return .None }
+    let pi = std.num.min<u64>(s.page_ix, pages - 1u64)
+    .Some((ni, pi))
+}
+
+pub fn apply_doc_bytes(mut s: State, bytes: [u8]) -> bool {
+    let .Some(doc) = doc_from_bytes(bytes) else { return false }
+    s.doc = move doc
+    s.screen = SCREEN_HOME
+    s.open_id = 0u64
+    s.page_ix = 0u64
+    s.undo.clear()
+    s.redo.clear()
+    s.gesture = GESTURE_NONE
+    s.pending_valid = false
+    s.dirty = false
+    s.save_requested = false
+    s.save_id = 0u64
+    true
+}
+
+pub fn reset_view(mut s: State) {
+    s.zoom = 1.0
+    s.pan_x = 0.0
+    s.pan_y = 0.0
+}
+
+/// Hosts call this when the platform delivered a new stylus pressure/tool sample.
+pub fn set_pointer_sample(mut s: State, pressure: f32, tool_kind: u8) {
+    s.pressure = std.num.clamp<f32>(pressure, 0.0, 1.0)
+    s.tool_kind = tool_kind
+}

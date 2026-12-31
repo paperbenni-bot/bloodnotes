@@ -1,0 +1,7 @@
+build/
+dist/
+site/node_modules/
+site/.vitepress/dist/
+site/.vitepress/cache/
+*.png.tmp
+.blood/

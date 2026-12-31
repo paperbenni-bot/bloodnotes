@@ -1,0 +1,51 @@
+/// Light, paper-first visual language shared by every Bloodnotes screen.
+namespace bn
+
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+pub fn rgba(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+pub fn col_bg() -> ui.Color { rgb(0xF6F6F8) }
+pub fn col_surface() -> ui.Color { rgb(0xFFFFFF) }
+pub fn col_ink() -> ui.Color { rgb(0x1D1F24) }
+pub fn col_muted() -> ui.Color { rgb(0x747987) }
+pub fn col_faint() -> ui.Color { rgb(0xA3A7B3) }
+pub fn col_line() -> ui.Color { rgb(0xE8E9EE) }
+pub fn col_desk() -> ui.Color { rgb(0xE9EBF0) }
+pub fn col_accent() -> ui.Color { rgb(0x4C5BF5) }
+pub fn col_accent_soft() -> ui.Color { rgb(0xEDEFFF) }
+pub fn col_accent_pressed() -> ui.Color { rgb(0x3D4CE0) }
+pub fn col_white() -> ui.Color { rgb(0xFFFFFF) }
+pub fn col_page_line() -> ui.Color { rgb(0xD9DDE7) }
+pub fn col_page_dot() -> ui.Color { rgb(0xB9BFCB) }
+pub fn col_danger() -> ui.Color { rgb(0xE5484D) }
+pub fn col_danger_soft() -> ui.Color { rgb(0xFFF0F0) }
+pub fn col_warn() -> ui.Color { rgb(0xB86E00) }
+pub fn col_warn_soft() -> ui.Color { rgb(0xFFF6E5) }
+pub fn col_shadow_alpha() -> f32 { 0.10 }
+
+/// Soft notebook-cover palette; index 0 is the accent indigo.
+pub fn cover_color(ix: u64) -> u32 {
+    match ix % 6u64 {
+        0u64 => 0x4C5BF5u32
+        1u64 => 0x2F9E8F
+        2u64 => 0xE07A4F
+        3u64 => 0x8B6FE8
+        4u64 => 0xD96B8A
+        _ => 0x3B82C4
+    }
+}
+
+pub fn font(pt: f32, face: u8) -> ui.Font { ui.Font.sized(pt, face) }
+pub fn font_center(pt: f32, face: u8) -> ui.Font { ui.Font.aligned(pt, face, .Center) }
+pub fn font_right(pt: f32, face: u8) -> ui.Font { ui.Font.aligned(pt, face, .Right) }
+
+pub fn text_style(f: ui.Font, color: ui.Color) -> ui.Style {
+    ui.Style { font: f, color: .Some(color) }
+}
+
+pub fn ink_color(rgb_hex: u32, tool: u8) -> ui.Color {
+    let r: u8 = ((rgb_hex >> 16u32) & 0xFFu32).to_u8()
+    let g: u8 = ((rgb_hex >> 8u32) & 0xFFu32).to_u8()
+    let b: u8 = (rgb_hex & 0xFFu32).to_u8()
+    if tool == TOOL_HIGHLIGHT { ui.Color.srgb(r, g, b, 0.34) } else { ui.Color.srgb(r, g, b, 1.0) }
+}

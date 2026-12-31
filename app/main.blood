@@ -1,0 +1,231 @@
+/// Android entry points (see `android/AndroidApp.h`). The C23 host in `android/host/`
+/// owns the NativeActivity and Vulkan renderer; it calls these exports and forwards
+/// stylus pressure/tool samples as event kind 204. Notebooks live as plain `.bnote` files
+/// in a user-picked shared-storage folder via StorageBridge, so Syncthing can sync them.
+namespace bnapp
+
+/// Wire event sent by our patched host: safe-area insets in 1/16 dp.
+const EV_INSETS: u32 = 200u32
+const EV_UPDATE: u32 = 201u32
+const EV_INSETS_SIDE: u32 = 203u32
+/// Patched host event: `a` = pressure in 1/4096, `mods` = MotionEvent tool type.
+const EV_RAW_POINTER: u32 = 204u32
+
+extern service AndroidUpdateHost {
+    fn check(handle: u64) -> u64 = "blood_android_update_check"
+    fn manual_check(handle: u64) -> u64 = "blood_android_update_manual_check"
+    fn install(handle: u64) -> u64 = "blood_android_update_install"
+    fn update_status(env: u64, tag: u64, stage: i32) = "blood_android_update_status"
+}
+
+extern service AndroidLinkHost {
+    fn open(handle: u64, url: [u8]) -> u64 = "blood_android_open_url"
+}
+
+/// Notes-folder bridge: a user-picked SAF tree, one `.bnote` file per notebook.
+extern service AndroidStorageHost {
+    fn has_folder(handle: u64) -> u64 = "blood_android_storage_has_folder"
+    fn pick_folder(handle: u64) -> u64 = "blood_android_storage_pick"
+    fn list_notes(handle: u64, mut out: [u8]) -> u64 = "blood_android_storage_list"
+    fn write_note(handle: u64, name: [u8], data: [u8]) -> u64 = "blood_android_storage_write"
+}
+
+/// JNI entry point called by Java `UpdateBridge.nativeStatus(int stage, String tag)`.
+@export("Java_io_github_paperbennibot_bloodnotes_UpdateBridge_nativeStatus")
+pub fn update_bridge_native_status(env: u64, cls: u64, stage: i32, tag: u64) {
+    let _ = cls
+    provide { AndroidUpdateHost } {
+        AndroidUpdateHost.update_status(env, tag, stage)
+    }
+}
+
+struct App {
+    state: bn.State
+    surface: ui.android.Surface<bn.Msg>
+    dirty: bool = false
+    icons_ready: bool = false
+    folder_loaded: bool = false
+    update_started: bool = false
+}
+
+fn wire_stage(a: i32) -> u64 {
+    match a {
+        1i32 => bn.UPDATE_DOWNLOADING
+        2i32 => bn.UPDATE_READY
+        3i32 => bn.UPDATE_FAILED
+        5i32 => bn.UPDATE_UP_TO_DATE
+        _ => bn.UPDATE_NONE
+    }
+}
+
+/// Reads the chosen folder's `.bnote` files into `app.state.doc` (or flips the UI to the
+/// "choose a folder" gate when none is selected yet).
+fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost } {
+    if AndroidStorageHost.has_folder(handle) == 0u64 {
+        app.state.folder_ready = false
+        app.state.folder_label = ""
+        app.surface.inner.window.invalidate()
+        return
+    }
+    let empty: [u8; 0] = []
+    let need = AndroidStorageHost.list_notes(handle, mut empty)
+    if need == 0u64 || need > 32u64 * 1024u64 * 1024u64 { return }
+    let buf = Vec.filled<u8>(need, 0u8)
+    let dst = buf.items.slice_mut(0u64, need)
+    let got = AndroidStorageHost.list_notes(handle, mut dst)
+    if got != need { return }
+    let text = std.text.from_utf8_slice(buf.view_of()) ?? return
+    let .Some(doc) = bn.doc_from_folder_json(text, 0u64) else { return }
+    app.state.doc = move doc
+    app.state.open_id = 0u64
+    app.state.page_ix = 0u64
+    app.state.screen = bn.SCREEN_HOME
+    bn.reset_view(mut app.state)
+    bn.reset_history(mut app.state)
+    app.state.folder_ready = true
+    app.state.folder_label = "Syncthing folder"
+    app.state.save_requested = false
+    app.state.save_id = 0u64
+    app.state.dirty = false
+    app.surface.inner.window.invalidate()
+}
+
+fn save_current(handle: u64, s: bn.State) -> bool needs { AndroidStorageHost } {
+    let .Some((i, file, json)) = bn.notebook_for_save(s.doc, s.save_id) else { return true }
+    let _ = i
+    let ok = AndroidStorageHost.write_note(handle, std.bytes.of_str(file), std.bytes.of_str(json))
+    ok != 0u64
+}
+
+@export("blood_android_open")
+pub fn blood_android_open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let state = bn.State.new()
+    let app = App {
+        state
+        surface: ui.android.Surface.new<bn.Msg>(384u64, ui.tokens.Theme.Light)
+    }
+    std.hot.box_new<App>(move app)
+}
+
+@export("blood_android_close")
+pub fn blood_android_close(handle: u64) -> bool {
+    std.hot.try_box_drop<App>(handle)
+}
+
+@export("blood_android_event")
+pub fn blood_android_event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 needs { AndroidStorageHost, AndroidUpdateHost, AndroidLinkHost, ui.WindowHost } {
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    let result = std.hot.try_with_box_mut<App, u32>(handle) { mut app =>
+        if !app.icons_ready {
+            app.icons_ready = true
+            app.state.icons = bn.upload_icon_images(handle)
+        }
+        if !app.folder_loaded {
+            app.folder_loaded = true
+            load_folder(handle, mut app)
+        }
+        app.state.reduce_motion = reduce_motion
+        if kind == EV_RAW_POINTER {
+            bn.set_pointer_sample(mut app.state, a.to_f32() / 4096.0, mods.to_u8())
+            return 0u32
+        }
+        if kind == EV_INSETS {
+            app.state.safe_top = std.num.clamp<f32>(a.to_f32() / 16.0, 0.0, 200.0)
+            app.state.safe_bottom = std.num.clamp<f32>(b.to_f32() / 16.0, 0.0, 200.0)
+            app.surface.inner.window.invalidate()
+            return ui.android.Surface.requests(app.surface, 0u32, true)
+        }
+        if kind == EV_INSETS_SIDE {
+            app.state.safe_left = std.num.clamp<f32>(a.to_f32() / 16.0, 0.0, 200.0)
+            app.state.safe_right = std.num.clamp<f32>(b.to_f32() / 16.0, 0.0, 200.0)
+            app.surface.inner.window.invalidate()
+            return ui.android.Surface.requests(app.surface, 0u32, true)
+        }
+        if kind == EV_UPDATE {
+            let stage = wire_stage(a)
+            if stage != bn.UPDATE_NONE {
+                app.state.update_stage = stage
+                if text.len() > 0u64 {
+                    app.state.update_tag = (std.text.from_utf8_slice(text) ?? "").clone()
+                }
+                app.state.update_dismissed = false
+            }
+            app.surface.inner.window.invalidate()
+            return ui.android.Surface.requests(app.surface, 0u32, true)
+        }
+        if kind == ui.engine.EV_RESIZE {
+            app.state.view_w = std.num.max<f32>(1.0, a.to_f32() / 16.0)
+            app.state.view_h = std.num.max<f32>(1.0, b.to_f32() / 16.0)
+        }
+        if kind == ui.engine.EV_FOCUS && app.state.screen == bn.SCREEN_HOME {
+            // Returning from the folder picker (or from another app): re-read the folder so
+            // notes synced from the desktop appear in the library.
+            load_folder(handle, mut app)
+        }
+        if !app.update_started && kind != ui.engine.EV_TICK {
+            app.update_started = true
+            let _ = AndroidUpdateHost.check(handle)
+        }
+        if kind != ui.engine.EV_TICK { app.dirty = true }
+        ui.android.route_with(mut app.surface.inner.window, mut app.state, ev, bn.draw, bn.on)
+        if app.state.folder_requested {
+            app.state.folder_requested = false
+            let _ = AndroidStorageHost.pick_folder(handle)
+        }
+        if app.state.folder_refresh_requested {
+            app.state.folder_refresh_requested = false
+            load_folder(handle, mut app)
+        }
+        if app.state.open_url_requested {
+            app.state.open_url_requested = false
+            let _ = AndroidLinkHost.open(handle, std.bytes.of_str(bn.APP_URL))
+        }
+        if app.state.update_check_requested {
+            app.state.update_check_requested = false
+            let _ = AndroidUpdateHost.manual_check(handle)
+            app.surface.inner.window.invalidate()
+        }
+        if app.state.update_install_requested {
+            app.state.update_install_requested = false
+            let _ = AndroidUpdateHost.install(handle)
+            app.surface.inner.window.invalidate()
+        }
+        if app.state.save_requested && app.state.save_id != 0u64 {
+            if save_current(handle, app.state) {
+                app.state.save_requested = false
+                app.state.save_id = 0u64
+                app.state.dirty = false
+            }
+        }
+        if kind == ui.engine.EV_TICK {
+            ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
+        }
+        let dirty = app.dirty
+        app.dirty = false
+        ui.android.Surface.requests(app.surface, 0u32, dirty)
+    }
+    match result {
+        .Some(flags) => flags
+        .None => 0u32
+    }
+}
+
+@export("blood_android_snapshot")
+pub fn blood_android_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0u64
+}
+
+/// Placeholder entry so the cdylib package has a callable `main`; Android calls the exports.
+pub fn main() -> u8 { 0u8 }

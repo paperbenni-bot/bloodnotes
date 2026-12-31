@@ -1,0 +1,382 @@
+/// State transitions: notebook navigation, tools, vector ink capture, erasing, undo/redo,
+/// page zoom/pan and the update banner. Pure logic; hosts call `on` for UI messages.
+namespace bn
+
+pub fn mark_dirty(mut s: State) {
+    s.dirty = true
+    s.save_requested = true
+    if s.open_id != 0u64 { s.save_id = s.open_id }
+}
+
+fn snapshot_page(mut s: State) {
+    let .Some((ni, pi)) = s.page_slot() else {
+        s.pending_valid = false
+        return
+    }
+    s.pending_page = s.doc.notebooks[ni].pages[pi].clone()
+    s.pending_valid = true
+}
+
+/// Pushes the pre-gesture page snapshot onto the undo stack once a gesture really edits.
+fn commit_pending(mut s: State) {
+    if !s.pending_valid { return }
+    s.pending_valid = false
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    s.undo.push(s.pending_page.clone())
+    if s.undo.len() > 40u64 { s.undo = s.undo.slice(1u64, s.undo.len()) }
+    s.redo.clear()
+    s.pending_page = Page {}
+    s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+    let _ = pi
+    mark_dirty(mut s)
+}
+
+pub fn reset_history(mut s: State) {
+    s.undo.clear()
+    s.redo.clear()
+    s.pending_valid = false
+    s.pending_page = Page {}
+    s.current = Stroke {}
+    s.gesture = GESTURE_NONE
+}
+
+fn seg_dist2(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+    let vx = bx - ax
+    let vy = by - ay
+    let wx = px - ax
+    let wy = py - ay
+    let len2 = vx * vx + vy * vy
+    let t = if len2 > 0.00001 { std.num.clamp<f32>((wx * vx + wy * vy) / len2, 0.0, 1.0) } else { 0.0 }
+    let dx = px - (ax + t * vx)
+    let dy = py - (ay + t * vy)
+    dx * dx + dy * dy
+}
+
+fn erase_hit(st: Stroke, x: f32, y: f32) -> bool {
+    let reach = ERASER_RADIUS + st.size * 0.5
+    let r2 = reach * reach
+    let n = st.points.len()
+    if n == 0u64 { return false }
+    if n == 1u64 {
+        let dx = st.points[0].x - x
+        let dy = st.points[0].y - y
+        return dx * dx + dy * dy <= r2
+    }
+    for i in 1..n {
+        let a = st.points[i - 1u64]
+        let b = st.points[i]
+        if seg_dist2(a.x, a.y, b.x, b.y, x, y) <= r2 { return true }
+    }
+    false
+}
+
+fn erase_at(mut s: State, x: f32, y: f32) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let any = for i in 0..page.strokes.len() {
+        if erase_hit(page.strokes[i], x, y) { break true }
+    } else { false }
+    if !any { return }
+    commit_pending(mut s)
+    let page2 = s.doc.notebooks[ni].pages[pi]
+    let kept: Vec<Stroke> = []
+    for i in 0..page2.strokes.len() {
+        if !erase_hit(page2.strokes[i], x, y) { kept.push(page2.strokes[i].clone()) }
+    }
+    s.doc.notebooks[ni].pages[pi].strokes = move kept
+    mark_dirty(mut s)
+}
+
+fn append_point(mut s: State, x: f32, y: f32, p: f32) {
+    let n = s.current.points.len()
+    if n > 0u64 {
+        let last = s.current.points[n - 1u64]
+        let dx = x - last.x
+        let dy = y - last.y
+        if dx * dx + dy * dy < 0.42 { return }
+    }
+    if n >= 6000u64 { return }
+    s.current.points.push(Pt { x, y, p: std.num.clamp<f32>(p, 0.0, 1.0) })
+}
+
+fn finish_stroke(mut s: State) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    if s.current.points.len() == 0u64 { return }
+    commit_pending(mut s)
+    let st = s.current.clone()
+    s.doc.notebooks[ni].pages[pi].strokes.push(move st)
+    s.current = Stroke {}
+    mark_dirty(mut s)
+}
+
+fn undo_redo_ready(s: State) -> bool {
+    s.gesture == GESTURE_NONE
+}
+
+pub fn create_notebook(mut s: State, template: u8) {
+    let t = std.num.min<u64>(template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
+    let id = add_notebook(mut s.doc, t, std.perf.now_ns())
+    s.open_id = id
+    s.page_ix = 0u64
+    s.doc.last_open = id
+    reset_view(mut s)
+    reset_history(mut s)
+    s.screen = SCREEN_EDITOR
+    s.save_id = id
+    mark_dirty(mut s)
+}
+
+pub fn open_notebook(mut s: State, id: u64) {
+    if notebook_index(s.doc, id) is .Some(_) {
+        s.open_id = id
+        s.page_ix = 0u64
+        s.doc.last_open = id
+        reset_view(mut s)
+        reset_history(mut s)
+        s.screen = SCREEN_EDITOR
+    }
+}
+
+pub fn go_back(mut s: State) {
+    if s.screen == SCREEN_EDITOR {
+        if s.gesture == GESTURE_DRAW { s.current = Stroke {} }
+        s.gesture = GESTURE_NONE
+        s.pending_valid = false
+        s.page_ix = 0u64
+        s.open_id = 0u64
+        reset_view(mut s)
+        reset_history(mut s)
+        s.screen = SCREEN_HOME
+    } else if s.screen == SCREEN_TEMPLATES {
+        s.screen = SCREEN_HOME
+    }
+}
+
+/// Injects one normalized vector stroke (coordinates 0..1 of the page) for agent scripts.
+pub fn agent_stroke(mut s: State, xs: [f32]) {
+    if xs.len() < 2u64 || s.page_slot() is .None { return }
+    snapshot_page(mut s)
+    s.gesture = GESTURE_DRAW
+    s.current = Stroke {
+        tool: s.tool
+        color: s.current_tool_color()
+        size: s.tool_size()
+        points: []
+    }
+    let i: u64 = 0u64
+    while i + 1u64 < xs.len() {
+        let pr = if i + 2u64 < xs.len() { xs[i + 2u64] } else { 0.55 }
+        let x = std.num.clamp<f32>(xs[i] * PAGE_W, 0.0, PAGE_W)
+        let y = std.num.clamp<f32>(xs[i + 1u64] * PAGE_H, 0.0, PAGE_H)
+        append_point(mut s, x, y, pr)
+        i += 3u64
+    }
+    finish_stroke(mut s)
+    s.gesture = GESTURE_NONE
+}
+
+/// Erases at a normalized page coordinate for agent scripts.
+pub fn agent_erase(mut s: State, nx: f32, ny: f32) {
+    if s.page_slot() is .None { return }
+    snapshot_page(mut s)
+    erase_at(mut s, nx * PAGE_W, ny * PAGE_H)
+    s.pending_valid = false
+    s.pending_page = Page {}
+}
+
+pub fn fire(mut s: State, move msg: Msg) {
+    let _ = on(mut s, move msg, ui.Cmds.new<Msg>())
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .NewNotebook => {
+            if s.screen == SCREEN_HOME { s.screen = SCREEN_TEMPLATES }
+        }
+        .CreateNotebook(template) => {
+            create_notebook(mut s, template)
+        }
+        .OpenNotebook(id) => {
+            open_notebook(mut s, id)
+        }
+        .Back => {
+            go_back(mut s)
+        }
+        .SetTool(tool) => {
+            if tool <= TOOL_ERASER && s.gesture == GESTURE_NONE { s.tool = tool }
+        }
+        .SetColor(ix) => {
+            if s.tool == TOOL_HIGHLIGHT {
+                s.hl_color = palette_color(TOOL_HIGHLIGHT, ix)
+            } else {
+                s.pen_color = palette_color(TOOL_PEN, ix)
+            }
+        }
+        .SetSize(ix) => {
+            if s.gesture == GESTURE_NONE {
+                s.size_ix = std.num.min<u64>(ix.to_u64(), 2u64).to_u8()
+            }
+        }
+        .Undo => {
+            if !undo_redo_ready(s) { return move cmds }
+            let .Some((ni, pi)) = s.page_slot() else { return move cmds }
+            if s.undo.len() == 0u64 { return move cmds }
+            let cur = s.doc.notebooks[ni].pages[pi].clone()
+            let prev = s.undo.pop() ?? Page {}
+            s.redo.push(move cur)
+            s.doc.notebooks[ni].pages[pi] = move prev
+            s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+            mark_dirty(mut s)
+        }
+        .Redo => {
+            if !undo_redo_ready(s) { return move cmds }
+            let .Some((ni, pi)) = s.page_slot() else { return move cmds }
+            if s.redo.len() == 0u64 { return move cmds }
+            let cur = s.doc.notebooks[ni].pages[pi].clone()
+            let next = s.redo.pop() ?? Page {}
+            s.undo.push(move cur)
+            if s.undo.len() > 40u64 { s.undo = s.undo.slice(1u64, s.undo.len()) }
+            s.doc.notebooks[ni].pages[pi] = move next
+            s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+            mark_dirty(mut s)
+        }
+        .ZoomIn => {
+            if s.gesture == GESTURE_NONE {
+                s.zoom = std.num.min<f32>(ZOOM_MAX, s.zoom * 1.25)
+                let aw = s.view_w
+                let ah = canvas_area_h(s)
+                if s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+                clamp_pan(mut s, aw, ah)
+            }
+        }
+        .ZoomOut => {
+            if s.gesture == GESTURE_NONE {
+                s.zoom = std.num.max<f32>(ZOOM_MIN, s.zoom / 1.25)
+                let aw = s.view_w
+                let ah = canvas_area_h(s)
+                if s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+                clamp_pan(mut s, aw, ah)
+            }
+        }
+        .ZoomReset => {
+            if s.gesture == GESTURE_NONE { reset_view(mut s) }
+        }
+        .PrevPage => {
+            if s.gesture == GESTURE_NONE && s.page_ix > 0u64 {
+                s.page_ix -= 1u64
+                reset_view(mut s)
+                reset_history(mut s)
+            }
+        }
+        .NextPage => {
+            if s.gesture == GESTURE_NONE {
+                if s.page_slot() is .Some((ni, _)) {
+                    if s.page_ix + 1u64 < s.doc.notebooks[ni].pages.len() {
+                        s.page_ix += 1u64
+                        reset_view(mut s)
+                        reset_history(mut s)
+                    }
+                }
+            }
+        }
+        .AddPage => {
+            if s.gesture == GESTURE_NONE {
+                if s.page_slot() is .Some((ni, pi)) {
+                    let at = add_page(mut s.doc.notebooks[ni], pi, std.perf.now_ns())
+                    s.page_ix = at
+                    reset_view(mut s)
+                    reset_history(mut s)
+                    mark_dirty(mut s)
+                }
+            }
+        }
+        .Press { mode, x, y, p, w, h } => {
+            s.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
+            if mode == GESTURE_PAN {
+                s.gesture = GESTURE_PAN
+                s.pan_last_x = x
+                s.pan_last_y = y
+                return move cmds
+            }
+            if s.page_slot() is .None { return move cmds }
+            if mode == GESTURE_DRAW {
+                snapshot_page(mut s)
+                s.gesture = GESTURE_DRAW
+                s.current = Stroke {
+                    tool: s.tool
+                    color: s.current_tool_color()
+                    size: s.tool_size()
+                    points: [Pt { x, y, p: s.pressure }]
+                }
+            } else if mode == GESTURE_ERASE {
+                snapshot_page(mut s)
+                s.gesture = GESTURE_ERASE
+                erase_at(mut s, x, y)
+            }
+            let _ = w
+            let _ = h
+        }
+        .Move { x, y, p, w, h } => {
+            if s.gesture == GESTURE_DRAW {
+                s.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
+                append_point(mut s, x, y, s.pressure)
+            } else if s.gesture == GESTURE_ERASE {
+                erase_at(mut s, x, y)
+            } else if s.gesture == GESTURE_PAN {
+                s.pan_x += x - s.pan_last_x
+                s.pan_y += y - s.pan_last_y
+                s.pan_last_x = x
+                s.pan_last_y = y
+                clamp_pan(mut s, w, h)
+            }
+        }
+        .Release => {
+            if s.gesture == GESTURE_DRAW {
+                finish_stroke(mut s)
+            } else if s.gesture == GESTURE_ERASE {
+                if s.pending_valid {
+                    s.pending_valid = false
+                    s.pending_page = Page {}
+                }
+            }
+            s.gesture = GESTURE_NONE
+        }
+        .Cancel => {
+            if s.gesture == GESTURE_DRAW {
+                s.current = Stroke {}
+                s.pending_valid = false
+                s.pending_page = Page {}
+            } else if s.gesture == GESTURE_ERASE && s.pending_valid {
+                s.pending_valid = false
+                s.pending_page = Page {}
+            }
+            s.gesture = GESTURE_NONE
+        }
+        .DismissUpdate => {
+            s.update_stage = UPDATE_NONE
+            s.update_tag = ""
+            s.update_dismissed = true
+        }
+        .InstallUpdate => {
+            s.update_install_requested = true
+        }
+        .OpenWebsite => {
+            s.open_url_requested = true
+        }
+        .ChooseFolder => {
+            s.folder_requested = true
+        }
+        .RefreshFolder => {
+            s.folder_refresh_requested = true
+        }
+        .CheckUpdate => {
+            s.update_dismissed = false
+            if s.update_stage == UPDATE_NONE || s.update_stage == UPDATE_FAILED || s.update_stage == UPDATE_UP_TO_DATE {
+                s.update_stage = UPDATE_CHECKING
+                s.update_tag = ""
+            }
+            s.update_check_requested = true
+        }
+    }
+    move cmds
+}

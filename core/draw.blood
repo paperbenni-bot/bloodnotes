@@ -1,0 +1,832 @@
+/// All Bloodnotes screens: library, template picker and the paper editor with vector ink.
+namespace bn
+
+/// One already-transformed line segment ready for a `ui.canvas` batch.
+@derive(Copy)
+struct Seg {
+    x0: f32 = 0.0
+    y0: f32 = 0.0
+    x1: f32 = 0.0
+    y1: f32 = 0.0
+    w: f32 = 1.0
+    ink: ui.Color = ui.Color.clear()
+    caps: u32 = 0u32
+}
+
+const MAX_SEG: u64 = 240u64
+
+fn plural(n: u64, move one: str, move many: str) -> str {
+    if n == 1u64 { one } else { many }
+}
+
+// --- shared chrome ---------------------------------------------------------
+
+fn circle_button_style(mut v: ui.View<Msg>, size: f32, accent: bool) -> ui.StyleId {
+    let bg = if accent { col_accent() } else { col_surface() }
+    let hover = if accent { col_accent_pressed() } else { rgb(0xF1F2F6) }
+    let pressed = if accent { col_accent_pressed() } else { rgb(0xE4E7EE) }
+    v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        radius: size * 0.5
+        shadow_blur: if accent { 14.0 } else { 8.0 }
+        shadow_dy: if accent { 5.0 } else { 2.0 }
+        shadow_alpha: if accent { 0.22 } else { 0.08 }
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+}
+
+fn icon_circle(mut v: ui.View<Msg>, s: State, key: str, icon: u64, accent: bool, move msg: Msg) {
+    let st = circle_button_style(mut v, 42.0, accent)
+    v.row(key, ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.image("i", ui.Size { w: 19.0, h: 19.0 }, s.icon_image(icon, accent))
+    }
+}
+
+fn pill_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(col_surface())
+        radius: 22.0
+        shadow_blur: 14.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.09
+    })
+}
+
+priv fn flat_icon_button_style(mut v: ui.View<Msg>, active: bool, enabled: bool) -> ui.StyleId {
+    let bg = if active { col_accent() } else { col_surface() }
+    let hover = if active { col_accent_pressed() } else { rgb(0xF1F2F6) }
+    let pressed = if active { col_accent_pressed() } else { rgb(0xE4E7EE) }
+    v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        radius: 14.0
+        opacity: if enabled { 1.0 } else { 0.28 }
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+}
+
+priv fn tool_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, active: bool, enabled: bool, move msg: Msg) {
+    let st = flat_icon_button_style(mut v, active, enabled)
+    v.row(key, ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.image("i", ui.Size { w: 19.0, h: 19.0 }, s.icon_image(icon, active))
+    }
+}
+
+fn pill_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, enabled: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(rgba(0xFFFFFF, 0.0))
+        hover_bg: .Some(rgb(0xF1F2F6))
+        pressed_bg: .Some(rgb(0xE4E7EE))
+        radius: 11.0
+        opacity: if enabled { 1.0 } else { 0.26 }
+    })
+    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(icon, false))
+    }
+}
+
+fn vdivider(mut v: ui.View<Msg>, key: str, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(col_line()) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(h), style: st })
+}
+
+// --- update banner ---------------------------------------------------------
+
+fn small_action(mut v: ui.View<Msg>, label: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(col_accent())
+        hover_bg: .Some(col_accent_pressed())
+        pressed_bg: .Some(rgb(0x3443CC))
+        radius: 15.0
+    })
+    let lbl = v.style(text_style(font(12.5, ui.FACE_BOLD), col_white()))
+    v.row("act", ui.Box { w: .Hug, h: .Fixed(30.0), pad: ui.Insets.xy(13.0, 0.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("l", label, lbl)
+    }
+}
+
+fn update_banner(mut v: ui.View<Msg>, s: State) {
+    let text = match s.update_stage {
+        UPDATE_DOWNLOADING => "Downloading update ${s.update_tag}…"
+        UPDATE_READY => "Update ${s.update_tag} is ready to install"
+        UPDATE_FAILED => "Update failed. Check your connection."
+        UPDATE_CHECKING => "Checking for updates…"
+        UPDATE_UP_TO_DATE => "Bloodnotes ${APP_VERSION} is up to date"
+        _ => ""
+    }
+    let bgc = if s.update_stage == UPDATE_FAILED { col_danger_soft() } else { col_accent_soft() }
+    let st = v.style(ui.Style { bg: .Some(bgc) })
+    let msg_st = v.style(text_style(font(12.5, ui.FACE_SEMIBOLD), col_ink()))
+    v.row("update_banner", ui.Box {
+        w: .Fill, h: .Fixed(44.0), style: st, align: .Center, gap: 10.0,
+        pad: ui.Insets { left: 18.0, top: s.safe_top + 6.0, right: 10.0, bottom: 6.0 }
+    }) { mut v =>
+        v.text_box("m", text, .Fill, .Hug, msg_st)
+        if s.update_stage == UPDATE_READY {
+            small_action(mut v, "Install", Msg.InstallUpdate)
+        } else if s.update_stage == UPDATE_FAILED {
+            small_action(mut v, "Retry", Msg.CheckUpdate)
+        }
+        let xst = v.style(ui.Style { bg: .Some(rgba(0xFFFFFF, 0.0)), hover_bg: .Some(rgb(0xE8EAF2)), radius: 14.0 })
+        v.row("close", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: xst, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(Msg.DismissUpdate)
+            v.image("i", ui.Size { w: 14.0, h: 14.0 }, s.icon_image(ICON_X, false))
+        }
+    }
+}
+
+// --- template and ink geometry ---------------------------------------------
+
+fn push_line(mut out: Vec<Seg>, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, ink: ui.Color, caps: u32) {
+    out.push(Seg { x0, y0, x1, y1, w: std.num.max<f32>(0.5, w), ink, caps })
+}
+
+fn template_segs(mut out: Vec<Seg>, template: u8, g: PageGeom, line_ink: ui.Color, dot_ink: ui.Color, alpha: f32) {
+    let sc = g.scale
+    if template == TEMPLATE_RULED {
+        let ink = ui.Color.from_rgb(0xD9DDE7u32, alpha)
+        let y: f32 = 92.0
+        while y < PAGE_H - 54.0 {
+            push_line(mut out, g.x + 44.0 * sc, g.y + y * sc, g.x + (PAGE_W - 38.0) * sc, g.y + y * sc, 0.8 * sc, ink, 0u32)
+            y += 34.0
+        }
+    } else if template == TEMPLATE_GRID {
+        let ink = ui.Color.from_rgb(0xDCE0EAu32, alpha)
+        let x: f32 = 36.0
+        while x < PAGE_W - 30.0 {
+            push_line(mut out, g.x + x * sc, g.y + 36.0 * sc, g.x + x * sc, g.y + (PAGE_H - 36.0) * sc, 0.7 * sc, ink, 0u32)
+            x += 28.0
+        }
+        let y: f32 = 36.0
+        while y < PAGE_H - 30.0 {
+            push_line(mut out, g.x + 36.0 * sc, g.y + y * sc, g.x + (PAGE_W - 36.0) * sc, g.y + y * sc, 0.7 * sc, ink, 0u32)
+            y += 28.0
+        }
+    } else if template == TEMPLATE_DOTS {
+        let ink = ui.Color.from_rgb(0xAEB5C4u32, alpha)
+        let y: f32 = 38.0
+        while y < PAGE_H - 30.0 {
+            let x: f32 = 38.0
+            while x < PAGE_W - 30.0 {
+                let px = g.x + x * sc
+                let py = g.y + y * sc
+                push_line(mut out, px, py, px + 0.001, py, std.num.max<f32>(1.15, 2.2 * sc), ink, ui.CAP_ROUND)
+                x += 32.0
+            }
+            y += 32.0
+        }
+    }
+    let _ = line_ink
+    let _ = dot_ink
+}
+
+fn stroke_segs(mut out: Vec<Seg>, st: Stroke, g: PageGeom) {
+    let n = st.points.len()
+    if n == 0u64 { return }
+    let sc = g.scale
+    let ink = ink_color(st.color, st.tool)
+    let hl = st.tool == TOOL_HIGHLIGHT
+    let caps: u32 = if hl { 0u32 } else { ui.CAP_ROUND }
+    if n == 1u64 {
+        let pt = st.points[0]
+        let px = g.x + pt.x * sc
+        let py = g.y + pt.y * sc
+        let wpt = if hl { st.size } else { stroke_width(st.size, pt.p) }
+        push_line(mut out, px, py, px + 0.02, py, wpt * sc, ink, if hl { ui.CAP_ROUND } else { caps })
+        return
+    }
+    for i in 1..n {
+        let a = st.points[i - 1u64]
+        let b = st.points[i]
+        let wpt = if hl { st.size } else { stroke_width(st.size, (a.p + b.p) * 0.5) }
+        push_line(mut out, g.x + a.x * sc, g.y + a.y * sc, g.x + b.x * sc, g.y + b.y * sc, wpt * sc, ink, caps)
+    }
+}
+
+fn scene_segs(s: State, page: Page, g: PageGeom) -> Vec<Seg> {
+    let out: Vec<Seg> = []
+    // Highlighters sit under pen ink, like a real highlighter under writing.
+    for pass in 0..2u64 {
+        let want_hl = pass == 0u64
+        for i in 0..page.strokes.len() {
+            let st = page.strokes[i]
+            if (st.tool == TOOL_HIGHLIGHT) == want_hl { stroke_segs(mut out, st, g) }
+        }
+        if s.gesture == GESTURE_DRAW && s.current.points.len() > 0u64 {
+            if (s.current.tool == TOOL_HIGHLIGHT) == want_hl { stroke_segs(mut out, s.current, g) }
+        }
+    }
+    move out
+}
+
+fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let a = ui.canvas.Pt.new(x, y)
+    let b = ui.canvas.Pt.new(x + w, y)
+    let d = ui.canvas.Pt.new(x + w, y + h)
+    let e = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(a, b, d, ink, 0u32)
+    c.tri_solid(a, d, e, ink, 0u32)
+}
+
+fn paint_scene(mut c: ui.canvas.Ctx, g: PageGeom, segs: [Seg], from: u64, to: u64, paper: bool) {
+    if paper {
+        // A soft stacked shadow under the sheet.
+        fill_rect(mut c, g.x - 1.0, g.y + 5.0, g.w + 2.0, g.h + 2.0, rgba(0x1D1F24, 0.045))
+        fill_rect(mut c, g.x - 2.0, g.y + 3.0, g.w + 4.0, g.h + 2.0, rgba(0x1D1F24, 0.055))
+        fill_rect(mut c, g.x, g.y, g.w, g.h, col_surface())
+    }
+    c.set_clip(ui.Rect.new(g.x, g.y, g.w, g.h))
+    for i in from..to {
+        let sg = segs[i]
+        c.line(ui.canvas.Pt.new(sg.x0, sg.y0), ui.canvas.Pt.new(sg.x1, sg.y1), ui.canvas.StrokeStyle {
+            width: sg.w
+            ink: sg.ink
+            caps: sg.caps
+        })
+    }
+}
+
+// --- home / library --------------------------------------------------------
+
+fn meta_text(nb: Notebook) -> str {
+    let pages = nb.pages.len()
+    if nb.pdf_pages > 0u32 {
+        "${template_name(nb.template)} · ${pages} ${plural(pages, "page", "pages")} · PDF"
+    } else {
+        "${template_name(nb.template)} · ${pages} ${plural(pages, "page", "pages")}"
+    }
+}
+
+fn cover_art(mut v: ui.View<Msg>, cover_w: f32, cover_h: f32) {
+    v.canvas_static("cover_art", ui.Size { w: cover_w, h: cover_h }) { mut c =>
+        let soft = ui.Color.srgb(255u8, 255u8, 255u8, 0.20)
+        let strong = ui.Color.srgb(255u8, 255u8, 255u8, 0.88)
+        let row1 = cover_h * 0.28
+        let row2 = cover_h * 0.46
+        let row3 = cover_h * 0.64
+        let lx = cover_w * 0.13
+        let rx = cover_w * 0.87
+        c.line(ui.canvas.Pt.new(lx, row1), ui.canvas.Pt.new(rx, row1), ui.canvas.StrokeStyle { width: 1.5, ink: soft })
+        c.line(ui.canvas.Pt.new(lx, row2), ui.canvas.Pt.new(rx * 0.72, row2), ui.canvas.StrokeStyle { width: 1.5, ink: soft })
+        c.line(ui.canvas.Pt.new(lx, row3), ui.canvas.Pt.new(rx * 0.86, row3), ui.canvas.StrokeStyle { width: 1.5, ink: soft })
+        let pen = ui.canvas.StrokeStyle { width: 3.0, ink: strong, caps: ui.CAP_ROUND }
+        c.quad_bezier(ui.canvas.Pt.new(lx, row1 + 4.0), ui.canvas.Pt.new(cover_w * 0.27, cover_h * 0.15), ui.canvas.Pt.new(cover_w * 0.42, row1 + 2.0), pen)
+        c.quad_bezier(ui.canvas.Pt.new(cover_w * 0.42, row1 + 2.0), ui.canvas.Pt.new(cover_w * 0.54, cover_h * 0.36), ui.canvas.Pt.new(cover_w * 0.64, row2 - 4.0), pen)
+    }
+}
+
+fn notebook_card(mut v: ui.View<Msg>, s: State, nb: Notebook, card_w: f32, ix: u64) {
+    let cover_w = card_w - 20.0
+    let cover_h = 128.0
+    let card_st = v.style(ui.Style {
+        bg: .Some(col_surface())
+        hover_bg: .Some(rgb(0xFCFCFE))
+        pressed_bg: .Some(rgb(0xF1F2F6))
+        radius: 18.0
+        pad: ui.Insets.all(10.0)
+        shadow_blur: 16.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.07
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let title_st = v.style(text_style(font(14.5, ui.FACE_BOLD), col_ink()))
+    let meta_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), col_muted()))
+    let cover_st = v.style(ui.Style { bg: .Some(rgb(cover_color(ix))), radius: 12.0, clip_children: true })
+    v.col("nb_${nb.id}", ui.Box { w: .Fixed(card_w), h: .Hug, style: card_st, gap: 9.0 }) { mut v =>
+        v.on_click(Msg.OpenNotebook(nb.id))
+        v.stack("cover", ui.Box { w: .Fixed(cover_w), h: .Fixed(cover_h), style: cover_st }) { mut v =>
+            cover_art(mut v, cover_w, cover_h)
+            let chip = v.style(ui.Style { bg: .Some(rgba(0xFFFFFF, 0.22)), radius: 8.0 })
+            v.row("chip", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: chip, align: .Center, justify: .Center }) { mut v =>
+                v.image("i", ui.Size { w: 14.0, h: 14.0 }, s.icon_image(if nb.pdf_pages > 0u32 { ICON_FILE_TEXT } else { ICON_BOOK }, true))
+            }
+        }
+        v.col("meta", ui.Box { w: .Fixed(cover_w), h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("t", nb.title, title_st)
+            v.text("m", meta_text(nb), meta_st)
+        }
+    }
+}
+
+fn empty_library(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style { bg: .Some(col_accent_soft()), radius: 42.0 })
+    let title_st = v.style(text_style(font(20.0, ui.FACE_BOLD), col_ink()))
+    let body_st = v.style(text_style(font(13.5, ui.FACE_REGULAR), col_muted()))
+    let btn_st = v.style(ui.Style {
+        bg: .Some(col_accent())
+        hover_bg: .Some(col_accent_pressed())
+        pressed_bg: .Some(rgb(0x3443CC))
+        radius: 24.0
+        shadow_blur: 16.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.22
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let btn_lbl = v.style(text_style(font(15.0, ui.FACE_BOLD), col_white()))
+    v.col("empty", ui.Box {
+        w: .Fill, h: .Hug, align: .Center, gap: 12.0, pad: ui.Insets { left: 18.0, top: 72.0, right: 18.0, bottom: 0.0 }
+    }) { mut v =>
+        v.row("badge", ui.Box { w: .Fixed(84.0), h: .Fixed(84.0), style: st, align: .Center, justify: .Center }) { mut v =>
+            v.image("i", ui.Size { w: 36.0, h: 36.0 }, s.icon_image(ICON_PEN, false))
+        }
+        v.text("t", "Your first notebook", title_st)
+        v.text_box("b", "Take handwritten notes or mark up a PDF with a stylus. Ink stays vector-sharp at any zoom and everything is saved on this device.", .Fill, .Hug, body_st)
+        v.spacer("gap", .Fixed(1.0), .Fixed(6.0))
+        v.row("cta", ui.Box {
+            w: .Hug, h: .Fixed(48.0), style: btn_st, align: .Center, justify: .Center, gap: 8.0,
+            pad: ui.Insets.xy(22.0, 0.0)
+        }) { mut v =>
+            v.on_click(Msg.NewNotebook)
+            v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(ICON_PLUS, true))
+            v.text("l", "New notebook", btn_lbl)
+        }
+    }
+}
+
+fn library_footer(mut v: ui.View<Msg>, s: State) {
+    let small = v.style(text_style(font(12.0, ui.FACE_MEDIUM), col_muted()))
+    let link = v.style(text_style(font(12.0, ui.FACE_SEMIBOLD), col_accent()))
+    let link_st = v.style(ui.Style { hover_bg: .Some(col_accent_soft()), pressed_bg: .Some(rgb(0xE0E3FF)), radius: 12.0 })
+    let label = if s.folder_label.len() > 0u64 { s.folder_label } else { "notes folder" }
+    v.col("footer", ui.Box {
+        w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 4.0 }
+    }) { mut v =>
+        v.row("footer_top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            v.row("ver", ui.Box { w: .Hug, h: .Fixed(30.0), style: link_st, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(Msg.OpenWebsite)
+                v.text("v", "Bloodnotes ${APP_VERSION}", small)
+            }
+            v.rect("dot", ui.Box { w: .Fixed(3.0), h: .Fixed(3.0), style: v.style(ui.Style { bg: .Some(col_faint()), radius: 2.0 }) })
+            v.row("chk", ui.Box { w: .Hug, h: .Fixed(30.0), style: link_st, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(Msg.CheckUpdate)
+                v.text("c", "Check for updates", link)
+            }
+        }
+        v.row("footer_folder", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            v.text("f", "Folder: $label", small)
+            v.row("chg", ui.Box { w: .Hug, h: .Fixed(28.0), style: link_st, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(Msg.ChooseFolder)
+                v.text("ch", "Change", link)
+            }
+        }
+    }
+}
+
+fn folder_gate(mut v: ui.View<Msg>, s: State) {
+    let badge_st = v.style(ui.Style { bg: .Some(col_accent_soft()), radius: 44.0 })
+    let title_st = v.style(text_style(font(21.0, ui.FACE_BOLD), col_ink()))
+    let body_st = v.style(text_style(font(13.5, ui.FACE_REGULAR), col_muted()))
+    let btn_st = v.style(ui.Style {
+        bg: .Some(col_accent())
+        hover_bg: .Some(col_accent_pressed())
+        pressed_bg: .Some(rgb(0x3443CC))
+        radius: 25.0
+        shadow_blur: 16.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.22
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let btn_lbl = v.style(text_style(font(15.0, ui.FACE_BOLD), col_white()))
+    v.col("folder_gate", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 13.0,
+        pad: ui.Insets { left: 30.0, top: 0.0, right: 30.0, bottom: s.safe_bottom + 40.0 }
+    }) { mut v =>
+        v.row("badge", ui.Box { w: .Fixed(88.0), h: .Fixed(88.0), style: badge_st, align: .Center, justify: .Center }) { mut v =>
+            v.image("i", ui.Size { w: 38.0, h: 38.0 }, s.icon_image(ICON_BOOK, false))
+        }
+        v.text("t", "Choose a notes folder", title_st)
+        v.text_box("b", "Every notebook becomes a plain .bnote file in a folder you pick on this device. Point it at a Syncthing folder to sync with your desktop. No account, no cloud.", .Fill, .Hug, body_st)
+        v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
+        v.row("cta", ui.Box {
+            w: .Hug, h: .Fixed(50.0), style: btn_st, align: .Center, justify: .Center, gap: 8.0,
+            pad: ui.Insets.xy(24.0, 0.0)
+        }) { mut v =>
+            v.on_click(Msg.ChooseFolder)
+            v.text("l", "Choose folder", btn_lbl)
+        }
+    }
+}
+
+fn home_screen(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let eyebrow_font = ui.Font { letter_spacing: 1.3, ..ui.Font.sized(10.5, ui.FACE_SEMIBOLD) }
+    let eyebrow_st = v.style(text_style(eyebrow_font, col_muted()))
+    let title_st = v.style(text_style(font(30.0, ui.FACE_BOLD), col_ink()))
+    let sub_st = v.style(text_style(font(13.0, ui.FACE_MEDIUM), col_muted()))
+    let count = s.doc.notebooks.len()
+    let pages_total = 0u64
+    for i in 0..count { pages_total += s.doc.notebooks[i].pages.len() }
+    let sub = if count == 0u64 {
+        "Handwritten notes, PDFs and ideas in one quiet place"
+    } else {
+        "$count ${plural(count, "notebook", "notebooks")} · $pages_total ${plural(pages_total, "page", "pages")}"
+    }
+    let card_w = std.num.min<f32>(186.0, (vp.w - 44.0 - 14.0) * 0.5)
+    let fab_st = circle_button_style(mut v, 58.0, true)
+    v.stack("home_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(col_bg()) }) }) { mut v =>
+        v.col("home_col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if s.update_stage != UPDATE_NONE { update_banner(mut v, s) }
+            if !s.folder_ready {
+                v.col("gate_head", ui.Box {
+                    w: .Fill, h: .Hug, gap: 3.0,
+                    pad: ui.Insets { left: 22.0, top: s.safe_top + 18.0, right: 22.0, bottom: 0.0 }
+                }) { mut v =>
+                    v.text("eyebrow", "BLOODNOTES", eyebrow_st)
+                    v.text("title", "Notebooks", title_st)
+                }
+                folder_gate(mut v, s)
+            } else {
+                v.col("header", ui.Box {
+                    w: .Fill, h: .Hug, gap: 3.0,
+                    pad: ui.Insets { left: 22.0, top: s.safe_top + 18.0, right: 22.0, bottom: 12.0 }
+                }) { mut v =>
+                    v.text("eyebrow", "YOUR LIBRARY", eyebrow_st)
+                    v.text("title", "Notebooks", title_st)
+                    v.text("sub", sub, sub_st)
+                }
+                v.scroll("library", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("lib_content", ui.Box {
+                        w: .Fill, h: .Hug, gap: 14.0,
+                        pad: ui.Insets { left: 22.0, top: 6.0, right: 22.0, bottom: 108.0 }
+                    }) { mut v =>
+                        if count == 0u64 {
+                            empty_library(mut v, s)
+                        } else {
+                            let i = 0u64
+                            while i < count {
+                                v.row("row_${i}", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                                    notebook_card(mut v, s, s.doc.notebooks[i], card_w, i)
+                                    if i + 1u64 < count {
+                                        notebook_card(mut v, s, s.doc.notebooks[i + 1u64], card_w, i + 1u64)
+                                    } else {
+                                        v.spacer("pad", .Fixed(card_w), .Fixed(1.0))
+                                    }
+                                }
+                                i += 2u64
+                            }
+                            library_footer(mut v, s)
+                        }
+                    }
+                }
+            }
+        }
+        if count > 0u64 && s.folder_ready {
+            v.col("fab_wrap", ui.Box {
+                w: .Fill, h: .Fill, align: .End, justify: .End,
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 22.0, bottom: s.safe_bottom + 22.0 }
+            }) { mut v =>
+                v.row("fab", ui.Box { w: .Fixed(58.0), h: .Fixed(58.0), style: fab_st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.NewNotebook)
+                    v.image("i", ui.Size { w: 25.0, h: 25.0 }, s.icon_image(ICON_PLUS, true))
+                }
+            }
+        }
+    }
+}
+
+// --- template picker -------------------------------------------------------
+
+fn template_preview(mut v: ui.View<Msg>, template: u8, pw: f32, ph: f32) {
+    let segs: Vec<Seg> = []
+    let g = PageGeom { x: 0.0, y: 0.0, w: pw, h: ph, scale: pw / PAGE_W }
+    template_segs(mut segs, template, g, col_page_line(), col_page_dot(), 1.0)
+    // Clip the preview to the rounded card by drawing only inside a padded box.
+    let g2 = PageGeom { x: 8.0, y: 6.0, w: pw - 16.0, h: ph - 12.0, scale: (pw - 16.0) / PAGE_W }
+    let segs2: Vec<Seg> = []
+    template_segs(mut segs2, template, g2, col_page_line(), col_page_dot(), 0.95)
+    let n = segs2.len()
+    let chunks = if n == 0u64 { 1u64 } else { (n + MAX_SEG - 1u64) / MAX_SEG }
+    for k in 0..chunks {
+        let from = k * MAX_SEG
+        let to = std.num.min<u64>(from + MAX_SEG, n)
+        v.canvas_static("preview_$k", ui.Size { w: pw, h: ph }) { mut c =>
+            fill_rect(mut c, 0.0, 0.0, pw, ph, col_surface())
+            for i in from..to {
+                let sg = segs2[i]
+                c.line(ui.canvas.Pt.new(sg.x0, sg.y0), ui.canvas.Pt.new(sg.x1, sg.y1), ui.canvas.StrokeStyle {
+                    width: sg.w
+                    ink: sg.ink
+                    caps: sg.caps
+                })
+            }
+        }
+    }
+    let _ = segs
+}
+
+fn template_card(mut v: ui.View<Msg>, s: State, t: u8, card_w: f32, ix: u64) {
+    let prev_w = card_w - 24.0
+    let prev_h = 138.0
+    let card_st = v.style(ui.Style {
+        bg: .Some(col_surface())
+        hover_bg: .Some(rgb(0xFCFCFE))
+        pressed_bg: .Some(rgb(0xF1F2F6))
+        radius: 20.0
+        pad: ui.Insets.all(12.0)
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.07
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let name_st = v.style(text_style(font(15.0, ui.FACE_BOLD), col_ink()))
+    let blurb_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), col_muted()))
+    let preview_st = v.style(ui.Style { bg: .Some(col_surface()), radius: 14.0, border_w: 1.0, border: .Some(col_line()), clip_children: true })
+    let dot_st = v.style(ui.Style { bg: .Some(rgb(cover_color(ix))), radius: 5.0 })
+    v.col("tpl_${t}", ui.Box { w: .Fixed(card_w), h: .Hug, style: card_st, gap: 10.0 }) { mut v =>
+        v.on_click(Msg.CreateNotebook(t))
+        v.stack("preview", ui.Box { w: .Fixed(prev_w), h: .Fixed(prev_h), style: preview_st }) { mut v =>
+            template_preview(mut v, t, prev_w, prev_h)
+        }
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.row("name_row", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot_st })
+                v.text("n", template_name(t), name_st)
+            }
+            v.text_box("b", template_blurb(t), .Fill, .Hug, blurb_st)
+        }
+    }
+}
+
+fn templates_screen(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let title_st = v.style(text_style(font(25.0, ui.FACE_BOLD), col_ink()))
+    let sub_st = v.style(text_style(font(13.0, ui.FACE_MEDIUM), col_muted()))
+    let card_w = std.num.min<f32>(186.0, (vp.w - 44.0 - 14.0) * 0.5)
+    v.col("tpl_root", ui.Box {
+        w: .Fill, h: .Fill, gap: 16.0,
+        style: v.style(ui.Style { bg: .Some(col_bg()) }),
+        pad: ui.Insets { left: 22.0, top: s.safe_top + 14.0, right: 22.0, bottom: s.safe_bottom + 16.0 }
+    }) { mut v =>
+        if s.update_stage != UPDATE_NONE { update_banner(mut v, s) }
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, Msg.Back)
+            v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("t", "New notebook", title_st)
+                v.text("s", "Choose a page template to start with", sub_st)
+            }
+        }
+        v.scroll("tpl_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("tpl_grid", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                v.row("r0", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                    template_card(mut v, s, TEMPLATE_BLANK, card_w, 0u64)
+                    template_card(mut v, s, TEMPLATE_RULED, card_w, 1u64)
+                }
+                v.row("r1", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                    template_card(mut v, s, TEMPLATE_GRID, card_w, 2u64)
+                    template_card(mut v, s, TEMPLATE_DOTS, card_w, 3u64)
+                }
+            }
+        }
+    }
+}
+
+// --- editor ----------------------------------------------------------------
+
+fn page_pill(mut v: ui.View<Msg>, s: State, total: u64) {
+    let st = pill_style(mut v)
+    let num_style = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..ui.Font.aligned(13.0, ui.FACE_BOLD, .Center) }, color: .Some(col_ink()) })
+    v.row("page_pill", ui.Box {
+        w: .Hug, h: .Fixed(40.0), style: st, align: .Center, gap: 0.0, pad: ui.Insets { left: 5.0, top: 0.0, right: 5.0, bottom: 0.0 }
+    }) { mut v =>
+        pill_button(mut v, s, "prev", ICON_CHEVRON_LEFT, s.page_ix > 0u64, Msg.PrevPage)
+        v.text_box("num", "${s.page_ix + 1u64} / $total", .Fixed(46.0), .Fixed(30.0), num_style)
+        pill_button(mut v, s, "next", ICON_CHEVRON_RIGHT, s.page_ix + 1u64 < total, Msg.NextPage)
+        vdivider(mut v, "sep", 18.0)
+        pill_button(mut v, s, "add", ICON_PLUS, true, Msg.AddPage)
+    }
+}
+
+fn zoom_pill(mut v: ui.View<Msg>, s: State) {
+    let st = pill_style(mut v)
+    let pct = std.f32.round(s.zoom * 100.0).to_u64()
+    let lbl = v.style(ui.Style {
+        font: ui.Font { tabular_digits: true, ..ui.Font.aligned(12.0, ui.FACE_BOLD, .Center) }
+        color: .Some(col_ink())
+    })
+    v.row("zoom_pill", ui.Box {
+        w: .Hug, h: .Fixed(40.0), style: st, align: .Center, gap: 0.0, pad: ui.Insets { left: 5.0, top: 0.0, right: 5.0, bottom: 0.0 }
+    }) { mut v =>
+        pill_button(mut v, s, "zout", ICON_ZOOM_OUT, s.zoom > ZOOM_MIN + 0.01, Msg.ZoomOut)
+        v.row("pct_btn", ui.Box { w: .Fixed(38.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
+            v.on_click(Msg.ZoomReset)
+            v.text("pct", "$pct%", lbl)
+        }
+        pill_button(mut v, s, "zin", ICON_ZOOM_IN, s.zoom < ZOOM_MAX - 0.01, Msg.ZoomIn)
+    }
+}
+
+fn color_dot(mut v: ui.View<Msg>, key: str, color: u32, selected: bool, ix: u64) {
+    let outer = v.style(ui.Style {
+        bg: .Some(if selected { col_accent_soft() } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(rgb(0xF1F2F6))
+        pressed_bg: .Some(rgb(0xE4E7EE))
+        radius: 15.0
+        border_w: if selected { 1.5 } else { 0.0 }
+        border: .Some(if selected { col_accent() } else { col_line() })
+    })
+    let dot = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(color, 1.0))
+        radius: 10.0
+        border_w: 1.0
+        border: .Some(rgba(0x1D1F24, 0.10))
+    })
+    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: outer, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(Msg.SetColor(ix))
+        v.rect("d", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: dot })
+    }
+}
+
+fn size_chip(mut v: ui.View<Msg>, key: str, ix: u64, selected: bool) {
+    let chip = v.style(ui.Style {
+        bg: .Some(if selected { col_accent_soft() } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(rgb(0xF1F2F6))
+        pressed_bg: .Some(rgb(0xE4E7EE))
+        radius: 14.0
+    })
+    let dot_size: f32 = 6.0 + ix.to_f32() * 3.6
+    let dot = v.style(ui.Style { bg: .Some(if selected { col_accent() } else { col_muted() }), radius: dot_size * 0.5 })
+    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: chip, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(Msg.SetSize(ix.to_u8()))
+        v.rect("d", ui.Box { w: .Fixed(dot_size), h: .Fixed(dot_size), style: dot })
+    }
+}
+
+fn options_pill(mut v: ui.View<Msg>, s: State) {
+    let st = pill_style(mut v)
+    let hint_st = v.style(text_style(font(12.5, ui.FACE_MEDIUM), col_muted()))
+    v.row("opts", ui.Box {
+        w: .Hug, h: .Fixed(46.0), style: st, align: .Center, gap: 4.0, pad: ui.Insets.xy(9.0, 0.0)
+    }) { mut v =>
+        if s.tool == TOOL_ERASER {
+            v.text("hint", "Drag across ink to erase whole strokes", hint_st)
+        } else {
+            let n = palette_len(s.tool)
+            let cur = palette_index(s.tool, s.current_tool_color())
+            for i in 0..n {
+                color_dot(mut v, "c$i", palette_color(s.tool, i), cur == i, i)
+            }
+            vdivider(mut v, "vsep", 22.0)
+            v.spacer("g", .Fixed(4.0), .Fixed(1.0))
+            for i in 0..3u64 {
+                size_chip(mut v, "s$i", i, s.size_ix.to_u64() == i)
+            }
+        }
+    }
+}
+
+fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style {
+        bg: .Some(col_surface())
+        radius: 28.0
+        shadow_blur: 20.0
+        shadow_dy: 7.0
+        shadow_alpha: 0.11
+    })
+    let can_undo = s.undo.len() > 0u64 && s.gesture == GESTURE_NONE
+    let can_redo = s.redo.len() > 0u64 && s.gesture == GESTURE_NONE
+    v.row("toolbar", ui.Box {
+        w: .Hug, h: .Fixed(56.0), style: st, align: .Center, gap: 2.0, pad: ui.Insets.xy(7.0, 0.0)
+    }) { mut v =>
+        tool_button(mut v, s, "pen", ICON_PEN, s.tool == TOOL_PEN, true, Msg.SetTool(TOOL_PEN))
+        tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, s.tool == TOOL_HIGHLIGHT, true, Msg.SetTool(TOOL_HIGHLIGHT))
+        tool_button(mut v, s, "er", ICON_ERASER, s.tool == TOOL_ERASER, true, Msg.SetTool(TOOL_ERASER))
+        v.spacer("g1", .Fixed(3.0), .Fixed(1.0))
+        vdivider(mut v, "sep1", 26.0)
+        v.spacer("g2", .Fixed(3.0), .Fixed(1.0))
+        tool_button(mut v, s, "undo", ICON_UNDO, false, can_undo, Msg.Undo)
+        tool_button(mut v, s, "redo", ICON_REDO, false, can_redo, Msg.Redo)
+    }
+}
+
+fn editor_top_bar(mut v: ui.View<Msg>, s: State, total: u64) {
+    let pad_st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: s.safe_top + 9.0, right: 12.0, bottom: 9.0 }
+    })
+    v.stack("topbar", ui.Box { w: .Fill, h: .Fixed(s.safe_top + EDITOR_TOP_H), style: pad_st }) { mut v =>
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            page_pill(mut v, s, total)
+        }
+        v.row("sides", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+            icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, Msg.Back)
+            zoom_pill(mut v, s)
+        }
+    }
+}
+
+fn editor_bottom_bar(mut v: ui.View<Msg>, s: State) {
+    let pad_st = v.style(ui.Style {
+        pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: s.safe_bottom + 14.0 }
+    })
+    v.col("bottombar", ui.Box {
+        w: .Fill, h: .Fixed(s.safe_bottom + EDITOR_BOTTOM_H), style: pad_st, gap: 10.0,
+        align: .Center, justify: .End
+    }) { mut v =>
+        options_pill(mut v, s)
+        toolbar_pill(mut v, s)
+    }
+}
+
+fn make_geom(s: State, area_w: f32, area_h: f32) -> PageGeom {
+    page_geom(s, area_w, area_h)
+}
+
+fn editor_screen(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let area_w = std.num.max<f32>(1.0, vp.w)
+    let area_h = std.num.max<f32>(120.0, vp.h - (s.safe_top + EDITOR_TOP_H) - (s.safe_bottom + EDITOR_BOTTOM_H))
+    let g = make_geom(s, area_w, area_h)
+    let segs: Vec<Seg> = []
+    let total = 1u64
+    let has_page = false
+    if s.page_slot() is .Some((ni, pi)) {
+        has_page = true
+        let nb = s.doc.notebooks[ni]
+        total = nb.pages.len()
+        if nb.pdf_pages == 0u32 {
+            template_segs(mut segs, nb.template, g, col_page_line(), col_page_dot(), 1.0)
+        }
+        let ink = scene_segs(s, nb.pages[pi], g)
+        for i in 0..ink.len() { segs.push(ink[i]) }
+    }
+    let n = segs.len()
+    let chunks = std.num.max<u64>(1u64, (n + MAX_SEG - 1u64) / MAX_SEG)
+    let stage_bg = v.style(ui.Style { bg: .Some(col_desk()), clip_children: true })
+    v.col("editor_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(col_desk()) }) }) { mut v =>
+        if s.update_stage != UPDATE_NONE { update_banner(mut v, s) }
+        editor_top_bar(mut v, s, total)
+        v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: stage_bg }) { mut v =>
+            if has_page || true {
+                for k in 0..chunks {
+                    let from = k * MAX_SEG
+                    let to = std.num.min<u64>(from + MAX_SEG, n)
+                    let paper = k == 0u64
+                    v.canvas_static("scene_$k", ui.Size { w: area_w, h: area_h }) { mut c =>
+                        paint_scene(mut c, g, segs, from, to, paper)
+                    }
+                }
+            }
+        }
+        v.on_input(|move ev| -> ui.Reply<Msg> {
+            let area_w2 = ev.rect.w
+            let area_h2 = ev.rect.h
+            let g2 = make_geom(s, area_w2, area_h2)
+            match ev.kind {
+                ui.InputKind.Down { button, clicks: _ } => {
+                    if button != ui.Button.Left { return .Pass }
+                    if s.tool_kind == TOOLKIND_FINGER {
+                        return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, w: area_w2, h: area_h2 })
+                    }
+                    let eraser = s.tool == TOOL_ERASER || s.tool_kind == TOOLKIND_ERASER
+                    let (px, py) = screen_to_page(g2, ev.x, ev.y)
+                    let cx = std.num.clamp<f32>(px, 0.0, PAGE_W)
+                    let cy = std.num.clamp<f32>(py, 0.0, PAGE_H)
+                    .Send(Msg.Press {
+                        mode: if eraser { GESTURE_ERASE } else { GESTURE_DRAW }
+                        x: cx
+                        y: cy
+                        p: s.pressure
+                        w: area_w2
+                        h: area_h2
+                    })
+                }
+                ui.InputKind.Move => {
+                    if s.gesture == GESTURE_PAN {
+                        .Send(Msg.Move { x: ev.x, y: ev.y, p: s.pressure, w: area_w2, h: area_h2 })
+                    } else {
+                        let (px, py) = screen_to_page(g2, ev.x, ev.y)
+                        let cx = std.num.clamp<f32>(px, 0.0, PAGE_W)
+                        let cy = std.num.clamp<f32>(py, 0.0, PAGE_H)
+                        .Send(Msg.Move { x: cx, y: cy, p: s.pressure, w: area_w2, h: area_h2 })
+                    }
+                }
+                ui.InputKind.Up { button: _ } => .Send(Msg.Release)
+                ui.InputKind.Cancel => .Send(Msg.Cancel)
+                _ => .Pass
+            }
+        })
+        editor_bottom_bar(mut v, s)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.screen == SCREEN_HOME {
+        home_screen(mut v, s)
+    } else if s.screen == SCREEN_TEMPLATES {
+        templates_screen(mut v, s)
+    } else {
+        editor_screen(mut v, s)
+    }
+}

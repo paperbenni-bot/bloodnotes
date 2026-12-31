@@ -1,0 +1,268 @@
+name: APK and Linux build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platforms;android-34 build-tools;35.0.0 platform-tools"
+
+      - name: Install Android NDK r27c
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" >> "$GITHUB_ENV"
+
+      - name: Install Blood 0.0.28
+        run: |
+          base="https://github.com/anomalyco/blood/releases/download/v0.0.28"
+          archive="blood-0.0.28-linux-x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "$base/$archive"
+          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep "  $archive\$" SHA256SUMS.txt > blood.sha256 && sha256sum -c blood.sha256)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+
+      - name: Test
+        run: |
+          blood pkg fetch
+          blood check
+          blood lint
+          blood test
+
+      - name: Prepare signing key
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "keystore=$RUNNER_TEMP/release.keystore" >> "$GITHUB_OUTPUT"
+            echo "password=$KEYSTORE_PASSWORD" >> "$GITHUB_OUTPUT"
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret: building with a throwaway debug key."
+            echo "keystore=" >> "$GITHUB_OUTPUT"
+            echo "password=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        env:
+          SIGNING_KEYSTORE: ${{ steps.signing.outputs.keystore }}
+          SIGNING_PASSWORD: ${{ steps.signing.outputs.password }}
+        run: ./scripts/build-apk.sh
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp build/bloodnotes.apk dist/bloodnotes.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/bloodnotes.apk | head -3
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging dist/bloodnotes.apk | grep -E "package:|launchable-activity" | head -3
+          unzip -l dist/bloodnotes.apk | grep -E "libbloodnotes.so|classes.dex"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bloodnotes-apk
+          path: dist/bloodnotes.apk
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 libharfbuzz-dev libfreetype-dev libfontconfig1-dev \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libdbus-1-dev libx11-dev mesa-vulkan-drivers
+          clang-19 --version | head -1
+
+      - name: Install wgpu-native v29.0.1.1 (static archive)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/wgpu.zip" \
+            https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
+          unzip -q "$RUNNER_TEMP/wgpu.zip" 'include/*' 'lib/libwgpu_native.a' -d "$RUNNER_TEMP/wgpu"
+          sudo cp -r "$RUNNER_TEMP/wgpu/include/webgpu" /usr/local/include/
+          sudo cp "$RUNNER_TEMP/wgpu/lib/libwgpu_native.a" /usr/local/lib/
+          sudo ldconfig
+
+      - name: Install Blood 0.0.28
+        run: |
+          base="https://github.com/anomalyco/blood/releases/download/v0.0.28"
+          archive="blood-0.0.28-linux-x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "$base/$archive"
+          curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep "  $archive\$" SHA256SUMS.txt > blood.sha256 && sha256sum -c blood.sha256)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+
+      - name: Build Linux binary
+        run: |
+          blood pkg fetch
+          mkdir -p dist
+          BLOOD_CC="$PWD/scripts/linux-clang" blood build bnlinux.main -o dist/bloodnotes-linux-x86_64
+          chmod +x dist/bloodnotes-linux-x86_64
+          if ldd dist/bloodnotes-linux-x86_64 | grep -q libwgpu_native; then
+            echo "Linux binary still depends on libwgpu_native.so" >&2
+            exit 1
+          fi
+          file dist/bloodnotes-linux-x86_64
+
+      - name: Smoke-test headless render and agent folder storage
+        run: |
+          export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+          ./dist/bloodnotes-linux-x86_64 --demo editor --headless-render smoke.png --frames 2
+          test -s smoke.png
+          mkdir -p "$RUNNER_TEMP/notes"
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/notes" \
+            --exec "demo empty; new ruled; title CI note; tool pen; color 1; stroke 0.2,0.3,0.6 0.5,0.4,0.8; add-page" \
+            --save --dump > dump.json
+          grep -q 'CI note' dump.json
+          test -f "$RUNNER_TEMP/notes/untitled-notebook-1.bnote"
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/notes" --dump | grep -q 'CI note'
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/notes" --exec "open 0; zoom 1.5; pan 20,-30" \
+            --headless-render zoomed.png --frames 2
+          test -s zoomed.png
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bloodnotes-linux
+          path: dist/bloodnotes-linux-x86_64
+          if-no-files-found: error
+
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies
+        run: npm ci --prefix site
+
+      - name: Build VitePress site
+        run: ./scripts/build-site.sh
+
+      - name: Smoke-test site metadata
+        run: |
+          python3 -m json.tool dist/site/version.json >/dev/null
+          test -s dist/site/index.html
+          test -s dist/site/guide.html
+          test -f dist/site/screenshots/editor.png
+          test -f dist/site/logo.svg
+          grep -q 'bloodnotes.apk' dist/site/index.html
+          ! grep -q '{{' dist/site/index.html
+          test -f dist/site/version.json
+
+      - name: Upload Pages artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/site
+
+  deploy-pages:
+    needs: [site]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+  publish:
+    needs: [android, linux]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v8
+        with:
+          name: bloodnotes-apk
+          path: dist
+
+      - name: Download Linux binary
+        uses: actions/download-artifact@v8
+        with:
+          name: bloodnotes-linux
+          path: dist
+
+      - name: Publish continuous prerelease (push to main)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          chmod +x dist/bloodnotes-linux-x86_64
+          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and Linux x86_64 binary."
+          if gh release view continuous >/dev/null 2>&1; then
+            gh release upload continuous dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 --clobber
+            gh release edit continuous --notes "$notes"
+          else
+            gh release create continuous dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 \
+              --prerelease --target "$GITHUB_SHA" \
+              --title "Continuous build" --notes "$notes"
+          fi
+
+      - name: Publish release (tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          chmod +x dist/bloodnotes-linux-x86_64
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 --clobber
+          else
+            gh release create "$tag" dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 \
+              --title "Bloodnotes $tag" --generate-notes
+          fi

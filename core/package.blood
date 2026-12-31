@@ -1,0 +1,20 @@
+/// Pure notebook model, ink logic and Blood UI for Bloodnotes.
+Package {
+    name: "bncore"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep {
+            name: "ui"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "image", source: .Blood },
+    ]
+    test_deps: [
+        Dep { name: "ui.doc", source: .Blood },
+    ]
+}
