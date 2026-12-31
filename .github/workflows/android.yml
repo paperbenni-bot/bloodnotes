@@ -210,7 +210,8 @@ jobs:
           test -s dist/site/guide.html
           test -f dist/site/screenshots/editor.png
           test -f dist/site/logo.svg
-          grep -q 'bloodnotes.apk' dist/site/index.html
+          grep -Eq 'bloodnotes-[0-9]+\.[0-9]+\.[0-9]+\.apk' dist/site/index.html
+          ! grep -q '__VERSION__' dist/site/index.html
           ! grep -q '{{' dist/site/index.html
           test -f dist/site/version.json
 
