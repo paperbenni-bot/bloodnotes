@@ -177,7 +177,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: bloodnotes-linux
-          path: dist/bloodnotes-linux-x86_64
+          path: |
+            dist/bloodnotes-linux-x86_64
+            dist/libpdfium.so
+            dist/bloodnotes-linux-x86_64.tar.gz
           if-no-files-found: error
 
   site:
