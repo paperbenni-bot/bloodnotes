@@ -1,0 +1,420 @@
+/// Rasterized dry-ink tile cache. Committed strokes are tessellated with the same ribbon
+/// geometry as wet ink and baked into page-anchored tiles (at a display-density bucket) so a
+/// frame draws a handful of images regardless of whether the page holds 10 or 50,000 vectors.
+/// Pen strokes appended between frames are rasterized incrementally into the affected tiles;
+/// undo/erase/highlighter layering rebuild only the visible stale tiles.
+namespace bn
+
+pub const TILE_PX: u64 = 256u64
+pub const TILE_MAX: u64 = 64u64
+/// Physical pixels per page point buckets (ratio ~1.35). The renderer picks the smallest
+/// bucket >= the current zoom * display density, so settled tiles are always crisp.
+pub const TILE_BUCKETS: [f32; 17] = [
+    0.28, 0.38, 0.52, 0.70, 0.95, 1.28, 1.72, 2.32, 3.12, 4.2, 5.6, 7.6, 10.2, 13.8, 18.6, 25.0, 34.0
+]
+/// Above the last bucket (zoom 3200% on a 3x display hits this) use a computed bucket.
+pub const TILE_BUCKET_MAX: f32 = 96.0
+
+@derive(Copy)
+pub struct InkBBox {
+    pub x0: f32 = 0.0
+    pub y0: f32 = 0.0
+    pub x1: f32 = 0.0
+    pub y1: f32 = 0.0
+}
+
+/// One cached tile: premultiplied linear RGBA float pixels (kept for incremental updates),
+/// the uploaded image id, and the ink revision it was baked from.
+pub struct InkTile {
+    pub tx: u64 = 0u64
+    pub ty: u64 = 0u64
+    pub image: u32 = 0u32
+    pub pixels: Vec<f32> = []
+    pub rev: u64 = 0u64
+    pub stroke_count: u64 = 0u64
+    pub last_used: u64 = 0u64
+}
+
+/// Per-page tile cache owned by the app state (runtime only, never serialized).
+pub struct InkCache {
+    pub tiles: Vec<InkTile> = []
+    pub valid: bool = false
+    pub nb_id: u64 = 0u64
+    pub page_ix: u64 = 0u64
+    pub bucket: u64 = 0u64
+    pub tscale: f32 = 1.0
+    pub tile_page: f32 = 100.0
+    pub applied_rev: u64 = 0u64
+    pub applied_count: u64 = 0u64
+    pub tick: u64 = 0u64
+}
+
+fn bbox_hits(b: InkBBox, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1
+}
+
+/// Conservative page-space bounds of a stroke including stroke width and AA fringe.
+pub fn stroke_page_bbox(st: Stroke) -> InkBBox {
+    let n = st.points.len()
+    if n == 0u64 { return InkBBox {} }
+    let p0 = st.points[0]
+    let minx = p0.x
+    let maxx = p0.x
+    let miny = p0.y
+    let maxy = p0.y
+    for i in 1..n {
+        let p = st.points[i]
+        if p.x < minx { minx = p.x }
+        if p.x > maxx { maxx = p.x }
+        if p.y < miny { miny = p.y }
+        if p.y > maxy { maxy = p.y }
+    }
+    let half = if st.tool == TOOL_HIGHLIGHT { st.size * 0.5 } else { st.size * 0.68 }
+    let pad = half + 2.0
+    InkBBox { x0: minx - pad, y0: miny - pad, x1: maxx + pad, y1: maxy + pad }
+}
+
+fn page_bboxes(page: Page) -> Vec<InkBBox> {
+    let out: Vec<InkBBox> = []
+    for i in 0..page.strokes.len() { out.push(stroke_page_bbox(page.strokes[i])) }
+    move out
+}
+
+fn release_all(mut c: InkCache, host: u64) needs { ui.WindowHost } {
+    while c.tiles.len() > 0u64 {
+        let t = c.tiles.pop() ?? InkTile {}
+        if t.image != 0u32 { let _ = ui.WindowHost.release_image(host, t.image.to_u64()) }
+    }
+    c.tiles.clear()
+    c.valid = false
+    c.applied_rev = 0u64
+    c.applied_count = 0u64
+}
+
+/// Frees every cached tile image and forgets the cache identity. Called when leaving the
+/// editor, reloading a folder or replacing the document.
+pub fn discard_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
+    release_all(mut s.ink_cache, host)
+    s.tile_active = false
+    s.tile_images.clear()
+}
+
+/// Invalidates the cache without needing a GPU host (e.g. folder reload paths); the next
+/// `prepare_ink_cache` releases old image slots and rebuilds.
+pub fn invalidate_ink_cache(mut s: State) {
+    s.ink_cache.valid = false
+    s.ink_rev += 1u64
+    s.ink_append = 0u8
+    s.ink_append_rev = 0u64
+    s.tile_active = false
+    s.tile_images.clear()
+}
+
+/// Marks a newly appended dry stroke for incremental tile baking.
+pub fn note_ink_append(mut s: State, tool: u8, b: InkBBox) {
+    s.ink_rev += 1u64
+    s.ink_append = if tool == TOOL_HIGHLIGHT { 2u8 } else { 1u8 }
+    s.ink_append_rev = s.ink_rev
+    s.ink_append_x0 = b.x0
+    s.ink_append_y0 = b.y0
+    s.ink_append_x1 = b.x1
+    s.ink_append_y1 = b.y1
+}
+
+/// Marks any non-append edit (erase, undo/redo, page switch) as a full invalidation.
+pub fn note_ink_structural(mut s: State) {
+    s.ink_rev += 1u64
+    s.ink_append = 0u8
+    s.ink_append_rev = 0u64
+}
+
+fn bucket_for_px(px_per_pt: f32) -> (u64, f32) {
+    let need = std.num.max<f32>(px_per_pt * 0.999, 0.05)
+    for i in 0..TILE_BUCKETS.len() {
+        if TILE_BUCKETS[i] >= need { return (i, TILE_BUCKETS[i]) }
+    }
+    // Extreme zoom / density: continuous ceiling in 1.35 steps, capped for sanity.
+    let ts = TILE_BUCKETS[TILE_BUCKETS.len() - 1u64]
+    while ts < need && ts < TILE_BUCKET_MAX { ts *= 1.35 }
+    (TILE_BUCKETS.len(), std.num.min<f32>(ts, TILE_BUCKET_MAX))
+}
+
+fn evict_if_full(mut c: InkCache, host: u64) needs { ui.WindowHost } {
+    while c.tiles.len() >= TILE_MAX {
+        let oldest: u64 = 0u64
+        let oldest_tick = c.tiles[0u64].last_used
+        for i in 1..c.tiles.len() {
+            if c.tiles[i].last_used < oldest_tick {
+                oldest_tick = c.tiles[i].last_used
+                oldest = i
+            }
+        }
+        let victim = c.tiles.swap_remove(oldest) ?? InkTile {}
+        if victim.image != 0u32 { let _ = ui.WindowHost.release_image(host, victim.image.to_u64()) }
+    }
+}
+
+fn find_tile(c: InkCache, tx: u64, ty: u64) -> Option<u64> {
+    for i in 0..c.tiles.len() {
+        if c.tiles[i].tx == tx && c.tiles[i].ty == ty { return .Some(i) }
+    }
+    .None
+}
+
+fn upload_tile(mut tile: InkTile, host: u64) -> bool needs { ui.WindowHost } {
+    let rgba = tile_rgba8(tile.pixels.view_of(), TILE_PX, TILE_PX)
+    let raw = ui.WindowHost.image(host, tile.image.to_u64(), rgba, TILE_PX, TILE_PX)
+    tile.image = raw.to_u32()
+    tile.image != 0u32
+}
+
+/// Bakes all strokes intersecting one tile from scratch in document order (highlighters
+/// first, then pen), using the same ribbon tessellator as wet ink.
+fn raster_tile_full(mut tile: InkTile, page: Page, bboxes: [InkBBox], tx: u64, ty: u64, tile_page: f32, tscale: f32) {
+    let n4 = TILE_PX * TILE_PX * 4u64
+    if tile.pixels.len() != n4 {
+        tile.pixels = Vec.filled<f32>(n4, 0.0)
+    } else {
+        for i in 0..n4 { tile.pixels[i] = 0.0 }
+    }
+    let px0 = tx.to_f32() * tile_page
+    let py0 = ty.to_f32() * tile_page
+    let px1 = px0 + tile_page
+    let py1 = py0 + tile_page
+    let xf = Xform { ox: -px0 * tscale, oy: -py0 * tscale, scale: tscale, feather: 0.7 }
+    let scratch: Vec<InkTri> = []
+    for pass in 0..2u64 {
+        let want_hl = pass == 0u64
+        for i in 0..page.strokes.len() {
+            let st = page.strokes[i]
+            if (st.tool == TOOL_HIGHLIGHT) != want_hl { continue }
+            if !bbox_hits(bboxes[i], px0, py0, px1, py1) { continue }
+            scratch.clear()
+            stroke_tris(mut scratch, st, xf, false)
+            raster_tris(mut tile.pixels, TILE_PX, TILE_PX, scratch.view_of())
+        }
+    }
+    tile.stroke_count = page.strokes.len()
+}
+
+fn composite_appended(mut tile: InkTile, st: Stroke, tx: u64, ty: u64, tile_page: f32, tscale: f32) {
+    let px0 = tx.to_f32() * tile_page
+    let py0 = ty.to_f32() * tile_page
+    let xf = Xform { ox: -px0 * tscale, oy: -py0 * tscale, scale: tscale, feather: 0.7 }
+    let scratch: Vec<InkTri> = []
+    stroke_tris(mut scratch, st, xf, false)
+    raster_tris(mut tile.pixels, TILE_PX, TILE_PX, scratch.view_of())
+}
+
+/// Updates the image list/tile cache so the editor can blit visible tiles in O(1) time
+/// relative to stroke count. Called by both hosts after state changes and before drawing.
+pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
+    if s.screen != SCREEN_EDITOR {
+        if s.ink_cache.tiles.len() > 0u64 || s.ink_cache.valid { release_all(mut s.ink_cache, host) }
+        s.tile_active = false
+        s.tile_images.clear()
+        return
+    }
+    let .Some((ni, pi)) = s.page_slot() else {
+        s.tile_active = false
+        return
+    }
+    let nb = s.doc.notebooks[ni]
+    let page = nb.pages[pi]
+    if !page.loaded {
+        s.tile_active = false
+        return
+    }
+    let area_w = std.num.max<f32>(1.0, s.view_w)
+    let area_h = std.num.max<f32>(1.0, s.view_h)
+    let g = editor_page_geom(s, area_w, area_h)
+
+    // During a pan/zoom gesture the host does not rebuild tiles: the existing grid is moved
+    // and scaled by the current camera for free, matching the cached PDF background.
+    if s.zoom_gesture_active || s.pan_gesture_active || s.gesture == GESTURE_PAN || s.gesture == GESTURE_ERASE {
+        let cache_ok = s.ink_cache.valid && s.ink_cache.nb_id == nb.id && s.ink_cache.page_ix == pi
+        if !cache_ok { s.tile_active = false }
+        return
+    }
+
+    // Exact 1:1 physical-pixel tiles at the settled camera. One tile is always TILE_PX
+    // physical pixels on screen, so adjacent tile bitmaps share the same integer grid and
+    // fractional layout cannot introduce seams. Zoom changes rebuild the visible tiles (the
+    // gesture itself reuses the old grid scaled, then the host refreshes on settle).
+    if page.strokes.len() == 0u64 {
+        if s.ink_cache.valid || s.ink_cache.tiles.len() > 0u64 { release_all(mut s.ink_cache, host) }
+        s.tile_active = false
+        s.tile_images.clear()
+        return
+    }
+    let dpr = if s.display_scale > 0.0 { s.display_scale } else { 1.0 }
+    let px_per_pt = std.num.max<f32>(0.02, g.scale * dpr)
+    let tscale = std.num.min<f32>(px_per_pt, 256.0)
+    let bucket: u64 = 0u64
+    let tile_page = TILE_PX.to_f32() / tscale
+
+    // Visible page rectangle -> visible tile index range, clipped to the page extent.
+    let vx0 = std.num.clamp<f32>((0.0 - g.x) / g.scale, 0.0, nb.page_w)
+    let vx1 = std.num.clamp<f32>((area_w - g.x) / g.scale, 0.0, nb.page_w)
+    let vy0 = std.num.clamp<f32>((0.0 - g.y) / g.scale, 0.0, nb.page_h)
+    let vy1 = std.num.clamp<f32>((area_h - g.y) / g.scale, 0.0, nb.page_h)
+    if !(vx1 > vx0 + 0.01 && vy1 > vy0 + 0.01) {
+        s.tile_active = false
+        s.tile_images.clear()
+        return
+    }
+    let mx = std.num.max<f32>(1.0, (nb.page_w / tile_page - 0.0001) + 1.0).to_u64()
+    let my = std.num.max<f32>(1.0, (nb.page_h / tile_page - 0.0001) + 1.0).to_u64()
+    let tx0 = (vx0 / tile_page).to_u64()
+    let ty0 = (vy0 / tile_page).to_u64()
+    let tx1 = ((vx1 - 0.001) / tile_page).to_u64()
+    let ty1 = ((vy1 - 0.001) / tile_page).to_u64()
+    if tx0 >= mx { tx0 = mx - 1u64 }
+    if ty0 >= my { ty0 = my - 1u64 }
+    if tx1 >= mx { tx1 = mx - 1u64 }
+    if ty1 >= my { ty1 = my - 1u64 }
+    if tx1 < tx0 { tx1 = tx0 }
+    if ty1 < ty0 { ty1 = ty0 }
+    let cols = tx1 - tx0 + 1u64
+    let rows = ty1 - ty0 + 1u64
+    let c = s.ink_cache
+    c.tick += 1u64
+    let tick = c.tick
+
+    // Cache identity: page or density bucket changed -> drop old tiles, start fresh.
+    if !c.valid || c.nb_id != nb.id || c.page_ix != pi || c.bucket != bucket || c.tscale != tscale {
+        release_all(mut c, host)
+        c.valid = true
+        c.nb_id = nb.id
+        c.page_ix = pi
+        c.bucket = bucket
+        c.tscale = tscale
+        c.tile_page = tile_page
+        c.applied_rev = s.ink_rev
+        c.applied_count = page.strokes.len()
+    } else if c.applied_rev != s.ink_rev || c.applied_count != page.strokes.len() {
+        let n = page.strokes.len()
+        let append_ok = c.applied_count + 1u64 == n && s.ink_append_rev == s.ink_rev && c.applied_rev + 1u64 == s.ink_rev
+        if append_ok && s.ink_append == 1u8 && n > 0u64 {
+            // Pen appended: rasterize only the new stroke into tiles it touches; every other
+            // tile is untouched and keeps its pixels. O(affected pixels), not O(page).
+            let st = page.strokes[n - 1u64]
+            let ab = InkBBox { x0: s.ink_append_x0, y0: s.ink_append_y0, x1: s.ink_append_x1, y1: s.ink_append_y1 }
+            let old_count = c.tiles.len()
+            for k in 0..old_count {
+                let idx = old_count - 1u64 - k
+                let tile = c.tiles.swap_remove(idx) ?? InkTile {}
+                if tile.rev == c.applied_rev && tile.stroke_count == c.applied_count && tile.image != 0u32 {
+                    let rx0 = tile.tx.to_f32() * tile_page
+                    let ry0 = tile.ty.to_f32() * tile_page
+                    let rx1 = rx0 + tile_page
+                    let ry1 = ry0 + tile_page
+                    let t2 = tile
+                    if bbox_hits(ab, rx0, ry0, rx1, ry1) {
+                        composite_appended(mut t2, st, t2.tx, t2.ty, tile_page, tscale)
+                        let _ = upload_tile(mut t2, host)
+                    }
+                    t2.stroke_count = n
+                    t2.rev = s.ink_rev
+                    t2.last_used = tick
+                    c.tiles.push(t2)
+                } else {
+                    // Stale tile from an earlier edit: keep it for a full rebuild when visible.
+                    c.tiles.push(tile)
+                }
+            }
+            c.applied_rev = s.ink_rev
+            c.applied_count = n
+        } else if append_ok && s.ink_append == 2u8 && n > 0u64 {
+            // Highlighter appended: it belongs under existing pen ink, so only tiles touched
+            // by the new highlighter are re-baked from scratch; the rest stay cached.
+            let ab = InkBBox { x0: s.ink_append_x0, y0: s.ink_append_y0, x1: s.ink_append_x1, y1: s.ink_append_y1 }
+            for k in 0..c.tiles.len() {
+                let tile = c.tiles[k]
+                if tile.rev != c.applied_rev || tile.stroke_count != c.applied_count { continue }
+                let rx0 = tile.tx.to_f32() * tile_page
+                let ry0 = tile.ty.to_f32() * tile_page
+                if bbox_hits(ab, rx0, ry0, rx0 + tile_page, ry0 + tile_page) {
+                    c.tiles[k].rev = 0u64
+                } else {
+                    c.tiles[k].rev = s.ink_rev
+                    c.tiles[k].stroke_count = n
+                }
+            }
+            c.applied_rev = s.ink_rev
+            c.applied_count = n
+        } else {
+            // Structural change (erase/undo/redo/etc.): mark everything stale; visible tiles
+            // re-bake lazily, offscreen stale tiles wait until they scroll into view.
+            for k in 0..c.tiles.len() {
+                if c.tiles[k].rev != 0u64 { c.tiles[k].rev = 0u64 }
+            }
+            c.applied_rev = s.ink_rev
+            c.applied_count = n
+        }
+    }
+
+    // Rebuild missing/stale visible tiles, then assemble the row-major image grid. Avoid
+    // walking every stroke's points on warm frames: bboxes are only computed if at least
+    // one visible tile actually needs re-baking.
+    let need_build = false
+    for row in 0..rows {
+        let ty = ty0 + row
+        for col in 0..cols {
+            let tx = tx0 + col
+            if !need_build {
+                if find_tile(c, tx, ty) is .Some(ix) {
+                    let t = c.tiles[ix]
+                    if t.rev != s.ink_rev || t.image == 0u32 { need_build = true }
+                } else {
+                    need_build = true
+                }
+            }
+        }
+    }
+    let bboxes = if need_build { page_bboxes(page) } else { Vec.new<InkBBox>() }
+    let view_images: Vec<u32> = []
+    let ok = true
+    for row in 0..rows {
+        let ty = ty0 + row
+        for col in 0..cols {
+            let tx = tx0 + col
+            if !ok { continue }
+            let found = find_tile(c, tx, ty)
+            let tile = match found {
+                .Some(ix) => c.tiles.swap_remove(ix) ?? InkTile {}
+                .None => {
+                    evict_if_full(mut c, host)
+                    InkTile { tx, ty, rev: 0u64, image: 0u32, pixels: [] }
+                }
+            }
+            tile.tx = tx
+            tile.ty = ty
+            if tile.rev != s.ink_rev || tile.image == 0u32 {
+                raster_tile_full(mut tile, page, bboxes.view_of(), tx, ty, tile_page, tscale)
+                tile.rev = s.ink_rev
+                if !upload_tile(mut tile, host) {
+                    ok = false
+                    tile.image = 0u32
+                }
+            }
+            tile.last_used = tick
+            view_images.push(tile.image)
+            c.tiles.push(tile)
+        }
+    }
+
+    s.ink_cache = move c
+    if !ok {
+        s.tile_active = false
+        s.tile_images.clear()
+        return
+    }
+    s.tile_active = true
+    s.tile_images = move view_images
+    s.tile_x0 = tx0
+    s.tile_y0 = ty0
+    s.tile_cols = cols
+    s.tile_rows = rows
+    s.tile_page_w = tile_page
+}

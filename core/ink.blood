@@ -1,0 +1,591 @@
+/// Notewise-class vector ink geometry: every stroke becomes one variable-width filled ribbon
+/// (centripetal Catmull-Rom centreline, pressure-driven radius, round caps) with a soft
+/// anti-aliasing fringe. The same tessellation feeds the GPU triangle mesh for wet ink and the
+/// CPU tile rasterizer for dry ink, so both layers look identical.
+namespace bn
+
+const INK_PI: f32 = 3.14159265
+/// Flattening tolerance in output units (dp for GPU mesh, pixels for tile raster).
+const INK_FLAT_TOL: f32 = 0.16
+const INK_MAX_SUBDIV: u64 = 24u64
+const INK_MAX_STATIONS: u64 = 14000u64
+
+/// Maps page points to output coordinates: `out = offset + page * scale`.
+@derive(Copy)
+pub struct Xform {
+    pub ox: f32 = 0.0
+    pub oy: f32 = 0.0
+    pub scale: f32 = 1.0
+    /// Half-width of the anti-aliasing fringe in output units.
+    pub feather: f32 = 0.7
+}
+
+/// Premultiplied linear RGB + alpha vertex colour.
+@derive(Copy)
+pub struct InkCol {
+    pub r: f32 = 0.0
+    pub g: f32 = 0.0
+    pub b: f32 = 0.0
+    pub a: f32 = 0.0
+}
+
+/// One triangle of a stroke ribbon in output coordinates with per-vertex premultiplied colour.
+@derive(Copy)
+pub struct InkTri {
+    pub ax: f32 = 0.0
+    pub ay: f32 = 0.0
+    pub bx: f32 = 0.0
+    pub by: f32 = 0.0
+    pub cx: f32 = 0.0
+    pub cy: f32 = 0.0
+    pub c0: InkCol = InkCol {}
+    pub c1: InkCol = InkCol {}
+    pub c2: InkCol = InkCol {}
+}
+
+@derive(Copy)
+struct InkSample {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    hw: f32 = 1.0
+    p: f32 = 0.5
+}
+
+@derive(Copy)
+struct InkStation {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    hw: f32 = 1.0
+    nx: f32 = 0.0
+    ny: f32 = 1.0
+    af: f32 = 1.0
+}
+
+@derive(Copy)
+struct InkVertex {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    c: InkCol = InkCol {}
+}
+
+fn premul_col(ink: ui.Color, af: f32) -> InkCol {
+    let a = ink.a * std.num.clamp<f32>(af, 0.0, 1.0)
+    InkCol { r: ink.r * a, g: ink.g * a, b: ink.b * a, a }
+}
+
+fn zero_col() -> InkCol { InkCol {} }
+
+fn add_tri(mut out: Vec<InkTri>, a: InkVertex, b: InkVertex, c: InkVertex) {
+    out.push(InkTri { ax: a.x, ay: a.y, bx: b.x, by: b.y, cx: c.x, cy: c.y, c0: a.c, c1: b.c, c2: c.c })
+}
+
+fn add_quad(mut out: Vec<InkTri>, a: InkVertex, b: InkVertex, c: InkVertex, d: InkVertex) {
+    add_tri(mut out, a, b, c)
+    add_tri(mut out, a, c, d)
+}
+
+fn clamp_u(v: f32, lo: u64, hi: u64) -> u64 {
+    if !(v > 0.0) { return lo }
+    let n = v.to_u64()
+    if n < lo { lo } else if n > hi { hi } else { n }
+}
+
+fn dist2(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    dx * dx + dy * dy
+}
+
+/// Half-width of one station in output units. Pressure drives pen width; highlighters are
+/// constant-width. Mouse/no-pressure input uses 0.55.
+fn sample_hw(st: Stroke, p: f32, scale: f32) -> f32 {
+    if st.tool == TOOL_HIGHLIGHT {
+        std.num.max<f32>(0.35, st.size * 0.5 * scale)
+    } else {
+        std.num.max<f32>(0.25, stroke_width(st.size, p) * 0.5 * scale)
+    }
+}
+
+/// Centripetal Catmull-Rom interpolation through p1..p2 (alpha = 0.5), with p0/p3 as neighbours.
+fn catmull_point(a: InkSample, b: InkSample, c: InkSample, d: InkSample, u: f32) -> (f32, f32) {
+    let d12 = std.f32.sqrt(std.num.max<f32>(dist2(b.x, b.y, c.x, c.y), 1.0e-8))
+    // Clamp neighbour knot spacing to a sane fraction of this segment. Without this,
+    // repeated/coincident endpoint samples make the Barry-Goldman weights huge in f32 and
+    // catastrophic cancellation bends straight two-point lines. Clamping is also the
+    // low-tension behaviour that prevents sharp cusps from overshooting.
+    let d01_raw = std.f32.sqrt(dist2(a.x, a.y, b.x, b.y))
+    let d23_raw = std.f32.sqrt(dist2(c.x, c.y, d.x, d.y))
+    let d01 = std.num.clamp<f32>(if d01_raw > 0.0 { d01_raw } else { d12 * 0.5 }, d12 * 0.3, d12 * 4.0)
+    let d23 = std.num.clamp<f32>(if d23_raw > 0.0 { d23_raw } else { d12 * 0.5 }, d12 * 0.3, d12 * 4.0)
+    let t0: f32 = 0.0
+    let t1 = d01
+    let t2 = t1 + d12
+    let t3 = t2 + d23
+    let t = t1 + (t2 - t1) * u
+    let w01a = (t1 - t) / (t1 - t0)
+    let w01b = (t - t0) / (t1 - t0)
+    let a1x = w01a * a.x + w01b * b.x
+    let a1y = w01a * a.y + w01b * b.y
+    let w12a = (t2 - t) / (t2 - t1)
+    let w12b = (t - t1) / (t2 - t1)
+    let a2x = w12a * b.x + w12b * c.x
+    let a2y = w12a * b.y + w12b * c.y
+    let w23a = (t3 - t) / (t3 - t2)
+    let w23b = (t - t2) / (t3 - t2)
+    let a3x = w23a * c.x + w23b * d.x
+    let a3y = w23a * c.y + w23b * d.y
+    let w02a = (t2 - t) / (t2 - t0)
+    let w02b = (t - t0) / (t2 - t0)
+    let b1x = w02a * a1x + w02b * a2x
+    let b1y = w02a * a1y + w02b * a2y
+    let w13a = (t3 - t) / (t3 - t1)
+    let w13b = (t - t1) / (t3 - t1)
+    let b2x = w13a * a2x + w13b * a3x
+    let b2y = w13a * a2y + w13b * a3y
+    let wm1 = (t2 - t) / (t2 - t1)
+    let wm2 = (t - t1) / (t2 - t1)
+    (wm1 * b1x + wm2 * b2x, wm1 * b1y + wm2 * b2y)
+}
+
+/// Adaptive subdivision count from the flatness error at the curve midpoint and chord length.
+fn segment_steps(a: InkSample, b: InkSample, c: InkSample, d: InkSample) -> u64 {
+    let chord2 = dist2(b.x, b.y, c.x, c.y)
+    if chord2 < 1.0e-5 { return 1u64 }
+    let (mx, my) = catmull_point(a, b, c, d, 0.5)
+    let ex = mx - (b.x + c.x) * 0.5
+    let ey = my - (b.y + c.y) * 0.5
+    let err = std.f32.sqrt(ex * ex + ey * ey)
+    let n_err = std.f32.sqrt(8.0 * err / INK_FLAT_TOL) + 0.999
+    let chord = std.f32.sqrt(chord2)
+    let n_len = chord / 22.0 + 0.999
+    let n = std.num.max<f32>(n_err, n_len)
+    if n <= 1.0 { 1u64 } else { clamp_u(n, 1u64, INK_MAX_SUBDIV) }
+}
+
+fn append_cap(mut out: Vec<InkTri>, cx: f32, cy: f32, dx: f32, dy: f32, hw: f32, f: f32, ink: ui.Color, af: f32) {
+    let rc = std.num.max<f32>(hw - f, 0.0)
+    let ro = hw + f
+    let px = -dy
+    let py = dx
+    let n = clamp_u(INK_PI * hw / 2.6 + 0.999, 3u64, 12u64)
+    let core = premul_col(ink, af)
+    let none = zero_col()
+    let center = InkVertex { x: cx, y: cy, c: core }
+    let prev_c = InkVertex { x: cx + px * rc * -1.0, y: cy + py * rc * -1.0, c: core }
+    let prev_o = InkVertex { x: cx + px * ro * -1.0, y: cy + py * ro * -1.0, c: none }
+    for k in 1..=n {
+        let a = -INK_PI * 0.5 + INK_PI * k.to_f32() / n.to_f32()
+        let ca = std.f32.cos(a)
+        let sa = std.f32.sin(a)
+        let ux = dx * ca + px * sa
+        let uy = dy * ca + py * sa
+        let cv = InkVertex { x: cx + ux * rc, y: cy + uy * rc, c: core }
+        let ov = InkVertex { x: cx + ux * ro, y: cy + uy * ro, c: none }
+        if rc > 0.001 { add_tri(mut out, center, prev_c, cv) }
+        add_quad(mut out, prev_c, prev_o, ov, cv)
+        prev_c = cv
+        prev_o = ov
+    }
+}
+
+fn append_disc(mut out: Vec<InkTri>, cx: f32, cy: f32, hw: f32, f: f32, ink: ui.Color, af: f32) {
+    let rc = std.num.max<f32>(hw - f, 0.0)
+    let ro = hw + f
+    let n = clamp_u(2.0 * INK_PI * hw / 2.6 + 0.999, 6u64, 18u64)
+    let core = premul_col(ink, af)
+    let none = zero_col()
+    let center = InkVertex { x: cx, y: cy, c: core }
+    let a0: f32 = 0.0
+    let prev_c = InkVertex { x: cx + rc, y: cy, c: core }
+    let prev_o = InkVertex { x: cx + ro, y: cy, c: none }
+    for k in 1..=n {
+        let a = a0 + 2.0 * INK_PI * k.to_f32() / n.to_f32()
+        let ux = std.f32.cos(a)
+        let uy = std.f32.sin(a)
+        let cv = InkVertex { x: cx + ux * rc, y: cy + uy * rc, c: core }
+        let ov = InkVertex { x: cx + ux * ro, y: cy + uy * ro, c: none }
+        if rc > 0.001 { add_tri(mut out, center, prev_c, cv) }
+        add_quad(mut out, prev_c, prev_o, ov, cv)
+        prev_c = cv
+        prev_o = ov
+    }
+}
+
+fn make_samples(st: Stroke, xf: Xform) -> Vec<InkSample> {
+    let samples: Vec<InkSample> = []
+    let sc = xf.scale
+    for i in 0..st.points.len() {
+        let pt = st.points[i]
+        samples.push(InkSample {
+            x: xf.ox + pt.x * sc
+            y: xf.oy + pt.y * sc
+            hw: sample_hw(st, pt.p, sc)
+            p: pt.p
+        })
+    }
+    move samples
+}
+
+/// Emits stations for curve segments `seg_from..=seg_to` (inclusive; each segment covers
+/// samples i..i+1). Segment i depends on samples i-1..i+2 clamped at the stroke ends, so a
+/// split mesh can share an exact boundary cross-section with its other half.
+fn append_segment_stations(mut stations: Vec<InkStation>, samples: [InkSample], st: Stroke, sc: f32, seg_from: u64, seg_to: u64) {
+    let n = samples.len()
+    if n < 2u64 || seg_to >= n - 1u64 { return }
+    let i = seg_from
+    while i <= seg_to {
+        if stations.len() >= INK_MAX_STATIONS { break }
+        let ia = if i > 0u64 { i - 1u64 } else { 0u64 }
+        let ib = i
+        let ic = i + 1u64
+        let id = if i + 2u64 < n { i + 2u64 } else { n - 1u64 }
+        let a = samples[ia]
+        let b = samples[ib]
+        let c = samples[ic]
+        let d = samples[id]
+        let steps = segment_steps(a, b, c, d)
+        let chord2 = dist2(b.x, b.y, c.x, c.y)
+        if chord2 < 1.0e-5 {
+            if i == seg_from {
+                stations.push(InkStation { x: b.x, y: b.y, hw: b.hw, af: 1.0 })
+            }
+            i += 1u64
+            continue
+        }
+        for k in 0..=steps {
+            if i > seg_from && k == 0u64 { continue }
+            let u = k.to_f32() / steps.to_f32()
+            let (x, y) = catmull_point(a, b, c, d, u)
+            let pu = u * u * (3.0 - 2.0 * u)
+            let p = b.p + (c.p - b.p) * pu
+            stations.push(InkStation { x, y, hw: sample_hw(st, p, sc), af: 1.0 })
+            if stations.len() >= INK_MAX_STATIONS { break }
+        }
+        i += 1u64
+    }
+}
+
+/// Builds the ribbon strip/caps from a station list. `boundary_side`: 1 = the first station's
+/// normal is supplied by `bnx/bny` (tail half of a split wet stroke), 2 = the last station's
+/// normal is supplied (head half). Both halves then share an identical boundary edge.
+priv fn finish_ribbon(mut out: Vec<InkTri>, mut stations: Vec<InkStation>, samples: [InkSample], ink: ui.Color, f: f32, cap_start: bool, cap_end: bool, predict: bool, boundary_side: u8, bnx: f32, bny: f32) {
+    let m0 = stations.len()
+    if m0 == 0u64 { return }
+    // Wet ink latency compensation: extrapolate a short temporary tail from the last two
+    // samples. It fades out, is rebuilt every frame, and is never stored in the stroke.
+    if cap_end && predict && samples.len() >= 2u64 {
+        let n = samples.len()
+        let p_last = samples[n - 1u64]
+        let p_prev = samples[n - 2u64]
+        let dx = p_last.x - p_prev.x
+        let dy = p_last.y - p_prev.y
+        let len = std.f32.sqrt(dx * dx + dy * dy)
+        if len > 0.25 {
+            let ux = dx / len
+            let uy = dy / len
+            let total = std.num.clamp<f32>(len * 0.62, 1.0, 9.0)
+            let tail = stations[stations.len() - 1u64]
+            stations.push(InkStation { x: tail.x + ux * total * 0.58, y: tail.y + uy * total * 0.58, hw: hw_tail(tail.hw, 0.93), af: 0.62 })
+            stations.push(InkStation { x: tail.x + ux * total, y: tail.y + uy * total, hw: hw_tail(tail.hw, 0.78), af: 0.24 })
+        }
+    }
+    let m = stations.len()
+    // Orient every station using its neighbours (central difference, one-sided at ends).
+    let prev_nx: f32 = if boundary_side == 1u8 { bnx } else { 0.0 }
+    let prev_ny: f32 = if boundary_side == 1u8 { bny } else { 1.0 }
+    for i in 0..m {
+        if boundary_side == 1u8 && i == 0u64 {
+            stations[0].nx = prev_nx
+            stations[0].ny = prev_ny
+            continue
+        }
+        if boundary_side == 2u8 && i + 1u64 == m {
+            stations[i].nx = bnx
+            stations[i].ny = bny
+            continue
+        }
+        let cur = stations[i]
+        let tx: f32 = 0.0
+        let ty: f32 = 0.0
+        if i == 0u64 {
+            if m > 1u64 {
+                let nxt = stations[1]
+                tx = nxt.x - cur.x
+                ty = nxt.y - cur.y
+            }
+        } else if i + 1u64 == m {
+            let prv = stations[i - 1u64]
+            tx = cur.x - prv.x
+            ty = cur.y - prv.y
+        } else {
+            let prv = stations[i - 1u64]
+            let nxt = stations[i + 1u64]
+            tx = nxt.x - prv.x
+            ty = nxt.y - prv.y
+        }
+        let l2 = tx * tx + ty * ty
+        if l2 > 1.0e-10 {
+            let l = std.f32.sqrt(l2)
+            stations[i].nx = -ty / l
+            stations[i].ny = tx / l
+        } else {
+            stations[i].nx = prev_nx
+            stations[i].ny = prev_ny
+        }
+        prev_nx = stations[i].nx
+        prev_ny = stations[i].ny
+    }
+    if m == 1u64 {
+        let s0 = stations[0]
+        if cap_start || cap_end { append_disc(mut out, s0.x, s0.y, s0.hw, f, ink, s0.af) }
+        return
+    }
+    // One continuous strip: core + two alpha-fringe rails. No overlaps -> translucent
+    // highlighters never double-blend at joins.
+    for i in 0..(m - 1u64) {
+        let sa = stations[i]
+        let sb = stations[i + 1u64]
+        let ca = premul_col(ink, sa.af)
+        let cb = premul_col(ink, sb.af)
+        let none = zero_col()
+        let rca = std.num.max<f32>(sa.hw - f, 0.0)
+        let rcb = std.num.max<f32>(sb.hw - f, 0.0)
+        let roa = sa.hw + f
+        let rob = sb.hw + f
+        let lca = InkVertex { x: sa.x + sa.nx * rca, y: sa.y + sa.ny * rca, c: ca }
+        let lcb = InkVertex { x: sb.x + sb.nx * rcb, y: sb.y + sb.ny * rcb, c: cb }
+        let loa = InkVertex { x: sa.x + sa.nx * roa, y: sa.y + sa.ny * roa, c: none }
+        let lob = InkVertex { x: sb.x + sb.nx * rob, y: sb.y + sb.ny * rob, c: none }
+        let rca_v = InkVertex { x: sa.x - sa.nx * rca, y: sa.y - sa.ny * rca, c: ca }
+        let rcb_v = InkVertex { x: sb.x - sb.nx * rcb, y: sb.y - sb.ny * rcb, c: cb }
+        let roa_v = InkVertex { x: sa.x - sa.nx * roa, y: sa.y - sa.ny * roa, c: none }
+        let rob_v = InkVertex { x: sb.x - sb.nx * rob, y: sb.y - sb.ny * rob, c: none }
+        add_quad(mut out, loa, lca, lcb, lob)
+        if rca > 0.001 || rcb > 0.001 {
+            add_quad(mut out, lca, rca_v, rcb_v, lcb)
+        }
+        add_quad(mut out, rca_v, roa_v, rob_v, rcb_v)
+    }
+    if cap_start {
+        let s_first = stations[0]
+        let s_next = stations[1]
+        let sdx = s_next.x - s_first.x
+        let sdy = s_next.y - s_first.y
+        let sl = std.f32.sqrt(sdx * sdx + sdy * sdy)
+        if sl > 1.0e-6 {
+            sdx /= sl
+            sdy /= sl
+            append_cap(mut out, s_first.x, s_first.y, -sdx, -sdy, s_first.hw, f, ink, s_first.af)
+        }
+    }
+    if cap_end {
+        let s_end = stations[m - 1u64]
+        let s_prev = stations[m - 2u64]
+        let edx = s_end.x - s_prev.x
+        let edy = s_end.y - s_prev.y
+        let el = std.f32.sqrt(edx * edx + edy * edy)
+        if el > 1.0e-6 {
+            edx /= el
+            edy /= el
+            append_cap(mut out, s_end.x, s_end.y, edx, edy, s_end.hw, f, ink, s_end.af)
+        }
+    }
+}
+
+/// Tessellates one stroke into a single filled, variable-width ribbon polygon.
+/// `predict` appends a short, fading extrapolated tail (wet ink only; never persisted).
+pub fn stroke_tris(mut out: Vec<InkTri>, st: Stroke, xf: Xform, predict: bool) {
+    let n = st.points.len()
+    if n == 0u64 { return }
+    let ink = ink_color(st.color, st.tool)
+    let f = std.num.max<f32>(xf.feather, 0.05)
+    let samples = make_samples(st, xf)
+    if n == 1u64 {
+        let s0 = samples[0]
+        append_disc(mut out, s0.x, s0.y, s0.hw, f, ink, 1.0)
+        return
+    }
+    let stations: Vec<InkStation> = []
+    append_segment_stations(mut stations, samples.view_of(), st, xf.scale, 0u64, n - 2u64)
+    if stations.len() == 0u64 {
+        let s0 = samples[0]
+        append_disc(mut out, s0.x, s0.y, s0.hw, f, ink, 1.0)
+        return
+    }
+    finish_ribbon(mut out, mut stations, samples.view_of(), ink, f, true, true, predict, 0u8, 0.0, 1.0)
+}
+
+/// Half of a split wet stroke. `head` renders segments 0..=cut-1 from the stroke start with
+/// no end cap; `tail` renders segments cut..=n-2 with no start cap and the live predicted
+/// tail. Both share the boundary station at sample `cut` and the same supplied normal, so
+/// the two meshes meet without a seam or translucent overlap while only the short tail is
+/// re-tessellated on each stylus sample.
+pub fn stroke_tris_half(mut out: Vec<InkTri>, st: Stroke, xf: Xform, cut: u64, head: bool) {
+    let n = st.points.len()
+    if n < 3u64 || cut == 0u64 || cut + 1u64 >= n { return }
+    let ink = ink_color(st.color, st.tool)
+    let f = std.num.max<f32>(xf.feather, 0.05)
+    let samples = make_samples(st, xf)
+    let p_prev = samples[cut - 1u64]
+    let p_next = samples[cut + 1u64]
+    let tx = p_next.x - p_prev.x
+    let ty = p_next.y - p_prev.y
+    let l = std.f32.sqrt(tx * tx + ty * ty)
+    let bnx: f32 = if l > 1.0e-6 { -ty / l } else { 0.0 }
+    let bny: f32 = if l > 1.0e-6 { tx / l } else { 1.0 }
+    let stations: Vec<InkStation> = []
+    if head {
+        append_segment_stations(mut stations, samples.view_of(), st, xf.scale, 0u64, cut - 1u64)
+        if stations.len() == 0u64 { return }
+        finish_ribbon(mut out, mut stations, samples.view_of(), ink, f, true, false, false, 2u8, bnx, bny)
+    } else {
+        append_segment_stations(mut stations, samples.view_of(), st, xf.scale, cut, n - 2u64)
+        if stations.len() == 0u64 { return }
+        finish_ribbon(mut out, mut stations, samples.view_of(), ink, f, false, true, true, 1u8, bnx, bny)
+    }
+}
+
+fn hw_tail(hw: f32, k: f32) -> f32 { std.num.max<f32>(0.2, hw * k) }
+
+/// Converts a tessellated triangle to the engine's GPU `TriInst` (premultiplied f16 ink).
+pub fn tri_inst(t: InkTri) -> ui.engine.TriInst {
+    ui.engine.TriInst {
+        a: std.simd.f32x2.from_array([t.ax, t.ay])
+        b: std.simd.f32x2.from_array([t.bx, t.by])
+        c: std.simd.f32x2.from_array([t.cx, t.cy])
+        ink_a: std.simd.f16x4.from_array([t.c0.r.to_f16(), t.c0.g.to_f16(), t.c0.b.to_f16(), t.c0.a.to_f16()])
+        ink_b: std.simd.f16x4.from_array([t.c1.r.to_f16(), t.c1.g.to_f16(), t.c1.b.to_f16(), t.c1.a.to_f16()])
+        ink_c: std.simd.f16x4.from_array([t.c2.r.to_f16(), t.c2.g.to_f16(), t.c2.b.to_f16(), t.c2.a.to_f16()])
+        meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, 0u32, 0u32, 0u32])
+    }
+}
+
+/// Converts a triangle list to GPU instances.
+pub fn tris_upload(tris: [InkTri]) -> Vec<ui.engine.TriInst> {
+    let out: Vec<ui.engine.TriInst> = []
+    for i in 0..tris.len() { out.push(tri_inst(tris[i])) }
+    move out
+}
+
+// --- CPU triangle rasterizer (dry-ink tile cache) --------------------------
+
+/// Source-over composites one premultiplied triangle into a W x H premultiplied linear buffer.
+pub fn raster_tri(mut px: Vec<f32>, w: u64, h: u64, t: InkTri) {
+    let ax = t.ax
+    let ay = t.ay
+    let bx = t.bx
+    let by = t.by
+    let cx = t.cx
+    let cy = t.cy
+    let c0 = t.c0
+    let c1 = t.c1
+    let c2 = t.c2
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    if area < 0.0 {
+        // Swap b and c so the winding is positive (all edge functions >= 0 inside).
+        let tx = bx
+        let ty = by
+        bx = cx
+        by = cy
+        cx = tx
+        cy = ty
+        let tc = c1
+        c1 = c2
+        c2 = tc
+        area = -area
+    }
+    if !(area > 1.0e-7) { return }
+    let min_x = std.num.min<f32>(ax, std.num.min<f32>(bx, cx))
+    let max_x = std.num.max<f32>(ax, std.num.max<f32>(bx, cx))
+    let min_y = std.num.min<f32>(ay, std.num.min<f32>(by, cy))
+    let max_y = std.num.max<f32>(ay, std.num.max<f32>(by, cy))
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    if max_x < 0.0 || max_y < 0.0 || min_x > wf || min_y > hf { return }
+    let x0 = std.f32.floor(min_x)
+    let x1 = std.f32.ceil(max_x)
+    let y0 = std.f32.floor(min_y)
+    let y1 = std.f32.ceil(max_y)
+    if x0 < 0.0 { x0 = 0.0 }
+    if y0 < 0.0 { y0 = 0.0 }
+    if x1 > wf { x1 = wf }
+    if y1 > hf { y1 = hf }
+    if !(x1 > x0 && y1 > y0) { return }
+    let ix0 = x0.to_u64()
+    let ix1 = x1.to_u64()
+    let iy0 = y0.to_u64()
+    let iy1 = y1.to_u64()
+    let inv_area = 1.0 / area
+    // Edge coefficients for w0 = cross(b,c,p), w1 = cross(c,a,p), w2 = cross(a,b,p).
+    let e0_dx = -(cy - by)
+    let e1_dx = -(ay - cy)
+    let e2_dx = -(by - ay)
+    // Premultiplied vertex colours.
+    let r0 = c0.r
+    let g0 = c0.g
+    let b0 = c0.b
+    let a0 = c0.a
+    let r1 = c1.r
+    let g1 = c1.g
+    let b1 = c1.b
+    let a1 = c1.a
+    let r2 = c2.r
+    let g2 = c2.g
+    let b2 = c2.b
+    let a2 = c2.a
+    let y = iy0
+    while y < iy1 {
+        let py = y.to_f32() + 0.5
+        let px0 = ix0.to_f32() + 0.5
+        let w0 = (cx - bx) * (py - by) - (cy - by) * (px0 - bx)
+        let w1 = (ax - cx) * (py - cy) - (ay - cy) * (px0 - cx)
+        let w2 = (bx - ax) * (py - ay) - (by - ay) * (px0 - ax)
+        let x = ix0
+        while x < ix1 {
+            if w0 >= -0.00001 && w1 >= -0.00001 && w2 >= -0.00001 {
+                let l0 = w0 * inv_area
+                let l1 = w1 * inv_area
+                let l2 = w2 * inv_area
+                let sa = a0 * l0 + a1 * l1 + a2 * l2
+                if sa > 0.0005 {
+                    let sr = r0 * l0 + r1 * l1 + r2 * l2
+                    let sg = g0 * l0 + g1 * l1 + g2 * l2
+                    let sb = b0 * l0 + b1 * l1 + b2 * l2
+                    let o = (y * w + x) * 4u64
+                    let k = 1.0 - sa
+                    px[o] = sr + px[o] * k
+                    px[o + 1u64] = sg + px[o + 1u64] * k
+                    px[o + 2u64] = sb + px[o + 2u64] * k
+                    px[o + 3u64] = sa + px[o + 3u64] * k
+                }
+            }
+            w0 += e0_dx
+            w1 += e1_dx
+            w2 += e2_dx
+            x += 1u64
+        }
+        y += 1u64
+    }
+}
+
+/// Rasterizes a triangle batch into a premultiplied linear RGBA float buffer (cleared first).
+pub fn raster_tris(mut px: Vec<f32>, w: u64, h: u64, tris: [InkTri]) {
+    for i in 0..tris.len() { raster_tri(mut px, w, h, tris[i]) }
+}
+
+/// Converts premultiplied linear RGBA floats to sRGB RGBA8 bytes for `WindowHost.image`.
+pub fn tile_rgba8(px: [f32], w: u64, h: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(w * h * 4u64, 0u8)
+    for i in 0..(w * h) {
+        let o = i * 4u64
+        let a = std.num.clamp<f32>(px[o + 3u64], 0.0, 1.0)
+        if a > 0.002 {
+            let inv = 1.0 / std.num.max<f32>(px[o + 3u64], 0.00001)
+            out[o] = ui.linear_to_srgb_u8(px[o] * inv)
+            out[o + 1u64] = ui.linear_to_srgb_u8(px[o + 1u64] * inv)
+            out[o + 2u64] = ui.linear_to_srgb_u8(px[o + 2u64] * inv)
+            out[o + 3u64] = std.num.clamp<f32>(a * 255.0 + 0.5, 0.0, 255.0).to_u8()
+        }
+    }
+    move out
+}

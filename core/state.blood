@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.3.0"
+pub const APP_VERSION: str = "0.4.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -173,6 +173,25 @@ pub struct State {
     pub updater_dir: str = ""
     pub updater_api: str = ""
     pub open_url_requested: bool = false
+    // --- ink engine runtime (not persisted) ---------------------------------
+    /// Bumped on every stroke/page-content edit so tile caches and memos invalidate.
+    pub ink_rev: u64 = 0u64
+    /// 1 = last change appended a pen stroke, 2 = appended a highlighter, 0 = structural.
+    pub ink_append: u8 = 0u8
+    pub ink_append_rev: u64 = 0u64
+    pub ink_append_x0: f32 = 0.0
+    pub ink_append_y0: f32 = 0.0
+    pub ink_append_x1: f32 = 0.0
+    pub ink_append_y1: f32 = 0.0
+    /// Dry-ink tile cache (rasterized committed strokes) and the visible tile grid.
+    pub ink_cache: InkCache = InkCache {}
+    pub tile_active: bool = false
+    pub tile_images: Vec<u32> = []
+    pub tile_x0: u64 = 0u64
+    pub tile_y0: u64 = 0u64
+    pub tile_cols: u64 = 0u64
+    pub tile_rows: u64 = 0u64
+    pub tile_page_w: f32 = 100.0
 }
 
 pub fn State.new() -> State {

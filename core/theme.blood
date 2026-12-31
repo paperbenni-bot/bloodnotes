@@ -47,5 +47,5 @@ pub fn ink_color(rgb_hex: u32, tool: u8) -> ui.Color {
     let r: u8 = ((rgb_hex >> 16u32) & 0xFFu32).to_u8()
     let g: u8 = ((rgb_hex >> 8u32) & 0xFFu32).to_u8()
     let b: u8 = (rgb_hex & 0xFFu32).to_u8()
-    if tool == TOOL_HIGHLIGHT { ui.Color.srgb(r, g, b, 0.34) } else { ui.Color.srgb(r, g, b, 1.0) }
+    if tool == TOOL_HIGHLIGHT { ui.Color.srgb(r, g, b, 0.48) } else { ui.Color.srgb(r, g, b, 1.0) }
 }

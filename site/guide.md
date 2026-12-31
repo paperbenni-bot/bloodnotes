@@ -9,14 +9,18 @@
    (Blank, Ruled, Grid or Dots); **Import PDF** imports a PDF, with a **Link file / Embed in note**
    choice underneath (embedded PDFs are stored inside the `.bnote` archive; linked PDFs stay
    ordinary files in the folder). A notebook opens and is saved as `<slug>-<id>.bnote`.
-3. **Write.** Pen and highlighter have their own palettes and three sizes. The eraser removes
-   whole strokes. Undo/redo keeps 40 steps per page. The top pills change pages/add a page and
-   zoom (tap the percentage to fit). Drag with a finger on Android, or a mouse on desktop, to pan
-   when zoomed; with a stylus, drag on paper to write.
+3. **Write.** Pen and highlighter have their own palettes and three sizes. Pen width follows
+   stylus pressure and each stroke is drawn as a smooth filled ribbon; the eraser removes whole
+   strokes. Undo/redo keeps 40 steps per page. The top pills change pages/add a page and zoom
+   (50–3200%; tap the percentage to fit). Drag with a finger on Android, or a mouse on desktop,
+   to pan when zoomed; with a stylus, drag on paper to write. Committed ink is cached in tiles,
+   so pages packed with handwriting and scribble fills stay responsive.
 4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
    zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
    is rendered from the original vector PDF for the current zoom/pan and ink stays vector on top.
+   While a pan/zoom gesture is active the cached PDF viewport and cached ink tiles are moved and
+   scaled by the UI with no PDFium calls; on settle both refresh at full physical resolution.
    Tap the share icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the
    original text and links are kept and every stroke is added as real PDF paths.
 5. **Sync.** On Linux point `--folder` (or `~/Bloodnotes` through a symlink) at the same
@@ -44,6 +48,34 @@ One archive per notebook makes sync and recovery simple: copy the folder and you
 embedded PDFs) are backed up. `*-annotated.pdf` files are exports and are never turned into
 notebooks.
 
+## Ink engine and performance
+
+- **Vector source of truth.** Each stroke stores its samples `(x, y, pressure)`. Rendering fits a
+  centripetal Catmull-Rom centreline (clamped neighbour knots), adaptively flattens it, offsets
+  by a pressure-driven radius and closes it with round caps and an anti-aliasing fringe — one
+  filled polygon per stroke instead of per-segment capsules.
+- **Wet ink is separate.** The active stroke is drawn as GPU triangles. Once a wet stroke grows
+  past 12 samples, its finalized head is memoized at 8-sample checkpoints and only the short
+  tail (with an optional temporary predicted extension, never saved) is rebuilt per frame.
+- **Dry ink is tiled.** Committed strokes are rasterized by the same tessellator into 256×256
+  transparent page-anchored tiles at exact 1:1 display pixels. Only visible tiles are baked.
+  Appending a pen stroke composites just that stroke into the tiles it touches; appending a
+  highlighter re-bakes only touched tiles so highlighters stay under existing pen ink; undo and
+  erase mark tiles stale and rebuild them when visible; the cache is LRU-bounded at 64 tiles
+  and released when leaving the editor. A frame therefore draws a handful of tile images no
+  matter how many vectors the page holds.
+- **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
+  time order with its pressure. Capture distance adapts to zoom and pressure gets a
+  distance-adaptive low-pass filter.
+- **Benchmarks from the Linux headless build (lavapipe, 411×860@2x, cold):** `--demo stress`
+  (2,500 strokes / 30,000 points) 0.46 s; `--demo flood` (10,000 strokes / 120,000 points)
+  0.66 s including 0.29 s start-up; the same flood page with `--no-tiles` (vector-every-frame
+  fallback) takes 3.04 s and a 125 ms GPU submit.
+- **Limits:** in-app highlighter compositing is translucent source-over (no multiply blend mode
+  in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch, tiles are
+  cached for the open page, and an active zoom gesture scales old tiles slightly soft until
+  settle.
+
 ## Agent control (Linux)
 
 ```sh
@@ -57,22 +89,28 @@ notebooks.
   --headless-render pdf.png --frames 2
 ```
 
-Commands: `demo <name>`, `home`, `templates`, `new <blank|ruled|grid|dots>`, `open <index>`,
+Commands: `demo <name>` (`home`, `editor`, `highlight`, `eraser`, `zoom`, `page2`, `grid`,
+`dots`, `templates`, `empty`, `folder`, `plus`, `stress`, `flood`, `live`), `home`, `templates`,
+`new <blank|ruled|grid|dots>`, `open <index>`,
 `title <text>`, `page <n>`, `prev-page`, `next-page`, `add-page`,
 `tool <pen|highlighter|eraser>`, `color <i>`, `size <i>`, `zoom <f>`, `pan <x> <y>`, `undo`,
 `redo`, `stroke x,y,p ...` (normalized page coordinates), `erase x,y`. `--save` persists the
 changed notebook, `--export-pdf` writes the annotated PDF into the folder, `--import-pdf FILE`
 copies a PDF into the folder, `--embed-pdf` embeds it in the note, and `--dump` prints the
-document JSON without opening a window. `--preview-zoom R` / `--preview-pan DX,DY` apply a
-gesture to the cached PDF texture for visual checks without re-rendering.
+document JSON without opening a window. `--preview-zoom R` / `--preview-pan DX,DY` leave a
+gesture active for the final render (cached PDF/tile textures transform without re-rendering).
+`--exec-live "cmds"` runs commands after opening the window and refreshes the tile cache
+between each one (tests incremental append/highlighter/erase paths). `--no-tiles` forces the
+vector fallback renderer.
 
 ## Roadmap
 
 - **Next** — PDF text search with jump-to-page; share sheet on Android; lasso; text boxes;
-  rename/delete notebooks; partial-stroke eraser; PDF outlines; tiled full-page PDF cache so
-  long pans never reveal unrendered margins.
-- **Later** — images, handwriting OCR, shapes, tape, audio, optional infinite canvas, fill
-  scribbles and variable-width ribbon strokes with GPU tessellation.
+  rename/delete notebooks; partial-stroke eraser; PDF outlines; per-page tile reuse across page
+  switches; tiled full-page PDF cache so long pans inside one gesture never reveal unrendered
+  margins.
+- **Later** — true multiply-blended highlighters in-app; images, handwriting OCR, shapes, tape,
+  audio, optional infinite canvas, scribble-to-fill shapes.
 
 ## Building
 

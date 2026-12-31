@@ -34,6 +34,7 @@ fn commit_pending(mut s: State) {
 
 pub fn reset_history(mut s: State) {
     s.content_rev += 1u64
+    note_ink_structural(mut s)
     s.undo.clear()
     s.redo.clear()
     s.pending_valid = false
@@ -87,20 +88,31 @@ fn erase_at(mut s: State, x: f32, y: f32) {
     }
     s.doc.notebooks[ni].pages[pi].strokes = move kept
     s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
     mark_dirty(mut s)
 }
 
 fn append_point(mut s: State, x: f32, y: f32, p: f32) {
     let n = s.current.points.len()
     let pc = std.num.clamp<f32>(p, 0.0, 1.0)
-    let smooth = if n > 0u64 { s.current.points[n - 1u64].p * 0.4 + pc * 0.6 } else { pc }
+    let smooth = pc
     if n > 0u64 {
         let last = s.current.points[n - 1u64]
         let dx = x - last.x
         let dy = y - last.y
-        if dx * dx + dy * dy < 0.36 { return }
+        // Capture radius is expressed in screen space (about 0.65 dp) and converted back to
+        // page points through zoom, so zoomed-in writing keeps sub-pixel detail while
+        // jitter at fit zoom is still filtered.
+        let zoom = std.num.max<f32>(s.zoom, 0.25)
+        let min_d = std.num.clamp<f32>(0.65 / zoom, 0.018, 1.4)
+        if dx * dx + dy * dy < min_d * min_d { return }
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        // Distance-adaptive one-pole pressure filter: dense/slow samples are smoothed
+        // harder (suppresses pen noise), fast strokes stay responsive.
+        let alpha = std.num.clamp<f32>(0.35 + dist * 0.15, 0.35, 0.78)
+        smooth = last.p * (1.0 - alpha) + pc * alpha
     }
-    if n >= 6000u64 { return }
+    if n >= 10000u64 { return }
     s.current.points.push(Pt { x, y, p: smooth })
 }
 
@@ -109,9 +121,12 @@ fn finish_stroke(mut s: State) {
     if s.current.points.len() == 0u64 { return }
     commit_pending(mut s)
     let st = s.current.clone()
+    let bb = stroke_page_bbox(st)
+    let tool = st.tool
     s.doc.notebooks[ni].pages[pi].strokes.push(move st)
     s.doc.notebooks[ni].pages[pi].loaded = true
     s.current = Stroke {}
+    note_ink_append(mut s, tool, bb)
     mark_dirty(mut s)
 }
 
@@ -169,11 +184,12 @@ pub fn agent_stroke(mut s: State, xs: [f32]) {
         size: s.tool_size()
         points: []
     }
+    let (pw, ph) = s.page_size()
     let i: u64 = 0u64
     while i + 1u64 < xs.len() {
         let pr = if i + 2u64 < xs.len() { xs[i + 2u64] } else { 0.55 }
-        let x = std.num.clamp<f32>(xs[i] * PAGE_W, 0.0, PAGE_W)
-        let y = std.num.clamp<f32>(xs[i + 1u64] * PAGE_H, 0.0, PAGE_H)
+        let x = std.num.clamp<f32>(xs[i] * pw, 0.0, pw)
+        let y = std.num.clamp<f32>(xs[i + 1u64] * ph, 0.0, ph)
         append_point(mut s, x, y, pr)
         i += 3u64
     }
@@ -184,8 +200,9 @@ pub fn agent_stroke(mut s: State, xs: [f32]) {
 /// Erases at a normalized page coordinate for agent scripts.
 pub fn agent_erase(mut s: State, nx: f32, ny: f32) {
     if s.page_slot() is .None { return }
+    let (pw, ph) = s.page_size()
     snapshot_page(mut s)
-    erase_at(mut s, nx * PAGE_W, ny * PAGE_H)
+    erase_at(mut s, nx * pw, ny * ph)
     s.pending_valid = false
     s.pending_page = Page {}
 }
@@ -268,6 +285,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.redo.push(move cur)
             s.doc.notebooks[ni].pages[pi] = move prev
             s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+            note_ink_structural(mut s)
             mark_dirty(mut s)
         }
         .Redo => {
@@ -280,6 +298,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.undo.len() > 40u64 { s.undo = s.undo.slice(1u64, s.undo.len()) }
             s.doc.notebooks[ni].pages[pi] = move next
             s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+            note_ink_structural(mut s)
             mark_dirty(mut s)
         }
         .ZoomIn => {

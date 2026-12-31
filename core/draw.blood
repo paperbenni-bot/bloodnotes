@@ -194,10 +194,6 @@ fn push_line(mut out: Vec<Seg>, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, ink:
     out.push(Seg { x0, y0, cx: x0, cy: y0, x1, y1, w: std.num.max<f32>(0.5, w), ink, caps, kind: 0u8 })
 }
 
-fn push_quad(mut out: Vec<Seg>, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, w: f32, ink: ui.Color, caps: u32) {
-    out.push(Seg { x0, y0, cx, cy, x1, y1, w: std.num.max<f32>(0.5, w), ink, caps, kind: 1u8 })
-}
-
 fn template_segs(mut out: Vec<Seg>, template: u8, g: PageGeom, line_ink: ui.Color, dot_ink: ui.Color, alpha: f32, pw: f32, ph: f32) {
     let sc = g.scale
     if template == TEMPLATE_RULED {
@@ -237,70 +233,47 @@ fn template_segs(mut out: Vec<Seg>, template: u8, g: PageGeom, line_ink: ui.Colo
     let _ = dot_ink
 }
 
-/// Smooths the polyline with midpoint quadratic Béziers (the curve interpolates midpoints and
-/// uses each sample as a control point), so raw stylus samples never show faceted joints.
-fn stroke_segs(mut out: Vec<Seg>, st: Stroke, g: PageGeom) {
-    let n = st.points.len()
-    if n == 0u64 { return }
-    let sc = g.scale
-    let ink = ink_color(st.color, st.tool)
-    let hl = st.tool == TOOL_HIGHLIGHT
-    let caps: u32 = if hl { 0u32 } else { ui.CAP_ROUND }
-    if n == 1u64 {
-        let pt = st.points[0]
-        let px = g.x + pt.x * sc
-        let py = g.y + pt.y * sc
-        let wpt = if hl { st.size } else { stroke_width(st.size, pt.p) }
-        push_line(mut out, px, py, px + 0.02, py, wpt * sc, ink, if hl { ui.CAP_ROUND } else { caps })
-        return
-    }
-    let p0 = st.points[0]
-    let prev_x = g.x + p0.x * sc
-    let prev_y = g.y + p0.y * sc
-    for i in 1..n {
-        let cur = st.points[i]
-        let ctrl_x = g.x + cur.x * sc
-        let ctrl_y = g.y + cur.y * sc
-        let end_x: f32 = if i + 1u64 < n {
-            let nxt = st.points[i + 1u64]
-            g.x + (cur.x + nxt.x) * 0.5 * sc
-        } else {
-            ctrl_x
-        }
-        let end_y: f32 = if i + 1u64 < n {
-            let nxt = st.points[i + 1u64]
-            g.y + (cur.y + nxt.y) * 0.5 * sc
-        } else {
-            ctrl_y
-        }
-        let wpt = if hl { st.size } else { stroke_width(st.size, cur.p) }
-        push_quad(mut out, prev_x, prev_y, ctrl_x, ctrl_y, end_x, end_y, wpt * sc, ink, caps)
-        prev_x = end_x
-        prev_y = end_y
-    }
+fn ink_xform(s: State, g: PageGeom) -> Xform {
+    let dpr = if s.display_scale > 0.0 { s.display_scale } else { 1.0 }
+    Xform { ox: g.x, oy: g.y, scale: g.scale, feather: 0.7 / dpr }
 }
 
-/// Committed page strokes in draw order: highlighters under pen ink.
-pub fn committed_segs(page: Page, g: PageGeom) -> Vec<Seg> {
-    let out: Vec<Seg> = []
-    for pass in 0..2u64 {
-        let want_hl = pass == 0u64
-        for i in 0..page.strokes.len() {
-            let st = page.strokes[i]
-            if (st.tool == TOOL_HIGHLIGHT) == want_hl { stroke_segs(mut out, st, g) }
+/// Dry layer for one pass: highlighters (under) or pen ink (over). Each stroke becomes one
+/// filled variable-width ribbon; all ribbons share one triangle batch / draw call.
+fn committed_layer_tris(page: Page, highlighters: bool, xf: Xform) -> Vec<InkTri> {
+    let out: Vec<InkTri> = []
+    for i in 0..page.strokes.len() {
+        let st = page.strokes[i]
+        if (st.tool == TOOL_HIGHLIGHT) == highlighters {
+            stroke_tris(mut out, st, xf, false)
         }
     }
     move out
 }
 
-/// The stroke currently under the pen, kept out of the memoized page geometry so each move
-/// only rebuilds this one stroke.
-fn live_segs(s: State, g: PageGeom) -> Vec<Seg> {
-    let out: Vec<Seg> = []
-    if s.gesture == GESTURE_DRAW && s.current.points.len() > 0u64 {
-        stroke_segs(mut out, s.current, g)
+/// Memo stamp for the finalized head of a long wet stroke. It changes only when the
+/// checkpoint advances (every 8 samples), the camera moves, or another stroke/page begins.
+@overflow(wrap)
+fn live_head_stamp(s: State, cut: u64, g: PageGeom, area_w: f32, area_h: f32) -> u64 {
+    let h = s.content_rev * 0x9E3779B97F4A7C15u64
+    h ^= s.ink_rev * 0xD6E8FEB86659FD93u64
+    h ^= cut * 0x94D049BB133111EBu64
+    if s.current.points.len() > 0u64 {
+        let p0 = s.current.points[0]
+        h ^= (p0.x * 4096.0 + 200000.0).to_u64() * 0xBF58476D1CE4E5B9u64
+        h ^= (p0.y * 4096.0 + 200000.0).to_u64() * 0x9E3779B97F4A7C15u64
     }
-    move out
+    if s.current.points.len() > 1u64 {
+        let p1 = s.current.points[1]
+        h ^= (p1.x * 4096.0 + 200000.0).to_u64() * 0x2545F4914F6CDD1Du64
+        h ^= (p1.y * 4096.0 + 200000.0).to_u64() * 0xC2B2AE3D27D4EB4Fu64
+    }
+    h ^= std.num.clamp<f32>(g.x * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x165667B19E3779F9u64
+    h ^= std.num.clamp<f32>(g.y * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x85EBCA77C2B2AE63u64
+    h ^= (g.scale * 1000000.0).to_u64() * 0x27D4EB2F165667C5u64
+    h ^= (area_w * 16.0).to_u64() * 0x9E3779B185EBCA87u64
+    h ^= (area_h * 16.0).to_u64() * 0x9E3779B97F4A7C15u64
+    h
 }
 
 fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
@@ -312,7 +285,7 @@ fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color
     c.tri_solid(a, d, e, ink, 0u32)
 }
 
-fn paint_scene(mut c: ui.canvas.Ctx, g: PageGeom, segs: [Seg], from: u64, to: u64, paper: bool) {
+fn paint_template(mut c: ui.canvas.Ctx, g: PageGeom, segs: [Seg], from: u64, to: u64, paper: bool) {
     if paper {
         // A soft stacked shadow under the sheet.
         fill_rect(mut c, g.x - 1.0, g.y + 5.0, g.w + 2.0, g.h + 2.0, rgba(0x1D1F24, 0.045))
@@ -322,16 +295,9 @@ fn paint_scene(mut c: ui.canvas.Ctx, g: PageGeom, segs: [Seg], from: u64, to: u6
     c.set_clip(ui.Rect.new(g.x, g.y, g.w, g.h))
     for i in from..to {
         let sg = segs[i]
-        let style = ui.canvas.StrokeStyle { width: sg.w, ink: sg.ink, caps: sg.caps }
-        if sg.kind == 1u8 {
-            c.quad_bezier(ui.canvas.Pt.new(sg.x0, sg.y0), ui.canvas.Pt.new(sg.cx, sg.cy), ui.canvas.Pt.new(sg.x1, sg.y1), style)
-        } else {
-            c.line(ui.canvas.Pt.new(sg.x0, sg.y0), ui.canvas.Pt.new(sg.x1, sg.y1), style)
-        }
+        c.line(ui.canvas.Pt.new(sg.x0, sg.y0), ui.canvas.Pt.new(sg.x1, sg.y1), ui.canvas.StrokeStyle { width: sg.w, ink: sg.ink, caps: sg.caps })
     }
 }
-
-// --- home / library --------------------------------------------------------
 
 fn meta_text(nb: Notebook) -> str {
     let pages = nb.pages.len()
@@ -923,29 +889,39 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let area_w = std.num.max<f32>(1.0, vp.w)
     let area_h = std.num.max<f32>(1.0, vp.h)
     let g = editor_page_geom(s, area_w, area_h)
-    let static_segs: Vec<Seg> = []
-    let live: Vec<Seg> = []
     let total = 1u64
     let has_page = false
+    let page_ni: u64 = 0u64
+    let page_pi: u64 = 0u64
     let stamp: u64 = 0u64
     let pdf_on = s.pdf_active()
     if s.page_slot() is .Some((ni, pi)) {
         has_page = true
+        page_ni = ni
+        page_pi = pi
         let nb = s.doc.notebooks[ni]
         total = nb.pages.len()
-        if nb.pdf_pages == 0u32 {
-            template_segs(mut static_segs, nb.template, g, col_page_line(), col_page_dot(), 1.0, nb.page_w, nb.page_h)
-        }
-        let ink = committed_segs(nb.pages[pi], g)
-        for i in 0..ink.len() { static_segs.push(ink[i]) }
-        let cur = live_segs(s, g)
-        for i in 0..cur.len() { live.push(cur[i]) }
         stamp = ink_stamp(s, nb, pi, g, area_w, area_h, pdf_on)
     }
-    let sn = static_segs.len()
-    let static_chunks = std.num.max<u64>(1u64, (sn + MAX_SEG - 1u64) / MAX_SEG)
-    let ln = live.len()
-    let live_chunks = if ln == 0u64 { 0u64 } else { (ln + MAX_SEG - 1u64) / MAX_SEG }
+    let xf = ink_xform(s, g)
+    let drawing_now = s.gesture == GESTURE_DRAW && s.current.points.len() > 0u64
+    let pcount = s.current.points.len()
+    // Long wet strokes are split at a checkpoint: the finalized head is memoized (rebuilt
+    // only every 8 samples) while the short tail is re-tessellated per frame with the
+    // temporary predicted segment. Short strokes are one live mesh.
+    let live_split = drawing_now && pcount >= 12u64
+    let live_cut: u64 = if live_split { ((pcount - 4u64) / 8u64) * 8u64 } else { 0u64 }
+    let live_mesh: Vec<InkTri> = []
+    if drawing_now {
+        if live_split {
+            stroke_tris_half(mut live_mesh, s.current, xf, live_cut, false)
+        } else {
+            stroke_tris(mut live_mesh, s.current, xf, true)
+        }
+    }
+    let live_has = live_mesh.len() > 0u64
+    let live_upload = if live_has { tris_upload(live_mesh.view_of()) } else { Vec.new<ui.engine.TriInst>() }
+    let head_stamp = if live_split { live_head_stamp(s, live_cut, g, area_w, area_h) } else { 0u64 }
     let stage_bg = v.style(ui.Style { bg: .Some(col_desk()), clip_children: true })
     // During pan/zoom gestures the cached PDF viewport texture is transformed by the UI
     // (affine: scale k then translate to the new camera) instead of calling PDFium.
@@ -973,27 +949,118 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                     }
                 }
             }
-            // Committed page content (paper, template, ink) is memoized across frames: while
-            // writing only the live stroke is rebuilt; the page is re-encoded on edits/camera.
             if has_page {
-                if v.begin_memo("page_static", stamp) is .Some(memo_g) {
-                    for kc in 0..static_chunks {
-                        let from = kc * MAX_SEG
-                        let to = std.num.min<u64>(from + MAX_SEG, sn)
-                        let paper = kc == 0u64 && !pdf_on
-                        v.canvas_static("scene_$kc", ui.Size { w: area_w, h: area_h }) { mut c =>
-                            paint_scene(mut c, g, static_segs, from, to, paper)
+                let nb = s.doc.notebooks[page_ni]
+                let page = nb.pages[page_pi]
+                // Paper/template layer sits below either ink path (tiles are transparent).
+                if !pdf_on && v.begin_memo("page_paper", stamp) is .Some(memo_g) {
+                    v.col("under", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                        let tsegs: Vec<Seg> = []
+                        template_segs(mut tsegs, nb.template, g, col_page_line(), col_page_dot(), 1.0, nb.page_w, nb.page_h)
+                        let tpl_n = tsegs.len()
+                        let tpl_chunks = std.num.max<u64>(1u64, (tpl_n + MAX_SEG - 1u64) / MAX_SEG)
+                        for kc in 0..tpl_chunks {
+                            let from = kc * MAX_SEG
+                            let to = std.num.min<u64>(from + MAX_SEG, tpl_n)
+                            v.canvas_static("tpl_$kc", ui.Size { w: area_w, h: area_h }) { mut c =>
+                                paint_template(mut c, g, tsegs, from, to, kc == 0u64)
+                            }
                         }
                     }
                     v.end_memo(move memo_g)
                 }
-            }
-            if live_chunks > 0u64 {
-                for kc in 0..live_chunks {
-                    let from = kc * MAX_SEG
-                    let to = std.num.min<u64>(from + MAX_SEG, ln)
-                    v.canvas_static("live_$kc", ui.Size { w: area_w, h: area_h }) { mut c =>
-                        paint_scene(mut c, g, live, from, to, false)
+                let tiles_ok = s.tile_active && s.tile_rows > 0u64 && s.tile_cols > 0u64
+                    && s.tile_images.len() == s.tile_rows * s.tile_cols
+                if tiles_ok {
+                    // Dry ink is a grid of cached raster tiles anchored to the page. Blitting
+                    // them costs the same for 10 strokes or 50,000; the camera only moves the
+                    // page-sized clipped container. Tiles keep their bucket during gestures,
+                    // so zoom/pan scales them for free and the host refreshes on settle.
+                    let td = s.tile_page_w * g.scale
+                    let first_x = s.tile_x0.to_f32() * td
+                    let first_y = s.tile_y0.to_f32() * td
+                    // Place the page-sized clip box at arbitrary (g.x, g.y) using non-negative
+                    // padding + Start/End alignment: positive offsets use padding, negative
+                    // offsets shrink the outer box to the page's visible extent and align End.
+                    let page_visible = g.x + g.w > 0.0 && g.x < area_w && g.y + g.h > 0.0 && g.y < area_h
+                    let outer_w = if g.x >= 0.0 { area_w } else { std.num.max<f32>(1.0, g.w + g.x) }
+                    let outer_h = if g.y >= 0.0 { area_h } else { std.num.max<f32>(1.0, g.h + g.y) }
+                    let x_align = if g.x >= 0.0 { ui.Align.Start } else { ui.Align.End }
+                    let y_just = if g.y >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
+                    let wrap_pad = ui.Insets {
+                        left: std.num.max<f32>(g.x, 0.0), top: std.num.max<f32>(g.y, 0.0), right: 0.0, bottom: 0.0
+                    }
+                    let page_clip_st = v.style(ui.Style { clip_children: true })
+                    if page_visible {
+                        v.col("ink_page_pos", ui.Box {
+                            w: .Fixed(outer_w), h: .Fixed(outer_h), align: x_align, justify: y_just, pad: wrap_pad
+                        }) { mut v =>
+                            v.stack("ink_page_clip", ui.Box { w: .Fixed(g.w), h: .Fixed(g.h), style: page_clip_st }) { mut v =>
+                                v.col("tile_rows", ui.Box {
+                                    w: .Fixed(g.w), h: .Fixed(g.h), justify: .Start,
+                                    pad: ui.Insets { left: 0.0, top: first_y, right: 0.0, bottom: 0.0 }
+                                }) { mut v =>
+                                    for row in 0..s.tile_rows {
+                                        v.row("tile_row_$row", ui.Box {
+                                            w: .Fixed(g.w), h: .Fixed(td),
+                                            pad: ui.Insets { left: first_x, top: 0.0, right: 0.0, bottom: 0.0 }
+                                        }) { mut v =>
+                                            for col in 0..s.tile_cols {
+                                                let id = s.tile_images[row * s.tile_cols + col]
+                                                if id != 0u32 {
+                                                    v.image("t_$col", ui.Size { w: td, h: td }, ui.ImageId { raw: id })
+                                                } else {
+                                                    v.spacer("t_$col", .Fixed(td), .Fixed(td))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Vector fallback (tests without a host tile cache, or if a tile upload
+                    // failed): paper/template plus one memoized highlighters+pen triangle mesh.
+                    if v.begin_memo("page_ink", stamp) is .Some(memo_g) {
+                        let htris = committed_layer_tris(page, true, xf)
+                        let ptris = committed_layer_tris(page, false, xf)
+                        let hn = htris.len()
+                        let pn = ptris.len()
+                        if hn + pn > 0u64 {
+                            let hup = if hn > 0u64 { tris_upload(htris.view_of()) } else { Vec.new<ui.engine.TriInst>() }
+                            let pup = if pn > 0u64 { tris_upload(ptris.view_of()) } else { Vec.new<ui.engine.TriInst>() }
+                            v.col("ink_mesh", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                                if hn > 0u64 { v.tris(hup) }
+                                if pn > 0u64 { v.tris(pup) }
+                            }
+                        }
+                        v.end_memo(move memo_g)
+                    }
+                }
+                // Wet ink: the finalized head (for long strokes) is memoized, and only the
+                // short tail / active stroke is tessellated per frame. Predicted points are
+                // temporary render-only geometry and are never stored in the document.
+                if live_split {
+                    if v.begin_memo("live_head", head_stamp) is .Some(memo_g) {
+                        let htris: Vec<InkTri> = []
+                        stroke_tris_half(mut htris, s.current, xf, live_cut, true)
+                        if htris.len() > 0u64 {
+                            let hup = tris_upload(htris.view_of())
+                            v.col("live_head_mesh", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                                v.tris(hup)
+                            }
+                        }
+                        v.end_memo(move memo_g)
+                    }
+                    if live_has {
+                        v.col("live_tail", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                            v.tris(live_upload)
+                        }
+                    }
+                } else if live_has {
+                    v.col("live_ink", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                        v.tris(live_upload)
                     }
                 }
             }

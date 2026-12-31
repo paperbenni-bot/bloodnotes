@@ -177,20 +177,6 @@ fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfi
             }
         }
     }
-    // Restore PDF notebook page aspect from the PDF itself (migrates old notes).
-    for i in 0..doc.notebooks.len() {
-        let nb = doc.notebooks[i]
-        if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { continue }
-        let raw: Vec<u8> = if nb.pdf_embedded {
-            let bytes = read_storage(handle, nb.file)
-            if bytes.len() == 0u64 { [] } else { bn.embedded_pdf_from_archive(bytes.view_of()) }
-        } else {
-            read_storage(handle, nb.pdf)
-        }
-        if raw.len() == 0u64 { continue }
-        let (pw, ph) = bnpdf.first_page_size(raw.view_of())
-        if pw >= 50.0 && ph >= 50.0 { doc.notebooks[i].page_w = pw; doc.notebooks[i].page_h = ph }
-    }
     app.state.doc = move doc
     app.state.open_id = 0u64
     app.state.page_ix = 0u64
@@ -204,6 +190,7 @@ fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfi
     app.state.dirty = false
     app.state.nb_archive_id = 0u64
     app.state.nb_archive.clear()
+    bn.invalidate_ink_cache(mut app.state)
     app.state.pdf_sig_zoom = -1.0
     app.state.pdf_sig_dpr = 0.0
     app.state.pending_embed_import = false
@@ -502,6 +489,7 @@ pub fn blood_android_event(
             }
         }
         ensure_page_loaded(handle, mut app)
+        bn.prepare_ink_cache(mut app.state, handle)
         render_pdf_if_needed(handle, mut app)
         if kind == ui.engine.EV_TICK {
             ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)

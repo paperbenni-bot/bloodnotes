@@ -128,21 +128,6 @@ fn load_folder(mut s: bn.State, dir: str, embed_new: bool) needs { std.sys.Fs, b
             }
         }
     }
-    // Restore each PDF notebook's logical page size from its PDF (migrates older notes and
-    // keeps non-A4 / landscape PDFs from being squished).
-    for i in 0..d.notebooks.len() {
-        let nb = d.notebooks[i]
-        if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { continue }
-        let raw: Vec<u8> = if nb.pdf_embedded {
-            let bytes = file_bytes(std.path.join(dir, nb.file), 512u64 * 1024u64 * 1024u64) ?? []
-            if bytes.len() == 0u64 { [] } else { bn.embedded_pdf_from_archive(bytes.view_of()) }
-        } else {
-            file_bytes(std.path.join(dir, nb.pdf), 128u64 * 1024u64 * 1024u64) ?? []
-        }
-        if raw.len() == 0u64 { continue }
-        let (pw, ph) = bnpdf.first_page_size(raw.view_of())
-        if pw >= 50.0 && ph >= 50.0 { d.notebooks[i].page_w = pw; d.notebooks[i].page_h = ph }
-    }
     d.last_open = last
     s.doc = move d
     s.open_id = 0u64
@@ -152,6 +137,7 @@ fn load_folder(mut s: bn.State, dir: str, embed_new: bool) needs { std.sys.Fs, b
     s.nb_archive.clear()
     bn.reset_view(mut s)
     bn.reset_history(mut s)
+    bn.invalidate_ink_cache(mut s)
     s.pdf_sig_zoom = -1.0
     s.pdf_sig_dpr = 0.0
 }
@@ -369,6 +355,7 @@ fn linux_on(
         }
     }
     render_pdf_if_needed(mut s, s.window_host)
+    bn.prepare_ink_cache(mut s, s.window_host)
     move out
 }
 
@@ -384,6 +371,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     let import_pdf = ""
     let export_pdf = false
     let embed_flag = false
+    let no_tiles = false
+    let exec_live = ""
     let preview_zoom: f32 = 1.0
     let preview_pan_x: f32 = 0.0
     let preview_pan_y: f32 = 0.0
@@ -425,6 +414,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 if t.len() > 0u64 { vals.push((std.num.parse_f64(t) ?? 0.0).to_f32()) }
             }
             if vals.len() >= 2u64 { preview_pan_x = vals[0]; preview_pan_y = vals[1] }
+            i += 1u64
+        } else if args[i] == "--no-tiles" {
+            no_tiles = true
+        } else if args[i] == "--exec-live" && i + 1u64 < args.len() {
+            exec_live = args[i + 1u64].clone()
             i += 1u64
         } else if args[i] == "--dump" {
             dump = true
@@ -518,6 +512,24 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 }
             } else {
                 render_pdf_if_needed(mut state, host)
+                bn.prepare_ink_cache(mut state, host)
+                if exec_live.len() > 0u64 {
+                    // Agent/test hook: run each command as its own "event" and update the
+                    // tile cache in between, exercising the incremental append/erase paths.
+                    let cmds = std.text.replace(exec_live, "\n", ";").split(";")
+                    for ci in 0..cmds.len() {
+                        let cmd = std.text.trim(cmds[ci])
+                        if cmd.len() > 0u64 {
+                            bn.run_script(mut state, cmd)
+                            render_pdf_if_needed(mut state, host)
+                            bn.prepare_ink_cache(mut state, host)
+                        }
+                    }
+                }
+                if no_tiles {
+                    state.tile_active = false
+                    state.tile_images.clear()
+                }
                 // Agent/visual check hook: leave a gesture active so the cached PDF texture
                 // is transformed by the UI (as during a real pan/pinch) instead of re-rendered.
                 if preview_zoom != 1.0 {

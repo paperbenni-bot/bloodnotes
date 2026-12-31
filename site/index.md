@@ -19,7 +19,7 @@ hero:
       link: https://github.com/paperbenni-bot/bloodnotes
 features:
   - title: Ink that stays vector
-    details: Pen and highlighter strokes store sampled points with stylus pressure, smoothed with quadratic Béziers and memoized so writing stays light on pages with thousands of vectors. Zoom from 50% to 3200%.
+    details: Every stroke is a filled variable-width ribbon (Catmull-Rom centreline, pressure-driven width, round caps, anti-aliased fringe). Zoom from 50% to 3200% stays crisp, and long wet strokes only re-tessellate their tail while writing.
   - title: PDFs, annotated and exported as vectors
     details: Import a PDF (linked or embedded) and write on it; pages keep the PDF's aspect ratio and render from the vector source at physical display resolution. Export writes a copy of the original PDF with your ink added as real PDF paths, so text stays selectable.
   - title: Your folder, your files
@@ -30,6 +30,8 @@ features:
     details: Pressure-sensitive pen width, stylus eraser button, finger-to-pan, and stylus-priority palm handling on Android. Mouse and trackpad work on desktop.
   - title: A real notebook
     details: Blank, ruled, grid and dot templates, multiple pages, whole-stroke eraser, 40-step undo/redo, zoom and pan, and an in-app updater copied from the Set game.
+  - title: Handles scribble-filled pages
+    details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke and bounded by an LRU. Frames blit a few tiles regardless of whether a page holds 10 vectors or 120,000.
   - title: Built in Blood, agent-friendly
     details: Model, ink state machine, screens, updater UI and a text command language are pure Blood. The Linux build renders states headlessly to PNG for agents and tests.
 ---
@@ -44,6 +46,8 @@ features:
   <figure style="margin:0"><img src="/screenshots/zoom.png" alt="Zoomed ink" style="border-radius:18px"><figcaption>160% zoom — strokes stay sharp</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/templates.png" alt="Templates" style="border-radius:18px"><figcaption>Template picker</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/highlight.png" alt="Highlighter" style="border-radius:18px"><figcaption>Highlighter palette</figcaption></figure>
+  <figure style="margin:0"><img src="/screenshots/stress.png" alt="Stress demo" style="border-radius:18px"><figcaption>2,500 strokes on one page through the tiled ink cache</figcaption></figure>
+  <figure style="margin:0"><img src="/screenshots/live.png" alt="Live wet stroke" style="border-radius:18px"><figcaption>Wet stroke: memoized head + live tail + fading predicted tip</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/folder.png" alt="Folder chooser" style="border-radius:18px"><figcaption>First-run folder chooser for Syncthing users</figcaption></figure>
 </div>
 
@@ -57,10 +61,28 @@ features:
 
 ## Status
 
-v__VERSION__: ink canvas, templates, plain-folder storage, Syncthing sync, PDF import +
-vector-sourced page rendering + vector-ink PDF export, updater, Android APK and Linux bundle.
-This release brings floating toolbars over a full-window canvas, working stylus drawing and
-two-finger gestures, cached PDF rendering (crisp re-render when zooming stops), circular tool
-buttons, readable update banners, dark status-bar icons on the light theme, and a consistent
-release signing key + versioned download names. Next: PDF text search, share sheet, lasso, text
-boxes, notebook rename/delete — see the [guide](/guide).
+v__VERSION__ is the **Notewise-class ink engine** release. It keeps the v0.3 foundation —
+`.bnote` v2 ZIP archives, one “+” menu for handwritten notes and linked/embedded PDFs,
+aspect-correct PDF pages, zoom to 3200%, gesture-time cached PDF transforms, updater and
+versioned downloads — and replaces the stroke renderer:
+
+- **Brush geometry:** one filled variable-width ribbon per stroke (centripetal Catmull-Rom,
+  clamped knots, adaptive flatness tessellation, pressure radius, round caps, two-rail alpha
+  fringe). The same tessellator feeds live GPU triangles and the dry-ink tile rasterizer.
+- **Wet/dry split:** the active stroke is vector geometry on top; long strokes memoize their
+  finalized head and re-tessellate only the short tail plus a temporary fading prediction.
+- **Dry-ink tile cache:** committed strokes are baked into 256 px transparent page-anchored
+  tiles at exact 1:1 physical pixels. Only visible tiles are built; new pen strokes composite
+  incrementally into touched tiles, highlighters re-bake only touched tiles, undo/erase rebuild
+  lazily, and frames draw a handful of images independent of vector count.
+- **Input:** Android consumes all coalesced historical stylus samples with per-sample pressure;
+  capture radius adapts to zoom with a distance-adaptive pressure filter.
+- **Measured here (Linux headless, lavapipe, 411×860@2x, cold):** 10,000 strokes / 120,000
+  points in **0.66 s** including start-up (0.29 s base), versus 3.04 s and a 125 ms GPU submit
+  for the old vector-every-frame path.
+
+Limits we are upfront about: highlighter blending is translucent source-over rather than true
+multiply in-app (PDF export uses Multiply), tessellation is CPU-side into one GPU batch, tiles
+are cached per open page, and long pans inside one gesture reuse the old tile/PDF texture until
+settle. Next: PDF text search, share sheet, lasso, text boxes, notebook rename/delete — see the
+[guide](/guide).

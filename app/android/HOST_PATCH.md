@@ -31,10 +31,14 @@ files are not vendored.
    - `blood_android_store_load/save` now use `notes.json` and a 16 MiB cap instead of
      `profile.json`/64 KiB. The app no longer uses this for persistence (it uses the shared
      storage folder below), but the symbols stay wired.
-4. **Stylus pressure + tool type (event 204, local).**
+4. **Stylus pressure + tool type (event 204, local) and coalesced history.**
    - `blood_android_dispatch_pointer_sample()` reads `AMotionEvent_getPressure` (fixed 1/4096
      into `a`) and `AMotionEvent_getToolType` (into `mods`) and dispatches event 204 before the
      active pointer's DOWN/MOVE. `app/main.blood` stores it via `bn.set_pointer_sample`.
+   - During raw-captured drawing (`grabbed && !sliding`), `ACTION_MOVE` first walks
+     `AMotionEvent_getHistorySize`: every historical sample's X/Y (1/16 dp), pressure (event 204)
+     and event time is dispatched in time order before the current sample, so batched
+     high-frequency stylus input is not lost.
    - Pressure drives pen width; `TOOL_TYPE_ERASER` (4) erases instead of drawing;
      `TOOL_TYPE_FINGER` (1) pans instead of drawing.
 5. **Raw pointer capture for the editor (`REQ_DRAGGING` repurposed, local).**
@@ -67,6 +71,8 @@ files are not vendored.
      `read` returns any `.bnote`/`.pdf` document's bytes (the v2 archive is parsed in Blood);
      `write` creates or replaces one `.bnote` or `.pdf` document in the persisted SAF tree.
      `pick_pdf` opens `ACTION_OPEN_DOCUMENT` for one PDF and copies it into the folder.
+     `StorageBridge.readNote` caches the bytes from the size-probe call and releases them on the
+     immediately following copy call, so large files are read from SAF once per open.
    - No Java→C callback is needed: Blood calls `pick_folder`/`pick_pdf`, and the app re-reads
      the folder when Android delivers `EV_FOCUS` after the picker returns.
    - The APK packages `libpdfium.so` next to `libbloodnotes.so`; `bnpdf` loads it through the
@@ -75,7 +81,8 @@ files are not vendored.
    `io.github.paperbennibot.bloodnotes`; the IME helper block is unused (no text fields yet)
    and left dormant.
 10. `host/image_store.h`: the activity's upload budget is 64 MiB (was 16 MiB) so a physical-
-   resolution PDF viewport texture plus icons fits on high-density tablets.
+    resolution PDF viewport texture plus icons plus up to 64 dry-ink tiles (256×256 RGBA each)
+    fit on high-density tablets.
 
 ## Java shims (`app/android/java/io/github/paperbennibot/bloodnotes/`)
 

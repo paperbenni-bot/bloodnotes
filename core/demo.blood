@@ -214,6 +214,12 @@ pub fn reset_doc_state(mut s: State) {
     s.zoom_gesture_active = false
     s.pan_gesture_active = false
     s.gesture_accum_y = 0.0
+    s.ink_rev += 1u64
+    s.ink_append = 0u8
+    s.ink_append_rev = 0u64
+    s.ink_cache.valid = false
+    s.tile_active = false
+    s.tile_images.clear()
 }
 
 /// Load a named demo state. `home`/`templates` seed sample notebooks; `editor` opens
@@ -267,21 +273,26 @@ pub fn load_demo(mut s: State, name: str) {
     } else if name == "plus" {
         s.plus_menu_open = true
         s.screen = SCREEN_HOME
-    } else if name == "stress" {
+    } else if name == "stress" || name == "flood" {
+        let flood = name == "flood"
+        let rows: u64 = if flood { 100u64 } else { 50u64 }
+        let cols: u64 = if flood { 100u64 } else { 50u64 }
         let sid = add_notebook(mut s.doc, TEMPLATE_RULED, std.perf.now_ns())
-        set_title(mut s, sid, "Stress test")
+        set_title(mut s, sid, if flood { "Scribble flood (10,000 strokes)" } else { "Stress test" })
         if notebook_index(s.doc, sid) is .Some(i) {
             let pi: f32 = 3.14159265
-            for row in 0..30u64 {
-                for col in 0..10u64 {
+            for row in 0..rows {
+                for col in 0..cols {
                     let pts: Vec<Pt> = []
-                    let x0 = 30.0 + col.to_f32() * 54.0
-                    let y0 = 70.0 + row.to_f32() * 25.0
-                    for k in 0..16u64 {
-                        let u = k.to_f32() / 15.0
+                    let x0 = if flood { 16.0 + col.to_f32() * 5.6 } else { 24.0 + col.to_f32() * 11.0 }
+                    let y0 = if flood { 50.0 + row.to_f32() * 7.8 } else { 64.0 + row.to_f32() * 15.4 }
+                    let yamp = if flood { 4.0 } else { 8.0 }
+                    let xlen = if flood { 16.0 } else { 26.0 }
+                    for k in 0..12u64 {
+                        let u = k.to_f32() / 11.0
                         pts.push(Pt {
-                            x: x0 + u * 48.0
-                            y: y0 + 7.0 * std.f32.sin(u * 3.0 * pi + row.to_f32() * 0.4 + col.to_f32())
+                            x: std.num.clamp<f32>(x0 + u * xlen + row.to_f32() * 0.22, 2.0, 592.0)
+                            y: y0 + yamp * std.f32.sin(u * 3.0 * pi + row.to_f32() * 0.4 + col.to_f32())
                             p: 0.35 + 0.45 * std.f32.abs(std.f32.sin(u * 2.0 * pi + col.to_f32()))
                         })
                     }
@@ -290,6 +301,21 @@ pub fn load_demo(mut s: State, name: str) {
             }
         }
         open_notebook(mut s, sid)
+    } else if name == "live" {
+        let sid = add_notebook(mut s.doc, TEMPLATE_RULED, std.perf.now_ns())
+        set_title(mut s, sid, "Live stroke preview")
+        open_notebook(mut s, sid)
+        let pi: f32 = 3.14159265
+        let pts: Vec<Pt> = []
+        for k in 0..28u64 {
+            let u = k.to_f32() / 27.0
+            let x = 80.0 + u * 430.0
+            let y = 300.0 + 70.0 * std.f32.sin(u * 4.0 * pi) * (0.4 + 0.6 * u)
+            let p = 0.28 + 0.62 * u + 0.08 * std.f32.sin(u * 17.0)
+            pts.push(Pt { x, y, p: std.num.clamp<f32>(p, 0.05, 0.95) })
+        }
+        s.gesture = GESTURE_DRAW
+        s.current = Stroke { tool: TOOL_PEN, color: 0x2F5BFF, size: 5.0, points: move pts }
     } else if name == "grid" {
         if notebook_index(s.doc, 3u64) is .Some(i) {
             let id = s.doc.notebooks[i].id

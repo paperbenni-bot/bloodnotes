@@ -2615,6 +2615,22 @@ static int blood_android_handle_scroll(
 // Forwards the active pointer's pressure (1/4096) and MotionEvent tool type to the app as
 // event kind 204 before the normal touch event, so Blood can size ink by pressure and treat
 // finger drags as panning while a stylus draws.
+static void blood_android_dispatch_sample_values(
+    BloodAndroidHost *host,
+    uint64_t token,
+    AInputQueue *queue,
+    uint64_t qgen,
+    float pressure,
+    int32_t tool,
+    uint64_t now_ns) {
+    if (!(pressure > 0.0f) || !isfinite(pressure)) pressure = 0.55f;
+    if (pressure > 1.0f) pressure = 1.0f;
+    int32_t fixed = (int32_t)(pressure * 4096.0f + 0.5f);
+    if (blood_android_input_valid(token, queue, qgen) == NULL) return;
+    (void)blood_android_dispatch_pinned(
+        host, 204u, (uint32_t)tool, fixed, tool, now_ns, NULL, 0, false);
+}
+
 static void blood_android_dispatch_pointer_sample(
     BloodAndroidHost *host,
     uint64_t token,
@@ -2624,14 +2640,11 @@ static void blood_android_dispatch_pointer_sample(
     size_t idx,
     uint64_t now_ns) {
     if (idx >= AMotionEvent_getPointerCount(ev)) return;
-    float pressure = AMotionEvent_getPressure(ev, idx);
-    if (!(pressure > 0.0f) || !isfinite(pressure)) pressure = 0.55f;
-    if (pressure > 1.0f) pressure = 1.0f;
-    int32_t tool = (int32_t)AMotionEvent_getToolType(ev, idx);
-    int32_t fixed = (int32_t)(pressure * 4096.0f + 0.5f);
-    if (blood_android_input_valid(token, queue, qgen) == NULL) return;
-    (void)blood_android_dispatch_pinned(
-        host, 204u, (uint32_t)tool, fixed, tool, now_ns, NULL, 0, false);
+    blood_android_dispatch_sample_values(
+        host, token, queue, qgen,
+        AMotionEvent_getPressure(ev, idx),
+        (int32_t)AMotionEvent_getToolType(ev, idx),
+        now_ns);
 }
 
 static bool blood_android_pinch_geometry(
@@ -2817,6 +2830,26 @@ static int blood_android_handle_motion(
             if (!blood_android_find_pointer(ev, count, ptr_id, &idx)) return 0;
             float x_dp = AMotionEvent_getX(ev, idx) / scale;
             float y_dp = AMotionEvent_getY(ev, idx) / scale;
+            if (host->grabbed && !host->sliding) {
+                // Stylus batches: Android coalesces several samples between frames into one
+                // MotionEvent. Feed every historical sample (time-ordered, with its pressure)
+                // before the current one so fast handwriting/scribbles keep the full path.
+                int32_t tool = (int32_t)AMotionEvent_getToolType(ev, idx);
+                size_t history = AMotionEvent_getHistorySize(ev);
+                for (size_t h = 0; h < history; h++) {
+                    float hp = AMotionEvent_getHistoricalPressure(ev, idx, h);
+                    float hx_dp = AMotionEvent_getHistoricalX(ev, idx, h) / scale;
+                    float hy_dp = AMotionEvent_getHistoricalY(ev, idx, h) / scale;
+                    uint64_t htime = blood_android_event_ns(AMotionEvent_getHistoricalEventTime(ev, h));
+                    blood_android_dispatch_sample_values(host, token, queue, qgen, hp, tool, htime);
+                    if (!blood_android_dispatch_pinned(
+                            host, BLOOD_ANDROID_EV_MOVE, 0u,
+                            blood_android_fixed16_dp(hx_dp), blood_android_fixed16_dp(hy_dp),
+                            htime, NULL, 0, false)) {
+                        return 1;
+                    }
+                }
+            }
             blood_android_dispatch_pointer_sample(host, token, queue, qgen, ev, idx, now_ns);
             (void)blood_android_track_touch(host, token, queue, qgen, x_dp, y_dp, now_ns, true);
             return 1;

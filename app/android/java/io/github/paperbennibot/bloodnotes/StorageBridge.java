@@ -36,6 +36,10 @@ public final class StorageBridge {
     private static final long MAX_PDF = 256L * 1024L * 1024L;
 
     private static Activity activity;
+    // Two-call read protocol (size probe then copy) served from one file read: the probe
+    // caches the bytes and the copy call consumes and releases the cache immediately.
+    private static String cachedReadName;
+    private static byte[] cachedReadData;
 
     private StorageBridge() {
     }
@@ -179,6 +183,14 @@ public final class StorageBridge {
 
     /** Reads any file (a .bnote or .pdf) from the chosen folder by display name. */
     static byte[] readNote(Context ctx, String name) {
+        if (cachedReadData != null && name != null && name.equals(cachedReadName)) {
+            byte[] d = cachedReadData;
+            cachedReadData = null;
+            cachedReadName = null;
+            return d;
+        }
+        cachedReadData = null;
+        cachedReadName = null;
         Uri tree = treeUri(ctx);
         if (tree == null || name == null) return null;
         ContentResolver cr = ctx.getContentResolver();
@@ -196,7 +208,12 @@ public final class StorageBridge {
                 if (mime.equals(DocumentsContract.Document.MIME_TYPE_DIR)) continue;
                 if (name.equals(nm)) {
                     long limit = name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf") ? MAX_PDF : MAX_FILE;
-                    return readDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id), limit);
+                    byte[] data = readDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id), limit);
+                    if (data != null && data.length > 0) {
+                        cachedReadName = name;
+                        cachedReadData = data;
+                    }
+                    return data;
                 }
             }
         } catch (Throwable ignored) {
@@ -213,6 +230,10 @@ public final class StorageBridge {
 
     /** Creates or replaces `<name>` (.bnote or .pdf) in the chosen folder. */
     static boolean writeNote(Context ctx, String name, byte[] data) {
+        if (name != null && name.equals(cachedReadName)) {
+            cachedReadData = null;
+            cachedReadName = null;
+        }
         Uri tree = treeUri(ctx);
         if (tree == null || name == null || data == null) return false;
         if (name.isEmpty() || name.contains("/") || name.contains("\\")) return false;
