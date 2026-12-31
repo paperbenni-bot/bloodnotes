@@ -5,6 +5,7 @@ namespace bn
 pub fn mark_dirty(mut s: State) {
     s.dirty = true
     s.save_requested = true
+    s.content_rev += 1u64
     if s.open_id != 0u64 { s.save_id = s.open_id }
 }
 
@@ -32,6 +33,7 @@ fn commit_pending(mut s: State) {
 }
 
 pub fn reset_history(mut s: State) {
+    s.content_rev += 1u64
     s.undo.clear()
     s.redo.clear()
     s.pending_valid = false
@@ -84,19 +86,22 @@ fn erase_at(mut s: State, x: f32, y: f32) {
         if !erase_hit(page2.strokes[i], x, y) { kept.push(page2.strokes[i].clone()) }
     }
     s.doc.notebooks[ni].pages[pi].strokes = move kept
+    s.doc.notebooks[ni].pages[pi].loaded = true
     mark_dirty(mut s)
 }
 
 fn append_point(mut s: State, x: f32, y: f32, p: f32) {
     let n = s.current.points.len()
+    let pc = std.num.clamp<f32>(p, 0.0, 1.0)
+    let smooth = if n > 0u64 { s.current.points[n - 1u64].p * 0.4 + pc * 0.6 } else { pc }
     if n > 0u64 {
         let last = s.current.points[n - 1u64]
         let dx = x - last.x
         let dy = y - last.y
-        if dx * dx + dy * dy < 0.42 { return }
+        if dx * dx + dy * dy < 0.36 { return }
     }
     if n >= 6000u64 { return }
-    s.current.points.push(Pt { x, y, p: std.num.clamp<f32>(p, 0.0, 1.0) })
+    s.current.points.push(Pt { x, y, p: smooth })
 }
 
 fn finish_stroke(mut s: State) {
@@ -105,6 +110,7 @@ fn finish_stroke(mut s: State) {
     commit_pending(mut s)
     let st = s.current.clone()
     s.doc.notebooks[ni].pages[pi].strokes.push(move st)
+    s.doc.notebooks[ni].pages[pi].loaded = true
     s.current = Stroke {}
     mark_dirty(mut s)
 }
@@ -224,15 +230,18 @@ pub fn gesture_pan(mut s: State, dx: f32, dy: f32) {
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .NewNotebook => {
+            s.plus_menu_open = false
             if s.screen == SCREEN_HOME { s.screen = SCREEN_TEMPLATES }
         }
         .CreateNotebook(template) => {
             create_notebook(mut s, template)
         }
         .OpenNotebook(id) => {
+            s.plus_menu_open = false
             open_notebook(mut s, id)
         }
         .Back => {
+            s.plus_menu_open = false
             go_back(mut s)
         }
         .SetTool(tool) => {
@@ -319,6 +328,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
             if mode == GESTURE_PAN {
                 s.gesture = GESTURE_PAN
+                s.pan_gesture_active = true
                 s.pan_last_x = x
                 s.pan_last_y = y
                 s.gesture_accum_y = 0.0
@@ -364,6 +374,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     s.pending_valid = false
                     s.pending_page = Page {}
                 }
+            } else if s.gesture == GESTURE_PAN {
+                s.pan_gesture_active = false
             }
             s.gesture = GESTURE_NONE
         }
@@ -375,6 +387,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             } else if s.gesture == GESTURE_ERASE && s.pending_valid {
                 s.pending_valid = false
                 s.pending_page = Page {}
+            } else if s.gesture == GESTURE_PAN {
+                s.pan_gesture_active = false
             }
             s.gesture = GESTURE_NONE
         }
@@ -396,7 +410,18 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.folder_refresh_requested = true
         }
         .ImportPdf => {
+            s.plus_menu_open = false
+            s.pending_embed_import = s.embed_pdf_import
             s.import_pdf_requested = true
+        }
+        .OpenPlusMenu => {
+            s.plus_menu_open = true
+        }
+        .ClosePlusMenu => {
+            s.plus_menu_open = false
+        }
+        .TogglePdfEmbed => {
+            s.embed_pdf_import = !s.embed_pdf_import
         }
         .ExportPdf => {
             if s.gesture == GESTURE_NONE { s.export_requested = true }

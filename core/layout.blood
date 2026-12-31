@@ -14,16 +14,17 @@ pub struct PageGeom {
 
 pub const PAGE_MARGIN: f32 = 14.0
 pub const ZOOM_MIN: f32 = 0.5
-pub const ZOOM_MAX: f32 = 4.0
+pub const ZOOM_MAX: f32 = 32.0
 
 pub fn page_geom(s: State, area_w: f32, area_h: f32) -> PageGeom {
     let aw = std.num.max<f32>(1.0, area_w)
     let ah = std.num.max<f32>(1.0, area_h)
-    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / PAGE_W
-    let fit_h = std.num.max<f32>(1.0, ah - PAGE_MARGIN * 2.0) / PAGE_H
+    let (pw, ph) = s.page_size()
+    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
+    let fit_h = std.num.max<f32>(1.0, ah - PAGE_MARGIN * 2.0) / ph
     let scale = std.num.min<f32>(fit_w, fit_h) * s.zoom
-    let w = PAGE_W * scale
-    let h = PAGE_H * scale
+    let w = pw * scale
+    let h = ph * scale
     PageGeom {
         x: (aw - w) * 0.5 + s.pan_x
         y: (ah - h) * 0.5 + s.pan_y
@@ -37,11 +38,12 @@ pub fn page_geom(s: State, area_w: f32, area_h: f32) -> PageGeom {
 pub fn clamp_pan(mut s: State, area_w: f32, area_h: f32) {
     let aw = std.num.max<f32>(1.0, area_w)
     let ah = std.num.max<f32>(1.0, area_h)
-    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / PAGE_W
-    let fit_h = std.num.max<f32>(1.0, ah - PAGE_MARGIN * 2.0) / PAGE_H
+    let (pw, ph) = s.page_size()
+    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
+    let fit_h = std.num.max<f32>(1.0, ah - PAGE_MARGIN * 2.0) / ph
     let scale = std.num.min<f32>(fit_w, fit_h) * s.zoom
-    let w = PAGE_W * scale
-    let h = PAGE_H * scale
+    let w = pw * scale
+    let h = ph * scale
     let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
     let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
     s.pan_x = std.num.clamp<f32>(s.pan_x, -lim_x, lim_x)

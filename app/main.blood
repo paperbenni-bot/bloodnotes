@@ -1,9 +1,8 @@
 /// Android entry points (see `android/AndroidApp.h`). The C23 host in `android/host/`
 /// owns the NativeActivity and Vulkan renderer; it calls these exports and forwards
-/// stylus pressure/tool samples as event kind 204. Notebooks live as plain `.bnote` files
-/// and imported PDFs as ordinary `.pdf` files in a user-picked shared-storage folder via
-/// StorageBridge, so Syncthing can sync them. PDF pages are rendered and exported with
-/// PDFium (bnpdf) entirely from Blood.
+/// stylus pressure/tool samples as event kind 204. Notebooks are v2 `.bnote` archives
+/// (metadata + per-page compressed entries + optional embedded PDF) and imported PDFs are
+/// ordinary `.pdf` files in a user-picked shared-storage folder via StorageBridge.
 namespace bnapp
 
 /// Wire event sent by our patched host: safe-area insets in 1/16 dp.
@@ -14,10 +13,9 @@ const EV_INSETS_SIDE: u32 = 203u32
 const EV_RAW_POINTER: u32 = 204u32
 /// Patched host event: `a` = display density * 1000 (physical px per logical dp).
 const EV_METRICS: u32 = 205u32
-/// Patched host two-finger events: pan delta (1/16 dp) and zoom ratio (4096 = 1.0).
+/// Patched host two-finger events: pan delta (1/16 dp), zoom ratio (4096 = 1.0), end.
 const EV_GESTURE_PAN: u32 = 206u32
 const EV_GESTURE_ZOOM: u32 = 207u32
-/// Patched host two-finger gesture end (both fingers lifted/cancelled).
 const EV_GESTURE_END: u32 = 208u32
 
 extern service AndroidUpdateHost {
@@ -31,7 +29,7 @@ extern service AndroidLinkHost {
     fn open(handle: u64, url: [u8]) -> u64 = "blood_android_open_url"
 }
 
-/// Notes-folder bridge: a user-picked SAF tree with `.bnote` JSON files and `.pdf` files.
+/// Notes-folder bridge: a user-picked SAF tree with `.bnote` archives and `.pdf` files.
 extern service AndroidStorageHost {
     fn has_folder(handle: u64) -> u64 = "blood_android_storage_has_folder"
     fn pick_folder(handle: u64) -> u64 = "blood_android_storage_pick"
@@ -70,11 +68,11 @@ fn wire_stage(a: i32) -> u64 {
     }
 }
 
-/// Reads a file (b-.note or .pdf) from the chosen folder into an owned buffer.
+/// Reads a file (`.bnote` archive or `.pdf`) from the chosen folder into an owned buffer.
 fn read_storage(handle: u64, name: str) -> Vec<u8> needs { AndroidStorageHost } {
     let empty: [u8; 0] = []
     let need = AndroidStorageHost.read_note(handle, std.bytes.of_str(name), mut empty)
-    if need == 0u64 || need > 128u64 * 1024u64 * 1024u64 { return [] }
+    if need == 0u64 || need > 512u64 * 1024u64 * 1024u64 { return [] }
     let buf = Vec.filled<u8>(need, 0u8)
     let dst = buf.items.slice_mut(0u64, need)
     let got = AndroidStorageHost.read_note(handle, std.bytes.of_str(name), mut dst)
@@ -82,8 +80,58 @@ fn read_storage(handle: u64, name: str) -> Vec<u8> needs { AndroidStorageHost } 
     move buf
 }
 
-/// Reads the chosen folder's `.bnote` and `.pdf` files into `app.state.doc` (or flips the
-/// UI to the "choose a folder" gate when none is selected yet).
+fn list_folder(handle: u64) -> Vec<bn.FolderNote> needs { AndroidStorageHost } {
+    let empty: [u8; 0] = []
+    let need = AndroidStorageHost.list_notes(handle, mut empty)
+    if need == 0u64 || need > 8u64 * 1024u64 * 1024u64 { return [] }
+    let buf = Vec.filled<u8>(need, 0u8)
+    let dst = buf.items.slice_mut(0u64, need)
+    let got = AndroidStorageHost.list_notes(handle, mut dst)
+    if got != need { return [] }
+    let text = std.text.from_utf8_slice(buf.view_of()) ?? return []
+    bn.decode_folder_entries(text)
+}
+
+/// Reads the selected notebook's `.bnote` archive bytes into `state.nb_archive` (cached).
+fn ensure_archive(handle: u64, mut s: bn.State, nb_id: u64, file: str) -> bool needs { AndroidStorageHost } {
+    if s.nb_archive_id == nb_id && s.nb_archive.len() > 0u64 { return true }
+    let bytes = read_storage(handle, file)
+    if bytes.len() == 0u64 { return false }
+    s.nb_archive = move bytes
+    s.nb_archive_id = nb_id
+    true
+}
+
+/// Inflates the current page from the archive when the notebook was loaded lazily.
+fn ensure_page_loaded(handle: u64, mut app: App) needs { AndroidStorageHost } {
+    let .Some((ni, pi)) = app.state.page_slot() else { return }
+    if app.state.screen != bn.SCREEN_EDITOR { return }
+    if app.state.doc.notebooks[ni].pages[pi].loaded { return }
+    let nbid = app.state.doc.notebooks[ni].id
+    let file = app.state.doc.notebooks[ni].file.clone()
+    if !ensure_archive(handle, mut app.state, nbid, file) { return }
+    if bn.page_from_archive(app.state.nb_archive.view_of(), pi) is .Some(page) {
+        app.state.doc.notebooks[ni].pages[pi] = move page
+        app.state.content_rev += 1u64
+        app.surface.inner.window.invalidate()
+    }
+}
+
+/// PDF bytes for the open notebook: embedded archive entry or linked sibling file.
+fn pdf_bytes_for(handle: u64, mut s: bn.State) -> Vec<u8> needs { AndroidStorageHost } {
+    let .Some(ni) = s.open_index() else { return [] }
+    let nb = s.doc.notebooks[ni]
+    if nb.pdf_embedded {
+        let nbid = nb.id
+        let file = nb.file.clone()
+        if !ensure_archive(handle, mut s, nbid, file) { return [] }
+        return bn.embedded_pdf_from_archive(s.nb_archive.view_of())
+    }
+    read_storage(handle, nb.pdf)
+}
+
+/// Reads the chosen folder's `.bnote` archives (lazy pages) and `.pdf` files (new PDFs become
+/// notebooks; `pending_embed_import` embeds them into their archive instead of linking only).
 fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium } {
     if AndroidStorageHost.has_folder(handle) == 0u64 {
         app.state.folder_ready = false
@@ -91,18 +139,25 @@ fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfi
         app.surface.inner.window.invalidate()
         return
     }
-    let empty: [u8; 0] = []
-    let need = AndroidStorageHost.list_notes(handle, mut empty)
-    if need == 0u64 || need > 32u64 * 1024u64 * 1024u64 { return }
-    let buf = Vec.filled<u8>(need, 0u8)
-    let dst = buf.items.slice_mut(0u64, need)
-    let got = AndroidStorageHost.list_notes(handle, mut dst)
-    if got != need { return }
-    let text = std.text.from_utf8_slice(buf.view_of()) ?? return
-    let .Some(doc0) = bn.doc_from_folder_json(text, 0u64) else { return }
-    let doc = doc0.clone()
-    let entries = bn.decode_folder_entries(text)
+    let entries = list_folder(handle)
+    let doc = bn.Doc {}
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.pdf { continue }
+        let bytes = read_storage(handle, e.file)
+        if bytes.len() == 0u64 { continue }
+        let .Some(nb0) = bn.notebook_from_bnote(bytes.view_of(), false) else { continue }
+        let nb = nb0.clone()
+        nb.file = e.file.clone()
+        if bn.notebook_index(doc, nb.id) is .Some(_) {
+            nb.id = doc.next_id
+            doc.next_id += 1u64
+        }
+        if nb.id >= doc.next_id { doc.next_id = nb.id + 1u64 }
+        doc.notebooks.push(move nb)
+    }
     let now = std.perf.now_ns()
+    let embed_new = app.state.pending_embed_import
     for i in 0..entries.len() {
         let e = entries[i]
         if !e.pdf { continue }
@@ -111,9 +166,30 @@ fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfi
         let data = read_storage(handle, e.file)
         if data.len() == 0u64 { continue }
         let pages = bnpdf.count_pages(data.view_of())
-        if pages > 0u32 {
-            let _ = bn.add_pdf_notebook(mut doc, e.file, pages, now)
+        if pages == 0u32 { continue }
+        let (pw, ph) = bnpdf.first_page_size(data.view_of())
+        let new_id = bn.add_pdf_notebook(mut doc, e.file, pages, pw, ph, embed_new, now)
+        if bn.notebook_index(doc, new_id) is .Some(ni) {
+            let nbc = doc.notebooks[ni].clone()
+            let embedded_bytes: [u8] = if embed_new { data.view_of() } else { [] }
+            if bn.notebook_to_archive(nbc, [], embedded_bytes) is .Some(archive) {
+                let _ = AndroidStorageHost.write_note(handle, std.bytes.of_str(nbc.file), archive)
+            }
         }
+    }
+    // Restore PDF notebook page aspect from the PDF itself (migrates old notes).
+    for i in 0..doc.notebooks.len() {
+        let nb = doc.notebooks[i]
+        if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { continue }
+        let raw: Vec<u8> = if nb.pdf_embedded {
+            let bytes = read_storage(handle, nb.file)
+            if bytes.len() == 0u64 { [] } else { bn.embedded_pdf_from_archive(bytes.view_of()) }
+        } else {
+            read_storage(handle, nb.pdf)
+        }
+        if raw.len() == 0u64 { continue }
+        let (pw, ph) = bnpdf.first_page_size(raw.view_of())
+        if pw >= 50.0 && ph >= 50.0 { doc.notebooks[i].page_w = pw; doc.notebooks[i].page_h = ph }
     }
     app.state.doc = move doc
     app.state.open_id = 0u64
@@ -126,50 +202,63 @@ fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfi
     app.state.save_requested = false
     app.state.save_id = 0u64
     app.state.dirty = false
+    app.state.nb_archive_id = 0u64
+    app.state.nb_archive.clear()
     app.state.pdf_sig_zoom = -1.0
+    app.state.pdf_sig_dpr = 0.0
+    app.state.pending_embed_import = false
     app.surface.inner.window.invalidate()
 }
 
-fn save_current(handle: u64, s: bn.State) -> bool needs { AndroidStorageHost } {
-    let .Some((i, file, json)) = bn.notebook_for_save(s.doc, s.save_id) else { return true }
-    let _ = i
-    let ok = AndroidStorageHost.write_note(handle, std.bytes.of_str(file), std.bytes.of_str(json))
-    ok != 0u64
+/// Rewrites the notebook named by `save_id` as a v2 archive (preserving unloaded pages and
+/// embedded PDF entries).
+fn save_current(handle: u64, mut s: bn.State) -> bool needs { AndroidStorageHost } {
+    let .Some(i) = bn.notebook_index(s.doc, s.save_id) else { return true }
+    let nb = s.doc.notebooks[i].clone()
+    let _ = ensure_archive(handle, mut s, nb.id, nb.file)
+    let prev = s.nb_archive.clone()
+    let .Some(out) = bn.notebook_to_archive(nb, prev.view_of(), []) else { return false }
+    let ok = AndroidStorageHost.write_note(handle, std.bytes.of_str(nb.file), out)
+    if ok != 0u64 {
+        s.nb_archive = move out
+        s.nb_archive_id = nb.id
+        true
+    } else {
+        false
+    }
 }
 
-/// Renders the visible viewport of the open PDF-backed notebook into an uploaded texture
-/// whenever the camera (notebook, page, zoom, pan, viewport, density) changed. The PDFium
-/// document and page are loaded once and reused. While a pinch-zoom gesture is active the
-/// cached texture is transformed by the UI instead (no PDFium calls); pan-only gestures
-/// re-render at half resolution and refresh at full resolution when the gesture ends.
+/// Renders the visible viewport of the open PDF into an uploaded texture when the camera
+/// changes. Skipped during pan/zoom gestures (the cached texture is transformed by the UI);
+/// a full-resolution render runs when the gesture ends.
 fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
     let .Some((ni, pi)) = app.state.page_slot() else { return }
     if app.state.screen != bn.SCREEN_EDITOR { return }
     let nb = app.state.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return }
-    if app.state.zoom_gesture_active { return }
+    if app.state.zoom_gesture_active || app.state.pan_gesture_active || app.state.gesture == bn.GESTURE_PAN { return }
     let aw = app.state.view_w
     let ah = app.state.view_h
-    let base_dpr = if app.state.display_scale > 0.0 { app.state.display_scale } else { 1.0 }
-    let dpr = if app.state.pan_gesture_active { std.num.max<f32>(0.5, base_dpr * 0.5) } else { base_dpr }
+    let dpr = if app.state.display_scale > 0.0 { app.state.display_scale } else { 1.0 }
     if app.state.pdf_sig_id == nb.id && app.state.pdf_sig_page == pi && app.state.pdf_sig_zoom == app.state.zoom
         && app.state.pdf_sig_pan_x == app.state.pan_x && app.state.pdf_sig_pan_y == app.state.pan_y
         && app.state.pdf_sig_aw == aw && app.state.pdf_sig_ah == ah && app.state.pdf_sig_dpr == dpr {
         return
     }
     let g = bn.editor_page_geom(app.state, aw, ah)
-    if app.state.pdf_doc == 0u64 || app.state.pdf_doc_file != nb.pdf {
+    if app.state.pdf_doc == 0u64 || app.state.pdf_doc_file != nb.pdf || app.state.pdf_doc_id != nb.id {
         if app.state.pdf_page != 0u64 { bnpdf.close_page(app.state.pdf_page); app.state.pdf_page = 0u64 }
         if app.state.pdf_doc != 0u64 { bnpdf.close_document(app.state.pdf_doc); app.state.pdf_doc = 0u64 }
         app.state.pdf_doc_file = ""
         app.state.pdf_bytes.clear()
-        let data = read_storage(handle, nb.pdf)
+        let data = pdf_bytes_for(handle, mut app.state)
         if data.len() == 0u64 { return }
         app.state.pdf_bytes = move data
         let doc = bnpdf.open_document(app.state.pdf_bytes.view_of())
         if doc == 0u64 { app.state.pdf_bytes.clear(); return }
         app.state.pdf_doc = doc
         app.state.pdf_doc_file = nb.pdf.clone()
+        app.state.pdf_doc_id = nb.id
         app.state.pdf_page_ix = 0u64
     }
     if app.state.pdf_page == 0u64 || app.state.pdf_page_ix != pi {
@@ -183,7 +272,7 @@ fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, b
     let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()
     let buf = Vec.filled<u8>(ow.to_u64() * oh.to_u64() * 4u64, 0u8)
     let dst = buf.items.slice_mut(0u64, buf.len())
-    let ok = bnpdf.render_loaded(app.state.pdf_page, mut dst, ow, oh, g.x, g.y, g.scale, dpr)
+    let ok = bnpdf.render_loaded(app.state.pdf_page, mut dst, ow, oh, g.x, g.y, g.scale, dpr, nb.page_w, nb.page_h)
     if !ok { return }
     let raw = ui.WindowHost.image(handle, app.state.pdf_image.to_u64(), buf, ow.to_u64(), oh.to_u64())
     app.state.pdf_image = raw.to_u32()
@@ -200,8 +289,7 @@ fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, b
     app.state.pdf_g0_y = g.y
 }
 
-/// Exports a copy of the open notebook's PDF with all ink as vector path objects into the
-/// chosen folder; sets the notice banner with the result.
+/// Exports a copy of the open notebook's PDF with all ink as vector paths into the folder.
 fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpdf.Pdfium } {
     let .Some((ni, _)) = s.page_slot() else {
         bn.set_notice(mut s, "Open a notebook first.")
@@ -212,7 +300,7 @@ fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpd
         bn.set_notice(mut s, "This notebook is not backed by a PDF.")
         return
     }
-    let data = read_storage(handle, nb.pdf)
+    let data = pdf_bytes_for(handle, mut s)
     if data.len() == 0u64 {
         bn.set_notice(mut s, "Could not read the PDF file.")
         return
@@ -232,7 +320,7 @@ fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpd
         }
         pages.push(move ep)
     }
-    let .Some(out_bytes) = bnpdf.export_doc(data.view_of(), pages.view_of()) else {
+    let .Some(out_bytes) = bnpdf.export_doc(data.view_of(), pages.view_of(), nb.page_w, nb.page_h) else {
         bn.set_notice(mut s, "PDF export failed.")
         return
     }
@@ -307,8 +395,8 @@ pub fn blood_android_event(
         }
         if kind == EV_GESTURE_PAN {
             if app.state.zoom_gesture_active {
-                // Keep centre-zoom exact while pinching; focal translation is dropped until
-                // the full-resolution re-render at gesture end.
+                // Ignore pan while pinching so the cached texture scales exactly about the
+                // visible-area centre; the settled camera is re-rendered at gesture end.
                 return ui.android.Surface.requests(app.surface, 0u32, false)
             }
             let dx = a.to_f32() / 16.0
@@ -333,6 +421,7 @@ pub fn blood_android_event(
         }
         if kind == EV_GESTURE_END {
             bn.end_gesture(mut app.state)
+            ensure_page_loaded(handle, mut app)
             app.surface.inner.window.invalidate()
             return ui.android.Surface.requests(app.surface, 0u32, true)
         }
@@ -365,8 +454,6 @@ pub fn blood_android_event(
             app.state.view_h = std.num.max<f32>(1.0, b.to_f32() / 16.0)
         }
         if kind == ui.engine.EV_FOCUS && app.state.screen == bn.SCREEN_HOME {
-            // Returning from the folder or PDF picker (or another app): re-read the folder so
-            // notes and PDFs synced from the desktop or just imported appear in the library.
             load_folder(handle, mut app)
         }
         if !app.update_started && kind != ui.engine.EV_TICK {
@@ -403,16 +490,18 @@ pub fn blood_android_event(
         }
         if app.state.export_requested {
             app.state.export_requested = false
+            ensure_page_loaded(handle, mut app)
             export_current(handle, mut app.state)
             app.dirty = true
         }
         if app.state.save_requested && app.state.save_id != 0u64 {
-            if save_current(handle, app.state) {
+            if save_current(handle, mut app.state) {
                 app.state.save_requested = false
                 app.state.save_id = 0u64
                 app.state.dirty = false
             }
         }
+        ensure_page_loaded(handle, mut app)
         render_pdf_if_needed(handle, mut app)
         if kind == ui.engine.EV_TICK {
             ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
@@ -420,8 +509,6 @@ pub fn blood_android_event(
         let dirty = app.dirty
         app.dirty = false
         let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
-        // BLOOD_ANDROID_REQ_DRAGGING (16): our patched host treats this as "raw pointer
-        // capture" so editor touches get EV_MOVE/EV_UP instead of being converted to scroll.
         if kind == ui.engine.EV_DOWN && app.state.screen == bn.SCREEN_EDITOR {
             flags | 16u32
         } else {

@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.2.2"
+pub const APP_VERSION: str = "0.3.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -63,6 +63,9 @@ pub enum Msg {
     ImportPdf
     ExportPdf
     DismissNotice
+    OpenPlusMenu
+    ClosePlusMenu
+    TogglePdfEmbed
 }
 
 pub struct State {
@@ -107,6 +110,16 @@ pub struct State {
     pub folder_requested: bool = false
     /// UI asked the host to re-read the notes folder.
     pub folder_refresh_requested: bool = false
+    /// Home "+" popup and whether the next PDF import should embed the PDF in the note.
+    pub plus_menu_open: bool = false
+    pub embed_pdf_import: bool = false
+    /// Host-only flag: import the PDF picked by the system picker as embedded.
+    pub pending_embed_import: bool = false
+    /// Runtime bump on any page/notebook edit; used as a memo key for static ink.
+    pub content_rev: u64 = 0u64
+    /// Cached archive bytes of the open notebook (host managed, lazy page loading).
+    pub nb_archive_id: u64 = 0u64
+    pub nb_archive: Vec<u8> = []
     pub import_pdf_requested: bool = false
     pub export_requested: bool = false
     /// Message shown in a dismissable banner at the top (export result, errors).
@@ -132,6 +145,7 @@ pub struct State {
     /// Host-managed cached PDFium handles for the open PDF notebook/page.
     pub pdf_doc: u64 = 0u64
     pub pdf_doc_file: str = ""
+    pub pdf_doc_id: u64 = 0u64
     /// PDFium keeps pointers into the load buffer; keep the bytes alive while `pdf_doc` is.
     pub pdf_bytes: Vec<u8> = []
     pub pdf_page: u64 = 0u64
@@ -180,6 +194,15 @@ pub fn State.open_index(s: State) -> Option<u64> {
     notebook_index(s.doc, s.open_id)
 }
 
+/// Logical size of the open notebook's pages (defaults to A4 when none is open).
+pub fn State.page_size(s: State) -> (f32, f32) {
+    let .Some(ni) = s.open_index() else { return (PAGE_W, PAGE_H) }
+    let nb = s.doc.notebooks[ni]
+    let w = if nb.page_w >= 50.0 && nb.page_w <= 10000.0 { nb.page_w } else { PAGE_W }
+    let h = if nb.page_h >= 50.0 && nb.page_h <= 10000.0 { nb.page_h } else { PAGE_H }
+    (w, h)
+}
+
 /// True when the open notebook page is backed by a PDF.
 pub fn State.pdf_active(s: State) -> bool {
     let .Some((ni, _)) = s.page_slot() else { return false }
@@ -209,6 +232,9 @@ pub fn apply_doc_bytes(mut s: State, bytes: [u8]) -> bool {
     s.dirty = false
     s.save_requested = false
     s.save_id = 0u64
+    s.nb_archive_id = 0u64
+    s.nb_archive.clear()
+    s.content_rev += 1u64
     true
 }
 

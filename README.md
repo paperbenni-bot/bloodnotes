@@ -18,8 +18,8 @@ a copy of the original PDF with ink added as real vector path objects.
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.2.2, arm64-v8a, Android 9+)** | [bloodnotes-0.2.2.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.2.2.apk) |
-| **Linux bundle (v0.2.2, x86_64)** | [bloodnotes-0.2.2-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.2.2-linux-x86_64.tar.gz) |
+| **Android APK (v0.3.0, arm64-v8a, Android 9+)** | [bloodnotes-0.3.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.3.0.apk) |
+| **Linux bundle (v0.3.0, x86_64)** | [bloodnotes-0.3.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.3.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,25 +28,41 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.2.2-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.3.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.2.2 — drawing + floating chrome + PDF performance.** v0.2.2 fixes the second
-> round of on-device feedback: stylus drawing works again (the host was converting drags into
-> scroll/Blur after touch slop; the editor now requests raw pointer capture), toolbars float
-> over a full-window canvas so zoomed content is visible beside and beneath them, circular tool
-> buttons, cached PDFium document/page handles with live zoom-texture transforms and a
-> full-resolution re-render when gestures end, readable update banners, a consistent release
-> signing key (APK auto-updates verify), versioned download filenames, and the website link in
-> this README. Covered by 21 pure-Blood host tests plus CI APK/Linux builds and PDF smoke
-> checks. Still to come: PDF text search, share sheet, lasso, text boxes, notebook
-> rename/delete, partial eraser, handwriting OCR (see Roadmap).
+> **Status: v0.3.0 — storage v2, plus menu, aspect-correct PDFs, smoother ink.**
+> - **Zoom** now goes to 3200% (was 400%).
+> - **Pan and zoom gestures** transform the cached PDF viewport texture (zoom + pan via
+>   studio-exact affine wrapper) with zero PDFium calls; when the gesture ends the visible
+>   region is re-rendered at full physical display resolution. Panning was previously
+>   re-rendering at half resolution every move.
+> - **PDF aspect ratio** — each notebook stores its own logical page size, taken from the
+>   PDF's first page, so Letter, landscape slides and other non-A4 PDFs are no longer
+>   stretched into A4. Older PDF notes are corrected from the PDF on load.
+> - **One "+" menu** — the FAB opens a Notewise-style popup with *Handwritten note* and
+>   *Import PDF* plus a **Link file / Embed in note** choice. The separate import header
+>   button is gone. Embedded PDFs live as an uncompressed `embedded.pdf` entry inside the
+>   `.bnote` archive and keep working if the sibling file is removed; linked PDFs stay
+>   ordinary files in the folder.
+> - **Ink engine** — strokes are rendered with midpoint quadratic Bézier smoothing and
+>   pressure low-pass filtering instead of raw polylines, and committed page geometry is
+>   memoized (`ui.View.begin_memo`) so while writing only the live stroke is rebuilt;
+>   committed pages re-encode only on edits or camera changes. A 4,500-segment stress page
+>   renders in a 0.28 s cold headless run including startup.
+> - **Storage format v2** — `.bnote` is now a ZIP archive: tiny `notebook.json`, one
+>   independently DEFLATE-compressed `pages/NNNNN.ink` per page, optional
+>   `embedded.pdf`. Opening a notebook reads only metadata; a page inflates on demand;
+>   saving rewrites only metadata + loaded pages and preserves untouched compressed entries.
+>   Legacy JSON `.bnote` files are **not** backward compatible (per owner request).
+> - Covered by 22 pure-Blood host tests plus CI APK/Linux builds and PDF zip smoke checks.
+>   Still to come: PDF text search, share sheet, lasso, text boxes, notebook rename/delete,
+>   partial eraser, handwriting OCR (see Roadmap).
 >
 > **Upgrading from v0.2.1 or earlier:** those builds were signed with a different throwaway CI
-> key, so Android will refuse to install over them. Uninstall the old app once, then install
-> bloodnotes-0.2.2.apk. Every release from v0.2.2 on is signed with the same release key, so
-> the in-app updater works from here.
+> key, so Android will refuse to install over them. Uninstall once. Every release from v0.2.2
+> on uses the same release signing key, so in-app updates work from v0.2.2 onward.
 
 ## Screenshots
 
@@ -60,6 +76,8 @@ binary, so keep the folder together).
 <p align="center">
   <img src="screenshots/pdf.png" width="30%" alt="Annotated PDF: highlighter and pen ink over a lecture PDF, exported banner">
   &nbsp;
+  <img src="screenshots/plus.png" width="30%" alt="Plus menu: Handwritten note, Import PDF, Link file / Embed in note">
+  &nbsp;
   <img src="screenshots/templates.png" width="23%" alt="Template picker: Blank, Ruled, Grid, Dots">
   &nbsp;
   <img src="screenshots/folder.png" width="23%" alt="First-run folder chooser explaining plain .bnote files and Syncthing">
@@ -70,31 +88,39 @@ binary, so keep the folder together).
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
 the APK (`--demo <state> --headless-render out.png --frames 2`).
 
-## What works in v0.2.1
+## What works in v0.3.0
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
   state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation.
 - **Vector ink.** Pen and highlighter strokes store sampled points with pressure; eraser removes
-  whole strokes; 40-step undo/redo per page; zoom (50–400%), pan (drag with a finger on Android,
-  mouse drag on desktop), fit reset. Ink stays crisp at every zoom because strokes are redrawn
-  from points each frame.
+  whole strokes; 40-step undo/redo per page; zoom (50–3200%), pan (drag with a finger on Android,
+  mouse drag on desktop), fit reset. Strokes are smoothed with midpoint quadratic Béziers and a
+  low-pass pressure curve; committed page geometry is memoized so live writing only rebuilds the
+  stroke under the pen. Ink stays crisp at every zoom because strokes are redrawn from points.
 - **Stylus support.** On Android the patched host forwards `MotionEvent` pressure and tool type:
   pressure changes pen width, the stylus eraser button erases, finger drags pan instead of
   drawing, and a stylus landing while a finger/palm is down cancels the finger stroke. Palm
   touches reported as `TOOL_TYPE_PALM` are ignored. Desktop uses a constant 0.55 pressure.
-- **Plain-file storage and Syncthing.** One JSON `.bnote` file per notebook in the chosen
-  folder. Android writes through the persisted SAF tree permission; Linux writes atomically with
-  `write_atomic`. Opening the app on the library screen reloads the folder, so edits synced from
-  another device appear immediately.
+- **Plain-file storage v2 and Syncthing.** One `.bnote` ZIP archive per notebook in the chosen
+  folder: `notebook.json` metadata, one DEFLATE-compressed `pages/NNNNN.ink` per page, optional
+  `embedded.pdf`. Opening the library inflates metadata only; opening a page inflates that page
+  only; saving keeps untouched compressed entries byte-for-byte and rewrites metadata + loaded
+  pages. Android writes through the persisted SAF tree permission; Linux writes atomically.
+  Opening the library reloads the folder, so edits synced from another device appear.
 - **PDF notebooks.** Every `.pdf` in the notes folder that no notebook references yet becomes a
-  PDF-backed notebook (one ink page per PDF page). **Import PDF** copies a PDF into the folder
-  (Android system picker, Linux `zenity` picker or `--import-pdf FILE`). Pages are rendered by
-  PDFium from the vector source for the current zoom/pan viewport (crisp at any zoom, DPIs 2x),
-  with ink drawn above; no rasterized copy replaces the original PDF. **Export** (share icon in
-  the toolbar) writes `<name>-annotated.pdf` beside the notebook: a copy of the original PDF
-  with every stroke added as real PDF path objects (pressure widths per segment for pen,
-  translucent Multiply highlighter), so text stays selectable and links survive. Exported
-  `*-annotated.pdf` files are not auto-imported as notebooks.
+  PDF-backed notebook (one ink page per PDF page) whose logical page size matches the PDF's
+  first page (landscape/Letter PDFs are not squished). **Import PDF** from the "+" menu copies
+  a PDF into the folder (Android system picker, Linux `zenity` picker or `--import-pdf FILE`).
+  Choose **Link file** (ordinary sibling `.pdf`) or **Embed in note** (stored uncompressed as
+  `embedded.pdf` inside the `.bnote` ZIP; the note keeps working without the sibling).
+  Pages are rendered by PDFium from the vector source for the current viewport at exactly the
+  physical display density; ink is drawn above. During pan/zoom gestures the cached viewport
+  texture is transformed by the UI with no PDFium calls; when the gesture settles the visible
+  region re-renders at full resolution. Cached PDFium document/page handles are reused.
+  **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original PDF plus
+  every stroke as real PDF path objects (pressure widths for pen, translucent Multiply
+  highlighter), so text stays selectable and links survive. Exported `*-annotated.pdf` files
+  are not auto-imported as notebooks.
 - **Updater.** Same flow as the Set game: GitHub latest release → background download → banner
   with Install; Android uses PackageInstaller, Linux replaces the binary and restarts.
 - **Cross-platform + agent control.** Identical UI on Android and Linux. The Linux binary can
@@ -155,7 +181,8 @@ and creates its notebook on load.
 
 ```
 core/                 bncore — pure Blood model, ink state machine, geometry, UI, demos, agent
-  model.blood         Page/Stroke/Notebook/Doc, templates, .bnote JSON, folder/PDF helpers
+  model.blood         Page/Stroke/Notebook/Doc, templates, JSON helpers, folder/PDF helpers
+  archive.blood       v2 .bnote ZIP: metadata, lazy per-page compressed entries, embedded PDF
   state.blood         State, Msg, versions, runtime flags (PDF camera signature, notices)
   update.blood        on(State, Msg, Cmds): drawing, erasing, undo/redo, pages, zoom/pan
   layout.blood        fit/zoom/pan geometry and pressure→width
@@ -164,7 +191,7 @@ core/                 bncore — pure Blood model, ink state machine, geometry, 
   demo.blood          seeded sample notes and named demo states
   agent.blood         text command language over the same state
   icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
-  core_tests.blood    21 host tests
+  core_tests.blood    22 host tests
 pdfkit/               bnpdf — PDFium bindings (FFI): render viewport → RGBA, export vector ink
   pdf.blood           FFI declarations, render_view (matrix + white compositing), export_doc
   shim/bn_pdf_shim.c  tiny C shim: in-memory FPDF_SaveAsCopy + Multiply blend helper
@@ -216,7 +243,7 @@ Needs Blood 0.0.28 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 21 tests
+blood test                                   # 22 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)

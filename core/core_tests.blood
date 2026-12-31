@@ -42,7 +42,8 @@ test "pen capture stores pressure points and undo/redo restores the page" {
     assert p.strokes[0].tool == TOOL_PEN
     assert p.strokes[0].points.len() == 2u64
     assert p.strokes[0].points[0].p == 0.4
-    assert p.strokes[0].points[1].p == 0.8
+    // pressure is low-pass filtered for smoother width transitions
+    assert p.strokes[0].points[1].p > 0.6 && p.strokes[0].points[1].p < 0.7
     assert s.undo.len() == 1u64
     fire(mut s, Msg.Undo)
     assert page_of(s).strokes.len() == 0u64
@@ -178,7 +179,7 @@ test "agent script creates, draws, erases, undoes and reports state" {
     let st = page_of(s).strokes[0]
     assert st.points.len() == 3u64
     assert st.color == 0x2F5BFFu32
-    assert st.points[1].p == 0.8
+    assert st.points[1].p > 0.7 && st.points[1].p < 0.8
     run_script(mut s, "undo; stroke 0.1,0.1,0.5 0.2,0.2,0.5")
     assert page_of(s).strokes.len() == 1u64
     // A fresh stroke clears the redo branch, so redo is a no-op now.
@@ -244,7 +245,7 @@ test "choose folder and refresh folder set host requests" {
 
 test "PDF notebooks come from folder PDFs and export beside their .bnote" {
     let d = Doc {}
-    let id = add_pdf_notebook(mut d, "My Paper.pdf", 3u32, 1_000u64)
+    let id = add_pdf_notebook(mut d, "My Paper.pdf", 3u32, 612.0, 792.0, false, 1_000u64)
     assert d.notebooks.len() == 1u64
     let nb = d.notebooks[0]
     assert nb.id == id
@@ -252,6 +253,7 @@ test "PDF notebooks come from folder PDFs and export beside their .bnote" {
     assert nb.pdf == "My Paper.pdf"
     assert nb.pdf_pages == 3u32
     assert nb.pages.len() == 3u64
+    assert nb.page_w == 612.0 && nb.page_h == 792.0
     assert nb.template == TEMPLATE_BLANK
     assert nb.file == "my-paper-1.bnote"
     assert pdf_notebook_exists(d, "My Paper.pdf")
@@ -348,4 +350,47 @@ test "gesture end clamps pan and clears gesture flags for PDF refresh" {
     s.pan_y = -30.0
     end_gesture(mut s)
     assert s.pan_x == 0.0 && s.pan_y == 0.0
+}
+
+test "v2 archive keeps pages independent, lazy-loads metadata, and embeds PDFs" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 120.0)
+    fire(mut s, Msg.AddPage)
+    draw_line(mut s, 50.0, 60.0, 150.0, 160.0)
+    draw_line(mut s, 20.0, 80.0, 90.0, 140.0)
+    let nb = s.doc.notebooks[0].clone()
+    nb.title = "Archive test"
+    let archive = notebook_to_archive_fresh(nb) ?? return
+    assert is_archive_bytes(archive.view_of())
+    assert page_entry_name(7u64) == "pages/00007.ink"
+    // metadata-only load leaves placeholders; the two pages inflate on demand
+    assert notebook_from_bnote(archive.view_of(), false) is .Some(_)
+    let meta = notebook_from_bnote(archive.view_of(), false) ?? Notebook {}
+    assert meta.title == "Archive test"
+    assert meta.pages.len() == 2u64
+    assert !meta.pages[0].loaded && !meta.pages[1].loaded
+    let p0 = page_from_archive(archive.view_of(), 0u64) ?? Page {}
+    let p1 = page_from_archive(archive.view_of(), 1u64) ?? Page {}
+    assert p0.loaded && p0.strokes.len() == 1u64
+    assert p1.strokes.len() == 2u64
+    // save a lazily loaded notebook after editing only page 1: page 0's entry is preserved
+    meta.pages[1] = p1.clone()
+    meta.pages[1].strokes.push(Stroke { tool: TOOL_PEN, color: 0x2F5BFF, size: 3.0, points: [Pt { x: 1.0, y: 2.0, p: 0.5 }] })
+    let archive2 = notebook_to_archive(meta, archive.view_of(), []) ?? return
+    let p0b = page_from_archive(archive2.view_of(), 0u64) ?? Page {}
+    let p1b = page_from_archive(archive2.view_of(), 1u64) ?? Page {}
+    assert p0b.strokes.len() == 1u64
+    assert p1b.strokes.len() == 3u64
+    // embedded PDF bytes survive and are read back verbatim
+    meta.pdf = "paper.pdf"
+    meta.pdf_pages = 1u32
+    meta.pdf_embedded = true
+    meta.page_w = 612.0
+    meta.page_h = 792.0
+    let pdf: [u8; 8] = [37u8, 80u8, 68u8, 70u8, 45u8, 49u8, 46u8, 55u8]
+    let archive3 = notebook_to_archive(meta, archive2.view_of(), pdf) ?? return
+    let back = embedded_pdf_from_archive(archive3.view_of())
+    assert back.len() == 8u64 && back[0u64] == 37u8
+    let meta3 = notebook_from_bnote(archive3.view_of(), false) ?? Notebook {}
+    assert meta3.pdf_embedded && meta3.page_w == 612.0 && meta3.page_h == 792.0
 }

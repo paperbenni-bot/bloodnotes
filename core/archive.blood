@@ -1,0 +1,219 @@
+/// `.bnote` storage format v2: a ZIP archive with small metadata (`notebook.json`), one
+/// independently DEFLATE-compressed entry per ink page (`pages/00001.ink`), and optionally an
+/// untouched `embedded.pdf` entry. Opening a notebook reads only metadata; a page is inflated
+/// only when it is shown, and saving preserves untouched entries' compressed bytes.
+namespace bn
+
+@derive(std.Json)
+pub struct NotebookMeta {
+    pub format: u32 = 2u32
+    pub id: u64 = 0u64
+    pub title: str = ""
+    pub template: u8 = TEMPLATE_BLANK
+    pub created_ns: u64 = 0u64
+    pub updated_ns: u64 = 0u64
+    pub page_w: f32 = PAGE_W
+    pub page_h: f32 = PAGE_H
+    pub pages: u32 = 1u32
+    /// Linked PDF file name in the same folder, or the original display name when embedded.
+    pub pdf: str = ""
+    pub pdf_pages: u32 = 0u32
+    pub pdf_embedded: bool = false
+    pub file: str = ""
+}
+
+fn zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: 65536u64
+        max_archive_bytes: 1024u64 * 1024u64 * 1024u64
+        max_entry_bytes: 512u64 * 1024u64 * 1024u64
+        max_inflated_bytes: 1024u64 * 1024u64 * 1024u64
+        max_inflate_bytes: 512u64 * 1024u64 * 1024u64
+    }
+}
+
+/// True when `bytes` look like a ZIP archive (v2 `.bnote`).
+pub fn is_archive_bytes(bytes: [u8]) -> bool {
+    bytes.len() >= 4u64 && bytes[0u64] == 80u8 && bytes[1u64] == 75u8
+        && (bytes[2u64] == 3u8 || bytes[2u64] == 5u8 || bytes[2u64] == 7u8)
+}
+
+/// Zero-padded archive entry name for page `ix`: `pages/00007.ink`.
+pub fn page_entry_name(ix: u64) -> str {
+    let digits = "$ix"
+    let pad = 5u64 - std.num.min<u64>(digits.len(), 5u64)
+    let out = std.bytes.Bytes.with_capacity(16u64 + pad)
+    out.push_str("pages/")
+    let z = 0u64
+    while z < pad { out.push_byte(48u8); z += 1u64 }
+    out.push_str(digits)
+    out.push_str(".ink")
+    out.to_str() ?? "pages/00000.ink"
+}
+
+pub fn meta_from_notebook(nb: Notebook) -> NotebookMeta {
+    NotebookMeta {
+        id: nb.id
+        title: nb.title.clone()
+        template: nb.template
+        created_ns: nb.created_ns
+        updated_ns: nb.updated_ns
+        page_w: nb.page_w
+        page_h: nb.page_h
+        pages: nb.pages.len().to_u32()
+        pdf: nb.pdf.clone()
+        pdf_pages: nb.pdf_pages
+        pdf_embedded: nb.pdf_embedded
+        file: nb.file.clone()
+    }
+}
+
+fn open_archive(bytes: [u8]) -> Option<zip.Archive> {
+    if !is_archive_bytes(bytes) { return .None }
+    match (try zip.Archive.from_bytes_with(bytes, zip_options())) {
+        .Ok { value } => .Some(value)
+        .Err { error } => {
+            let _ = error
+            .None
+        }
+    }
+}
+
+fn archive_bytes(archive: zip.Archive, path: str) -> Option<Vec<u8>> {
+    match (try zip.Archive.bytes(archive, path, zip_options())) {
+        .Ok { value } => .Some(value)
+        .Err { error } => {
+            let _ = error
+            .None
+        }
+    }
+}
+
+/// Metadata-only load: pages become placeholders (`loaded = false`) until fetched individually.
+fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
+    if meta.id == 0u64 || meta.pages == 0u32 || meta.pages > 100000u32 { return .None }
+    let pages: Vec<Page> = []
+    let n = meta.pages.to_u64()
+    let i = 0u64
+    while i < n {
+        pages.push(Page { loaded: false })
+        i += 1u64
+    }
+    let w = if meta.page_w >= 50.0 && meta.page_w <= 10000.0 { meta.page_w } else { PAGE_W }
+    let h = if meta.page_h >= 50.0 && meta.page_h <= 10000.0 { meta.page_h } else { PAGE_H }
+    let t = if meta.template < TEMPLATE_COUNT.to_u8() { meta.template } else { TEMPLATE_RULED }
+    let default_file = filename_for(meta.title, meta.id)
+    let title = if meta.title.len() > 0u64 { meta.title } else { "Untitled notebook" }
+    let nb = Notebook {
+        id: meta.id
+        title
+        template: t
+        pages
+        created_ns: meta.created_ns
+        updated_ns: meta.updated_ns
+        pdf: meta.pdf
+        pdf_pages: meta.pdf_pages
+        file: if meta.file.len() > 0u64 { meta.file } else { default_file }
+        page_w: w
+        page_h: h
+        pdf_embedded: meta.pdf_embedded
+    }
+    .Some(move nb)
+}
+
+/// Decodes a `.bnote` file: v2 ZIP (lazy pages unless `load_pages`) or legacy v1 JSON.
+pub fn notebook_from_bnote(bytes: [u8], load_pages: bool) -> Option<Notebook> {
+    if bytes.len() == 0u64 || !is_archive_bytes(bytes) { return .None }
+    let a = open_archive(bytes) ?? return .None
+    let raw = archive_bytes(a, "notebook.json") ?? return .None
+    let text = std.text.from_utf8_slice(raw.view_of()) ?? return .None
+    let meta: NotebookMeta = std.json.decode<NotebookMeta>(text) ?? return .None
+    if meta.format != 2u32 { return .None }
+    let nb0 = notebook_from_meta(move meta) ?? return .None
+    if !load_pages { return .Some(move nb0) }
+    let nb = nb0.clone()
+    for i in 0..nb.pages.len() {
+        if page_from_archive(bytes, i) is .Some(p) { nb.pages[i] = move p }
+    }
+    .Some(move nb)
+}
+
+/// Reads and inflates exactly one page payload from a v2 archive.
+pub fn page_from_archive(bytes: [u8], ix: u64) -> Option<Page> {
+    let a = open_archive(bytes) ?? return .None
+    let raw = archive_bytes(a, page_entry_name(ix)) ?? return .None
+    let text = std.text.from_utf8_slice(raw.view_of()) ?? return .None
+    let data: PageData = std.json.decode<PageData>(text) ?? return .None
+    .Some(Page { strokes: data.strokes, loaded: true })
+}
+
+/// True when the archive holds an embedded PDF.
+pub fn has_embedded_pdf(bytes: [u8]) -> bool {
+    let a = open_archive(bytes) ?? return false
+    match (try zip.Archive.bytes(a, "embedded.pdf", zip_options())) {
+        .Ok { value } => value.len() > 0u64
+        .Err { error } => {
+            let _ = error
+            false
+        }
+    }
+}
+
+pub fn embedded_pdf_from_archive(bytes: [u8]) -> Vec<u8> {
+    let a = open_archive(bytes) ?? return []
+    archive_bytes(a, "embedded.pdf") ?? []
+}
+
+fn put_entry(mut a: zip.Archive, path: str, plain: [u8], deflate: bool) -> bool {
+    let method = if deflate { zip.Method.Deflated } else { zip.Method.Stored }
+    match (try zip.Archive.put(mut a, path, plain, method)) {
+        .Ok { value } => {
+            let _ = value
+            true
+        }
+        .Err { error } => {
+            let _ = error
+            false
+        }
+    }
+}
+
+/// Serializes `nb` to a v2 archive. Existing entries not rewritten (unloaded pages, other
+/// embedded content) keep their exact compressed bytes. `embedded_pdf` non-empty replaces
+/// `embedded.pdf`; clearing the notebook's `pdf_embedded` drops it.
+pub fn notebook_to_archive(nb: Notebook, prev_archive: [u8], embedded_pdf: [u8]) -> Option<Vec<u8>> {
+    let a = if is_archive_bytes(prev_archive) {
+        match (try zip.Archive.from_bytes_with(prev_archive, zip_options())) {
+            .Ok { value } => value
+            .Err { error } => {
+                let _ = error
+                zip.Archive.new()
+            }
+        }
+    } else {
+        zip.Archive.new()
+    }
+    let meta = meta_from_notebook(nb)
+    let meta_json = std.json.encode(meta)
+    if !put_entry(mut a, "notebook.json", std.bytes.of_str(meta_json), true) { return .None }
+    for i in 0..nb.pages.len() {
+        let page = nb.pages[i]
+        if page.loaded {
+            let pd = PageData { strokes: page.strokes.clone() }
+            let json = std.json.encode(pd)
+            if !put_entry(mut a, page_entry_name(i), std.bytes.of_str(json), true) { return .None }
+        }
+    }
+    if nb.pdf_embedded && embedded_pdf.len() > 0u64 {
+        if !put_entry(mut a, "embedded.pdf", embedded_pdf, false) { return .None }
+    }
+    if !nb.pdf_embedded {
+        let _ = zip.Archive.remove(mut a, "embedded.pdf")
+    }
+    .Some(zip.Archive.to_bytes(a))
+}
+
+/// Convenience for tests and callers with all pages loaded: builds a fresh archive.
+pub fn notebook_to_archive_fresh(nb: Notebook) -> Option<Vec<u8>> {
+    notebook_to_archive(nb, [], [])
+}

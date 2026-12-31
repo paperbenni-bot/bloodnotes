@@ -5,14 +5,16 @@
 1. **Pick a notes folder.** On Android the first screen asks for a folder using the system
    document picker. Choose a folder in shared storage — for Syncthing, use your synced folder.
    Linux defaults to `~/Bloodnotes` (override with `--folder DIR`).
-2. **Create a notebook.** Tap **+**, choose Blank, Ruled, Grid or Dots. A notebook opens with one
-   page and is saved as `<slug>-<id>.bnote` on the first stroke or page change.
+2. **Create or import.** Tap **+** to open the menu: **Handwritten note** opens the template picker
+   (Blank, Ruled, Grid or Dots); **Import PDF** imports a PDF, with a **Link file / Embed in note**
+   choice underneath (embedded PDFs are stored inside the `.bnote` archive; linked PDFs stay
+   ordinary files in the folder). A notebook opens and is saved as `<slug>-<id>.bnote`.
 3. **Write.** Pen and highlighter have their own palettes and three sizes. The eraser removes
    whole strokes. Undo/redo keeps 40 steps per page. The top pills change pages/add a page and
    zoom (tap the percentage to fit). Drag with a finger on Android, or a mouse on desktop, to pan
    when zoomed; with a stylus, drag on paper to write.
-4. **Annotate a PDF.** Tap the PDF button in the library (Android opens the document picker;
-   Linux uses zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
+4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
+   zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
    is rendered from the original vector PDF for the current zoom/pan and ink stays vector on top.
    Tap the share icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the
@@ -23,13 +25,24 @@
 
 ## File format
 
-`.bnote` is pretty ordinary JSON: `id`, `title`, `template` (0 blank, 1 ruled, 2 grid, 3 dots),
-`pages` → `strokes` → `points` (`x`, `y` on a 595×842 pt page, `p` pressure 0–1), plus `tool`
-(0 pen, 1 highlighter, 2 eraser isn't stored), `color` (0xRRGGBB), `size` (points). A PDF-backed
-notebook also stores `pdf` (the PDF file name in the same folder) and `pdf_pages`, and its ink
-uses the same 595×842 page space mapped onto each PDF page. One file per notebook makes sync
-and recovery simple: copy the folder and your notes are backed up. `*-annotated.pdf` files are
-exports and are never turned into notebooks.
+`.bnote` v2 is a ZIP archive (deterministic writer, no legacy JSON support):
+
+- `notebook.json` — metadata: `id`, `title`, `template` (0 blank, 1 ruled, 2 grid, 3 dots),
+  `page_w`/`page_h` (logical page size in points; PDF notebooks use the PDF's first page size so
+  landscape/Letter PDFs aren't stretched), `pages` count, `pdf` name, `pdf_pages`,
+  `pdf_embedded`, timestamps.
+- `pages/00000.ink`, `pages/00001.ink`, … — one DEFLATE-compressed JSON page payload per page
+  (`strokes` → `points`: `x`, `y` page points, `p` pressure 0–1; `tool` 0 pen / 1 highlighter;
+  `color` 0xRRGGBB; `size` points). Opening a notebook reads only `notebook.json`; a page is
+  inflated only when shown; saving rewrites metadata + loaded pages and leaves untouched
+  entries' compressed bytes as they were. A 500-page PDF book therefore opens instantly and
+  carries only a small metadata blob plus whatever ink pages exist.
+- `embedded.pdf` (optional) — the original PDF bytes, stored uncompressed. It is used when
+  `pdf_embedded` is true; linked notebooks instead read the sibling `.pdf` file in the folder.
+
+One archive per notebook makes sync and recovery simple: copy the folder and your notes (and
+embedded PDFs) are backed up. `*-annotated.pdf` files are exports and are never turned into
+notebooks.
 
 ## Agent control (Linux)
 
@@ -49,13 +62,17 @@ Commands: `demo <name>`, `home`, `templates`, `new <blank|ruled|grid|dots>`, `op
 `tool <pen|highlighter|eraser>`, `color <i>`, `size <i>`, `zoom <f>`, `pan <x> <y>`, `undo`,
 `redo`, `stroke x,y,p ...` (normalized page coordinates), `erase x,y`. `--save` persists the
 changed notebook, `--export-pdf` writes the annotated PDF into the folder, `--import-pdf FILE`
-copies a PDF into the folder, and `--dump` prints the document JSON without opening a window.
+copies a PDF into the folder, `--embed-pdf` embeds it in the note, and `--dump` prints the
+document JSON without opening a window. `--preview-zoom R` / `--preview-pan DX,DY` apply a
+gesture to the cached PDF texture for visual checks without re-rendering.
 
 ## Roadmap
 
-- **v0.3** — PDF text search with jump-to-page; share sheet on Android; lasso; text boxes;
-  rename/delete notebooks; partial-stroke eraser; PDF outlines.
-- **Later** — images, handwriting OCR, shapes, tape, audio, optional infinite canvas.
+- **Next** — PDF text search with jump-to-page; share sheet on Android; lasso; text boxes;
+  rename/delete notebooks; partial-stroke eraser; PDF outlines; tiled full-page PDF cache so
+  long pans never reveal unrendered margins.
+- **Later** — images, handwriting OCR, shapes, tape, audio, optional infinite canvas, fill
+  scribbles and variable-width ribbon strokes with GPU tessellation.
 
 ## Building
 

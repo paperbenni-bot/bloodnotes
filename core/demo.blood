@@ -192,6 +192,11 @@ pub fn reset_doc_state(mut s: State) {
     s.save_id = 0u64
     s.import_pdf_requested = false
     s.export_requested = false
+    s.plus_menu_open = false
+    s.pending_embed_import = false
+    s.nb_archive_id = 0u64
+    s.nb_archive.clear()
+    s.content_rev += 1u64
     s.notice = ""
     s.pdf_sig_id = 0u64
     s.pdf_sig_page = 0u64
@@ -202,6 +207,7 @@ pub fn reset_doc_state(mut s: State) {
     s.pdf_g0_y = 0.0
     s.pdf_doc = 0u64
     s.pdf_doc_file = ""
+    s.pdf_doc_id = 0u64
     s.pdf_bytes.clear()
     s.pdf_page = 0u64
     s.pdf_page_ix = 0u64
@@ -258,6 +264,32 @@ pub fn load_demo(mut s: State, name: str) {
         s.update_tag = "v0.2.3"
         s.screen = SCREEN_EDITOR
         fire(mut s, Msg.OpenNotebook(first))
+    } else if name == "plus" {
+        s.plus_menu_open = true
+        s.screen = SCREEN_HOME
+    } else if name == "stress" {
+        let sid = add_notebook(mut s.doc, TEMPLATE_RULED, std.perf.now_ns())
+        set_title(mut s, sid, "Stress test")
+        if notebook_index(s.doc, sid) is .Some(i) {
+            let pi: f32 = 3.14159265
+            for row in 0..30u64 {
+                for col in 0..10u64 {
+                    let pts: Vec<Pt> = []
+                    let x0 = 30.0 + col.to_f32() * 54.0
+                    let y0 = 70.0 + row.to_f32() * 25.0
+                    for k in 0..16u64 {
+                        let u = k.to_f32() / 15.0
+                        pts.push(Pt {
+                            x: x0 + u * 48.0
+                            y: y0 + 7.0 * std.f32.sin(u * 3.0 * pi + row.to_f32() * 0.4 + col.to_f32())
+                            p: 0.35 + 0.45 * std.f32.abs(std.f32.sin(u * 2.0 * pi + col.to_f32()))
+                        })
+                    }
+                    add_stroke(mut s.doc.notebooks[i].pages[0], TOOL_PEN, palette_color(TOOL_PEN, (row + col) % 6u64), 3.2, move pts)
+                }
+            }
+        }
+        open_notebook(mut s, sid)
     } else if name == "grid" {
         if notebook_index(s.doc, 3u64) is .Some(i) {
             let id = s.doc.notebooks[i].id

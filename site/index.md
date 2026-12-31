@@ -19,11 +19,11 @@ hero:
       link: https://github.com/paperbenni-bot/bloodnotes
 features:
   - title: Ink that stays vector
-    details: Pen and highlighter strokes store sampled points with stylus pressure and are redrawn at every zoom, so notes stay crisp from 50% to 400%.
+    details: Pen and highlighter strokes store sampled points with stylus pressure, smoothed with quadratic Béziers and memoized so writing stays light on pages with thousands of vectors. Zoom from 50% to 3200%.
   - title: PDFs, annotated and exported as vectors
-    details: Import a PDF and write on it; pages are rendered from the vector source at the current zoom. Export writes a copy of the original PDF with your ink added as real PDF paths, so text stays selectable.
+    details: Import a PDF (linked or embedded) and write on it; pages keep the PDF's aspect ratio and render from the vector source at physical display resolution. Export writes a copy of the original PDF with your ink added as real PDF paths, so text stays selectable.
   - title: Your folder, your files
-    details: Each notebook is one readable .bnote JSON file in a folder you pick with Android's document picker or pass as --folder on Linux. No database, no lock-in.
+    details: Each notebook is one .bnote ZIP archive in a folder you pick with Android's document picker or pass as --folder on Linux — metadata, one compressed entry per page (inflated only when shown), and optional embedded PDF. No database, no lock-in.
   - title: Sync with Syncthing
     details: Use a synced folder and edits made on either device show up on the other. Last writer wins per file; conflict copies stay separate files.
   - title: Stylus-first
@@ -38,6 +38,7 @@ features:
 
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px;margin-top:18px">
   <figure style="margin:0"><img src="/screenshots/home.png" alt="Library" style="border-radius:18px"><figcaption>Library — three seeded notebooks</figcaption></figure>
+  <figure style="margin:0"><img src="/screenshots/plus.png" alt="Plus menu" style="border-radius:18px"><figcaption>Plus menu — new note or import PDF, linked or embedded</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/pdf.png" alt="Annotated PDF" style="border-radius:18px"><figcaption>PDF notebook — highlighter + pen ink, exported as vector PDF</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/editor.png" alt="Editor" style="border-radius:18px"><figcaption>Editor — pressure ink, highlighter, options pill, toolbar</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/zoom.png" alt="Zoomed ink" style="border-radius:18px"><figcaption>160% zoom — strokes stay sharp</figcaption></figure>

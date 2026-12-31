@@ -32,8 +32,8 @@ public final class StorageBridge {
     private static final int REQ_PDF = 4108;
     private static final String EXT = ".bnote";
     private static final int MAX_FILES = 512;
-    private static final long MAX_FILE = 16L * 1024L * 1024L;
-    private static final long MAX_PDF = 128L * 1024L * 1024L;
+    private static final long MAX_FILE = 512L * 1024L * 1024L;
+    private static final long MAX_PDF = 256L * 1024L * 1024L;
 
     private static Activity activity;
 
@@ -160,13 +160,7 @@ public final class StorageBridge {
                     if (!bnote && !pdf) continue;
                     JSONObject o = new JSONObject();
                     o.put("file", name);
-                    if (bnote) {
-                        byte[] data = readDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id), MAX_FILE);
-                        if (data == null) continue;
-                        o.put("content", new String(data, StandardCharsets.UTF_8));
-                    } else {
-                        o.put("pdf", true);
-                    }
+                    if (!bnote) { o.put("pdf", true); }
                     arr.put(o);
                     count++;
                 }

@@ -62,11 +62,11 @@ files are not vendored.
    - Exported C functions `blood_android_storage_has_folder`, `blood_android_storage_pick`,
      `blood_android_storage_pick_pdf`, `blood_android_storage_list`,
      `blood_android_storage_read` and `blood_android_storage_write` call
-     `io.github.paperbennibot.bloodnotes.StorageBridge` over JNI. `list` returns a UTF-8 JSON
-     array (`{"file","content"}` for `.bnote`, `{"file","pdf":true}` for `.pdf`); `read` returns
-     any `.bnote`/`.pdf` document's bytes; `write` creates or replaces one `.bnote` or `.pdf`
-     document in the persisted SAF tree. `pick_pdf` opens `ACTION_OPEN_DOCUMENT` for one PDF
-     and copies it into the folder.
+     `io.github.paperbennibot.bloodnotes.StorageBridge` over JNI. `list` returns a small UTF-8
+     JSON array of names (`{"file"}` for `.bnote` archives, `{"file","pdf":true}` for `.pdf`);
+     `read` returns any `.bnote`/`.pdf` document's bytes (the v2 archive is parsed in Blood);
+     `write` creates or replaces one `.bnote` or `.pdf` document in the persisted SAF tree.
+     `pick_pdf` opens `ACTION_OPEN_DOCUMENT` for one PDF and copies it into the folder.
    - No Java→C callback is needed: Blood calls `pick_folder`/`pick_pdf`, and the app re-reads
      the folder when Android delivers `EV_FOCUS` after the picker returns.
    - The APK packages `libpdfium.so` next to `libbloodnotes.so`; `bnpdf` loads it through the

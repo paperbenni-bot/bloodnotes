@@ -37,9 +37,54 @@ fn copy_pdf_into_folder(src_path: str, dir: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.write_atomic(path, data.into_vec())?; true } catch { std.sys.IoError { .. } => false }
 }
 
-/// Replaces `s.doc` with every valid `*.bnote` file in `dir` plus one PDF-backed notebook
-/// for each `*.pdf` file that no notebook references yet.
-fn load_folder(mut s: bn.State, dir: str) needs { std.sys.Fs, bnpdf.Pdfium } {
+fn file_bytes(path: str, cap: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded(path, cap)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(raw.into_vec())
+}
+
+/// Ensures `s.nb_archive` holds the current on-disk bytes of notebook `nb_id`'s `.bnote`.
+fn ensure_archive(mut s: bn.State, nb_id: u64, file: str, dir: str) -> bool needs { std.sys.Fs } {
+    if s.nb_archive_id == nb_id && s.nb_archive.len() > 0u64 { return true }
+    let path = std.path.join(dir, file)
+    let .Some(bytes) = file_bytes(path, 512u64 * 1024u64 * 1024u64) else { return false }
+    s.nb_archive = move bytes
+    s.nb_archive_id = nb_id
+    true
+}
+
+/// Inflates the current page from the v2 archive when the notebook was loaded lazily.
+fn ensure_page_loaded(mut s: bn.State, dir: str) needs { std.sys.Fs } {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    if s.screen != bn.SCREEN_EDITOR { return }
+    if s.doc.notebooks[ni].pages[pi].loaded { return }
+    let nbid = s.doc.notebooks[ni].id
+    let file = s.doc.notebooks[ni].file.clone()
+    if !ensure_archive(mut s, nbid, file, dir) { return }
+    let .Some(page) = bn.page_from_archive(s.nb_archive.view_of(), pi) else { return }
+    s.doc.notebooks[ni].pages[pi] = move page
+    s.content_rev += 1u64
+}
+
+/// PDF bytes for the open notebook: the embedded archive entry or the linked sibling file.
+fn pdf_bytes_for(s: bn.State, dir: str) -> Vec<u8> needs { std.sys.Fs } {
+    let .Some(ni) = s.open_index() else { return [] }
+    let nb = s.doc.notebooks[ni]
+    if nb.pdf_embedded {
+        let archive: Vec<u8> = if s.nb_archive_id == nb.id && s.nb_archive.len() > 0u64 {
+            s.nb_archive.clone()
+        } else {
+            file_bytes(std.path.join(dir, nb.file), 512u64 * 1024u64 * 1024u64) ?? []
+        }
+        if archive.len() == 0u64 { return [] }
+        return bn.embedded_pdf_from_archive(archive.view_of())
+    }
+    file_bytes(std.path.join(dir, nb.pdf), 128u64 * 1024u64 * 1024u64) ?? []
+}
+
+/// Replaces `s.doc` with every valid `.bnote` in `dir` (v2 archives loaded lazily or legacy
+/// JSON) plus a notebook for each unreferenced `*.pdf`. `embed_new` imports new PDFs with
+/// their bytes embedded in the `.bnote` archive.
+fn load_folder(mut s: bn.State, dir: str, embed_new: bool) needs { std.sys.Fs, bnpdf.Pdfium } {
     s.folder_ready = true
     s.folder_label = "${dir}"
     let last = s.doc.last_open
@@ -49,9 +94,8 @@ fn load_folder(mut s: bn.State, dir: str) needs { std.sys.Fs, bnpdf.Pdfium } {
         let e = entries[i]
         if e.kind != std.sys.FileKind.File { continue }
         if !e.name.ends_with(".bnote") { continue }
-        let path = std.path.join(dir, e.name.clone())
-        let raw = try { std.sys.Fs.read_regular_bounded(path, 16u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => continue }
-        let .Some(nb0) = bn.notebook_from_bytes(raw.view_of()) else { continue }
+        let .Some(bytes) = file_bytes(std.path.join(dir, e.name), 512u64 * 1024u64 * 1024u64) else { continue }
+        let .Some(nb0) = bn.notebook_from_bnote(bytes.view_of(), false) else { continue }
         let nb = nb0.clone()
         nb.file = e.name.clone()
         if bn.notebook_index(d, nb.id) is .Some(_) {
@@ -61,71 +105,107 @@ fn load_folder(mut s: bn.State, dir: str) needs { std.sys.Fs, bnpdf.Pdfium } {
         if nb.id >= d.next_id { d.next_id = nb.id + 1u64 }
         d.notebooks.push(move nb)
     }
+    let now = std.perf.now_ns()
     for i in 0..entries.len() {
         let e = entries[i]
         if e.kind != std.sys.FileKind.File { continue }
         if !e.name.ends_with(".pdf") && !e.name.ends_with(".PDF") { continue }
         if bn.pdf_is_export(e.name) { continue }
         if bn.pdf_notebook_exists(d, e.name) { continue }
-        let path = std.path.join(dir, e.name.clone())
-        let raw = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => continue }
+        let .Some(raw) = file_bytes(std.path.join(dir, e.name), 128u64 * 1024u64 * 1024u64) else { continue }
         let pages = bnpdf.count_pages(raw.view_of())
-        if pages > 0u32 {
-            let _ = bn.add_pdf_notebook(mut d, e.name.clone(), pages, std.perf.now_ns())
+        if pages == 0u32 { continue }
+        let (pw, ph) = bnpdf.first_page_size(raw.view_of())
+        let new_id = bn.add_pdf_notebook(mut d, e.name, pages, pw, ph, embed_new, now)
+        // Write the v2 archive right away: linked notes keep metadata + empty page entries;
+        // embedded notes also carry the PDF bytes, so the note survives without the sibling.
+        if bn.notebook_index(d, new_id) is .Some(ni) {
+            let nbc = d.notebooks[ni].clone()
+            let embedded_bytes: [u8] = if embed_new { raw.view_of() } else { [] }
+            if bn.notebook_to_archive(nbc, [], embedded_bytes) is .Some(archive) {
+                ensure_dir(dir)
+                let _ = try { std.sys.Fs.write_atomic(std.path.join(dir, nbc.file), archive)?; true } catch { std.sys.IoError { .. } => false }
+            }
         }
+    }
+    // Restore each PDF notebook's logical page size from its PDF (migrates older notes and
+    // keeps non-A4 / landscape PDFs from being squished).
+    for i in 0..d.notebooks.len() {
+        let nb = d.notebooks[i]
+        if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { continue }
+        let raw: Vec<u8> = if nb.pdf_embedded {
+            let bytes = file_bytes(std.path.join(dir, nb.file), 512u64 * 1024u64 * 1024u64) ?? []
+            if bytes.len() == 0u64 { [] } else { bn.embedded_pdf_from_archive(bytes.view_of()) }
+        } else {
+            file_bytes(std.path.join(dir, nb.pdf), 128u64 * 1024u64 * 1024u64) ?? []
+        }
+        if raw.len() == 0u64 { continue }
+        let (pw, ph) = bnpdf.first_page_size(raw.view_of())
+        if pw >= 50.0 && ph >= 50.0 { d.notebooks[i].page_w = pw; d.notebooks[i].page_h = ph }
     }
     d.last_open = last
     s.doc = move d
     s.open_id = 0u64
     s.page_ix = 0u64
     s.screen = bn.SCREEN_HOME
+    s.nb_archive_id = 0u64
+    s.nb_archive.clear()
     bn.reset_view(mut s)
     bn.reset_history(mut s)
     s.pdf_sig_zoom = -1.0
+    s.pdf_sig_dpr = 0.0
 }
 
-/// Writes the notebook named by `s.save_id` into the notes folder.
-fn save_notebook(s: bn.State, dir: str) -> bool needs { std.sys.Fs } {
+/// Rewrites the notebook named by `s.save_id` as a v2 archive, preserving unloaded pages'
+/// compressed entries and any embedded PDF.
+fn save_notebook(mut s: bn.State, dir: str) -> bool needs { std.sys.Fs } {
     if s.save_id == 0u64 { return true }
-    let .Some((i, file, json)) = bn.notebook_for_save(s.doc, s.save_id) else { return true }
-    let _ = i
+    let .Some(i) = bn.notebook_index(s.doc, s.save_id) else { return true }
+    let nb = s.doc.notebooks[i].clone()
+    let _ = ensure_archive(mut s, nb.id, nb.file, dir)
+    let prev = s.nb_archive.clone()
+    let .Some(out) = bn.notebook_to_archive(nb, prev.view_of(), []) else { return false }
     ensure_dir(dir)
-    let path = std.path.join(dir, file)
-    let ok = try { std.sys.Fs.write_atomic(path, std.bytes.of_str(json))?; true } catch { std.sys.IoError { .. } => false }
+    let path = std.path.join(dir, nb.file)
+    let ok = try { std.sys.Fs.write_atomic(path, out.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if ok {
+        s.nb_archive = move out
+        s.nb_archive_id = nb.id
+    }
     ok
 }
 
-/// Renders the visible viewport of the open PDF-backed notebook into an uploaded texture
-/// whenever the camera (notebook, page, zoom, pan, viewport, density) changed. The PDFium
-/// document and page are loaded once and reused, so pan/zoom re-renders only redraw the page.
-fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+/// Renders the visible viewport of the open PDF into an uploaded texture when the camera
+/// changes. Skipped while any pan/zoom gesture is active: the cached texture is transformed
+/// by the UI then, and this runs at full resolution when the gesture settles.
+fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost, std.sys.Fs } {
     let .Some((ni, pi)) = s.page_slot() else { return }
     if s.screen != bn.SCREEN_EDITOR { return }
     let nb = s.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return }
-    if s.zoom_gesture_active { return }
+    if s.zoom_gesture_active || s.pan_gesture_active || s.gesture == bn.GESTURE_PAN { return }
     let aw = s.view_w
     let ah = s.view_h
-    let base_dpr = if s.display_scale > 0.0 { s.display_scale } else { 1.0 }
-    let dpr = if s.pan_gesture_active { std.num.max<f32>(0.5, base_dpr * 0.5) } else { base_dpr }
+    let dpr = if s.display_scale > 0.0 { s.display_scale } else { 1.0 }
     if s.pdf_sig_id == nb.id && s.pdf_sig_page == pi && s.pdf_sig_zoom == s.zoom
         && s.pdf_sig_pan_x == s.pan_x && s.pdf_sig_pan_y == s.pan_y
         && s.pdf_sig_aw == aw && s.pdf_sig_ah == ah && s.pdf_sig_dpr == dpr {
         return
     }
     let g = bn.editor_page_geom(s, aw, ah)
-    if s.pdf_doc == 0u64 || s.pdf_doc_file != nb.pdf {
+    if s.pdf_doc == 0u64 || s.pdf_doc_file != nb.pdf || s.pdf_doc_id != nb.id {
         if s.pdf_page != 0u64 { bnpdf.close_page(s.pdf_page); s.pdf_page = 0u64 }
         if s.pdf_doc != 0u64 { bnpdf.close_document(s.pdf_doc); s.pdf_doc = 0u64 }
         s.pdf_doc_file = ""
         s.pdf_bytes.clear()
-        let path = std.path.join(s.notes_path, nb.pdf)
-        let data = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => return }
-        s.pdf_bytes = data.into_vec()
+        let data = pdf_bytes_for(s, s.notes_path)
+        if data.len() == 0u64 { return }
+        s.pdf_bytes = move data
         let doc = bnpdf.open_document(s.pdf_bytes.view_of())
         if doc == 0u64 { s.pdf_bytes.clear(); return }
         s.pdf_doc = doc
         s.pdf_doc_file = nb.pdf.clone()
+        s.pdf_doc_id = nb.id
         s.pdf_page_ix = 0u64
     }
     if s.pdf_page == 0u64 || s.pdf_page_ix != pi {
@@ -139,7 +219,7 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
     let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()
     let buf = Vec.filled<u8>(ow.to_u64() * oh.to_u64() * 4u64, 0u8)
     let dst = buf.items.slice_mut(0u64, buf.len())
-    let ok = bnpdf.render_loaded(s.pdf_page, mut dst, ow, oh, g.x, g.y, g.scale, dpr)
+    let ok = bnpdf.render_loaded(s.pdf_page, mut dst, ow, oh, g.x, g.y, g.scale, dpr, nb.page_w, nb.page_h)
     if !ok { return }
     let raw = ui.WindowHost.image(host, s.pdf_image.to_u64(), buf, ow.to_u64(), oh.to_u64())
     s.pdf_image = raw.to_u32()
@@ -156,16 +236,15 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
     s.pdf_g0_y = g.y
 }
 
-/// Exports a copy of the open notebook's PDF with all ink as vector path objects into the
-/// notes folder. Returns `(ok, filename, message)`.
+/// Exports the open notebook's PDF with all ink as vector paths into the notes folder.
 fn export_current_pdf(s: bn.State) -> str needs { std.sys.Fs, bnpdf.Pdfium } {
     let .Some((ni, _)) = s.page_slot() else { return "Open a notebook first." }
     let nb = s.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 {
         return "This notebook is not backed by a PDF."
     }
-    let path = std.path.join(s.notes_path, nb.pdf)
-    let data = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => return "Could not read the PDF file." }
+    let data = pdf_bytes_for(s, s.notes_path)
+    if data.len() == 0u64 { return "Could not read the PDF file." }
     let pages: Vec<bnpdf.ExportPage> = []
     for p in 0..nb.pages.len() {
         let ep = bnpdf.ExportPage {}
@@ -181,7 +260,7 @@ fn export_current_pdf(s: bn.State) -> str needs { std.sys.Fs, bnpdf.Pdfium } {
         }
         pages.push(move ep)
     }
-    let .Some(out_bytes) = bnpdf.export_doc(data.view_of(), pages.view_of()) else {
+    let .Some(out_bytes) = bnpdf.export_doc(data.view_of(), pages.view_of(), nb.page_w, nb.page_h) else {
         return "PDF export failed."
     }
     let name = bn.export_filename_for(nb)
@@ -237,14 +316,15 @@ fn linux_on(
     mut s: bn.State,
     move msg: bn.Msg,
     move cmds: ui.Cmds<bn.Msg>,
-) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, bnpdf.Pdfium, ui.WindowHost, std.sys.Stdio } {
+) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, bnpdf.Pdfium, ui.WindowHost } {
     let out = bn.on(mut s, move msg, move cmds)
+    if s.notes_path.len() > 0u64 { ensure_page_loaded(mut s, s.notes_path) }
     if s.open_url_requested {
         s.open_url_requested = false
         let _ = open_url(bn.APP_URL)
     }
     if s.save_requested {
-        if save_notebook(s, s.notes_path) {
+        if save_notebook(mut s, s.notes_path) {
             s.save_requested = false
             s.save_id = 0u64
             s.dirty = false
@@ -256,13 +336,15 @@ fn linux_on(
     }
     if s.folder_refresh_requested {
         s.folder_refresh_requested = false
-        if s.notes_path.len() > 0u64 { load_folder(mut s, s.notes_path) }
+        if s.notes_path.len() > 0u64 { load_folder(mut s, s.notes_path, false) }
     }
     if s.import_pdf_requested {
         s.import_pdf_requested = false
         if s.notes_path.len() > 0u64 {
             pick_and_import_pdf(s.notes_path)
-            load_folder(mut s, s.notes_path)
+            let embed = s.pending_embed_import
+            s.pending_embed_import = false
+            load_folder(mut s, s.notes_path, embed)
         }
     }
     if s.export_requested {
@@ -301,6 +383,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     let exec = ""
     let import_pdf = ""
     let export_pdf = false
+    let embed_flag = false
+    let preview_zoom: f32 = 1.0
+    let preview_pan_x: f32 = 0.0
+    let preview_pan_y: f32 = 0.0
     let dump = false
     let save_flag = false
     let i: u64 = 0u64
@@ -325,6 +411,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
             i += 1u64
         } else if args[i] == "--export-pdf" {
             export_pdf = true
+        } else if args[i] == "--embed-pdf" {
+            embed_flag = true
+        } else if args[i] == "--preview-zoom" && i + 1u64 < args.len() {
+            preview_zoom = (std.num.parse_f64(args[i + 1u64]) ?? 1.0).to_f32()
+            i += 1u64
+        } else if args[i] == "--preview-pan" && i + 1u64 < args.len() {
+            let arg = args[i + 1u64].clone()
+            let parts = std.text.replace(arg, ",", " ").split(" ")
+            let vals: Vec<f32> = []
+            for k in 0..parts.len() {
+                let t = std.text.trim(parts[k])
+                if t.len() > 0u64 { vals.push((std.num.parse_f64(t) ?? 0.0).to_f32()) }
+            }
+            if vals.len() >= 2u64 { preview_pan_x = vals[0]; preview_pan_y = vals[1] }
+            i += 1u64
         } else if args[i] == "--dump" {
             dump = true
         } else if args[i] == "--save" {
@@ -342,12 +443,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     provide { bnpdf.Pdfium } { bnpdf.init() }
     let notes_dir = if folder_arg { folder } else if interactive { default_folder() } else { "" }
     state.notes_path = notes_dir.clone()
+    state.embed_pdf_import = embed_flag
     if notes_dir.len() > 0u64 {
         if interactive || save_flag || import_pdf.len() > 0u64 { ensure_dir(notes_dir) }
         if import_pdf.len() > 0u64 {
             let _ = copy_pdf_into_folder(import_pdf, notes_dir)
         }
-        provide { bnpdf.Pdfium } { load_folder(mut state, notes_dir) }
+        provide { bnpdf.Pdfium } { load_folder(mut state, notes_dir, state.embed_pdf_import) }
     } else {
         state.folder_ready = true
         state.folder_label = ""
@@ -360,6 +462,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     if exec.len() > 0u64 {
         bn.run_script(mut state, exec)
     }
+    if notes_dir.len() > 0u64 {
+        ensure_page_loaded(mut state, notes_dir)
+    }
     if export_pdf {
         provide { bnpdf.Pdfium } {
             let msg_text = export_current_pdf(state)
@@ -367,7 +472,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
         }
     }
     if save_flag && notes_dir.len() > 0u64 && state.save_requested {
-        if save_notebook(state, notes_dir) {
+        if save_notebook(mut state, notes_dir) {
             state.save_requested = false
             state.save_id = 0u64
             state.dirty = false
@@ -413,6 +518,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 }
             } else {
                 render_pdf_if_needed(mut state, host)
+                // Agent/visual check hook: leave a gesture active so the cached PDF texture
+                // is transformed by the UI (as during a real pan/pinch) instead of re-rendered.
+                if preview_zoom != 1.0 {
+                    state.zoom_gesture_active = true
+                    bn.gesture_zoom(mut state, preview_zoom)
+                } else if preview_pan_x != 0.0 || preview_pan_y != 0.0 {
+                    state.pan_gesture_active = true
+                    bn.gesture_pan(mut state, preview_pan_x, preview_pan_y)
+                }
                 sh.run_with(mut scene, mut state, 16u64, bn.draw, bn.on)
             }
         }

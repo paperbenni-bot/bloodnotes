@@ -1,7 +1,7 @@
 /// Android NativeActivity package: the C23 host and the Blood UI compile into one cdylib.
 Package {
     name: "bn_android"
-    version: "0.2.2"
+    version: "0.3.0"
     entry: "bnapp.main"
     deps: [
         Dep { name: "bncore", source: .Path { path: "../core" } },
