@@ -242,6 +242,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download APK
         uses: actions/download-artifact@v8
         with:
@@ -260,9 +262,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml | head -1)
           chmod +x dist/bloodnotes-linux-x86_64
-          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and Linux x86_64 bundle (binary + libpdfium.so)."
-          assets="dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 dist/libpdfium.so dist/bloodnotes-linux-x86_64.tar.gz"
+          cp dist/bloodnotes.apk "dist/bloodnotes-$version.apk"
+          cp dist/bloodnotes-linux-x86_64 "dist/bloodnotes-$version-linux-x86_64"
+          cp dist/bloodnotes-linux-x86_64.tar.gz "dist/bloodnotes-$version-linux-x86_64.tar.gz"
+          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and Linux x86_64 bundle (binary + libpdfium.so), version $version."
+          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz dist/libpdfium.so"
           if gh release view continuous >/dev/null 2>&1; then
             gh release upload continuous $assets --clobber
             gh release edit continuous --notes "$notes"
@@ -279,8 +285,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="$GITHUB_REF_NAME"
+          version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml | head -1)
           chmod +x dist/bloodnotes-linux-x86_64
-          assets="dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 dist/libpdfium.so dist/bloodnotes-linux-x86_64.tar.gz"
+          cp dist/bloodnotes.apk "dist/bloodnotes-$version.apk"
+          cp dist/bloodnotes-linux-x86_64 "dist/bloodnotes-$version-linux-x86_64"
+          cp dist/bloodnotes-linux-x86_64.tar.gz "dist/bloodnotes-$version-linux-x86_64.tar.gz"
+          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz dist/libpdfium.so"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" $assets --clobber
           else

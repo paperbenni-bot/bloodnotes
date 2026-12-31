@@ -37,20 +37,28 @@ files are not vendored.
      active pointer's DOWN/MOVE. `app/main.blood` stores it via `bn.set_pointer_sample`.
    - Pressure drives pen width; `TOOL_TYPE_ERASER` (4) erases instead of drawing;
      `TOOL_TYPE_FINGER` (1) pans instead of drawing.
-5. **Two-finger pan/zoom (events 206 / 207, local).**
+5. **Raw pointer capture for the editor (`REQ_DRAGGING` repurposed, local).**
+   - The editor's Blood event handler returns `BLOOD_ANDROID_REQ_DRAGGING` (bit 16) on
+     `EV_DOWN`. Our patched `blood_android_track_touch` treats `grabbed` as raw pointer
+     capture: every move is dispatched as `EV_MOVE` and the touch is never converted into a
+     slop `EV_BLUR` + `EV_SCROLL` (upstream scroll-list behavior) and `EV_UP` always follows.
+     This is what makes stylus drawing and single-finger panning work; home/templates do not
+     set the bit, so their scroll lists behave normally.
+6. **Two-finger pan/zoom/end (events 206 / 207 / 208, local).**
    - When a second finger joins a finger touch, the single-pointer gesture is cancelled
-     (`EV_BLUR`) and `pinch_active` tracks the two finger pointer ids. Moves compute centroid
-     delta (dispatched as event 206, 1/16 dp) and span ratio (event 207, 4096 = 1.0). Ending
-     either pinch pointer or cancelling clears the gesture; remaining fingers are ignored until
-     lifted. A stylus arriving during a pinch wins and cancels the pinch.
-6. **Stylus-priority palm handling (local).**
+     (`EV_BLUR`) and `pinch_active` tracks the two finger pointer ids. Moves dispatch zoom ratio
+     first (event 207, 4096 = 1.0) then centroid delta (event 206, 1/16 dp). Ending either pinch
+     pointer or cancelling clears the gesture and dispatches event 208 (`EV_GESTURE_END`);
+     remaining fingers are ignored until lifted. A stylus arriving during a pinch wins and
+     cancels the pinch (also ending with event 208).
+7. **Stylus-priority palm handling (local).**
    - `ACTION_POINTER_DOWN`: a stylus/eraser pointer arriving while a finger or palm owns the
      gesture blurs the finger (`EV_BLUR`, so the app cancels its pan) and starts the gesture
      from the stylus pointer; a finger never steals an active stylus gesture.
    - `ACTION_DOWN` of `AMOTION_EVENT_TOOL_TYPE_PALM` is dropped entirely.
    - When a stylus is active the single-active-pointer logic already ignores other pointers;
      `ACTION_POINTER_UP` of a non-active pointer returns 0.
-7. **Notes folder bridge (Java `StorageBridge`).**
+8. **Notes folder bridge (Java `StorageBridge`).**
    - Exported C functions `blood_android_storage_has_folder`, `blood_android_storage_pick`,
      `blood_android_storage_pick_pdf`, `blood_android_storage_list`,
      `blood_android_storage_read` and `blood_android_storage_write` call
@@ -63,10 +71,10 @@ files are not vendored.
      the folder when Android delivers `EV_FOCUS` after the picker returns.
    - The APK packages `libpdfium.so` next to `libbloodnotes.so`; `bnpdf` loads it through the
      normal dynamic linker (`FPDF_LoadMemDocument` works from the bytes StorageBridge returns).
-8. Host C string package names were updated from `io.github.paperbennibot.set` to
+9. Host C string package names were updated from `io.github.paperbennibot.set` to
    `io.github.paperbennibot.bloodnotes`; the IME helper block is unused (no text fields yet)
    and left dormant.
-9. `host/image_store.h`: the activity's upload budget is 64 MiB (was 16 MiB) so a physical-
+10. `host/image_store.h`: the activity's upload budget is 64 MiB (was 16 MiB) so a physical-
    resolution PDF viewport texture plus icons fits on high-density tablets.
 
 ## Java shims (`app/android/java/io/github/paperbennibot/bloodnotes/`)

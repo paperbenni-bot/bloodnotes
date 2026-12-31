@@ -17,6 +17,8 @@ const EV_METRICS: u32 = 205u32
 /// Patched host two-finger events: pan delta (1/16 dp) and zoom ratio (4096 = 1.0).
 const EV_GESTURE_PAN: u32 = 206u32
 const EV_GESTURE_ZOOM: u32 = 207u32
+/// Patched host two-finger gesture end (both fingers lifted/cancelled).
+const EV_GESTURE_END: u32 = 208u32
 
 extern service AndroidUpdateHost {
     fn check(handle: u64) -> u64 = "blood_android_update_check"
@@ -54,6 +56,7 @@ struct App {
     dirty: bool = false
     icons_ready: bool = false
     folder_loaded: bool = false
+    pdf_inited: bool = false
     update_started: bool = false
 }
 
@@ -135,28 +138,52 @@ fn save_current(handle: u64, s: bn.State) -> bool needs { AndroidStorageHost } {
 }
 
 /// Renders the visible viewport of the open PDF-backed notebook into an uploaded texture
-/// whenever the camera (notebook, page, zoom, pan, viewport) changed.
+/// whenever the camera (notebook, page, zoom, pan, viewport, density) changed. The PDFium
+/// document and page are loaded once and reused. While a pinch-zoom gesture is active the
+/// cached texture is transformed by the UI instead (no PDFium calls); pan-only gestures
+/// re-render at half resolution and refresh at full resolution when the gesture ends.
 fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
     let .Some((ni, pi)) = app.state.page_slot() else { return }
     if app.state.screen != bn.SCREEN_EDITOR { return }
     let nb = app.state.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return }
+    if app.state.zoom_gesture_active { return }
     let aw = app.state.view_w
-    let ah = bn.canvas_area_h(app.state)
-    let dpr = if app.state.display_scale > 0.0 { app.state.display_scale } else { 1.0 }
+    let ah = app.state.view_h
+    let base_dpr = if app.state.display_scale > 0.0 { app.state.display_scale } else { 1.0 }
+    let dpr = if app.state.pan_gesture_active { std.num.max<f32>(0.5, base_dpr * 0.5) } else { base_dpr }
     if app.state.pdf_sig_id == nb.id && app.state.pdf_sig_page == pi && app.state.pdf_sig_zoom == app.state.zoom
         && app.state.pdf_sig_pan_x == app.state.pan_x && app.state.pdf_sig_pan_y == app.state.pan_y
         && app.state.pdf_sig_aw == aw && app.state.pdf_sig_ah == ah && app.state.pdf_sig_dpr == dpr {
         return
     }
-    let data = read_storage(handle, nb.pdf)
-    if data.len() == 0u64 { return }
+    let g = bn.editor_page_geom(app.state, aw, ah)
+    if app.state.pdf_doc == 0u64 || app.state.pdf_doc_file != nb.pdf {
+        if app.state.pdf_page != 0u64 { bnpdf.close_page(app.state.pdf_page); app.state.pdf_page = 0u64 }
+        if app.state.pdf_doc != 0u64 { bnpdf.close_document(app.state.pdf_doc); app.state.pdf_doc = 0u64 }
+        app.state.pdf_doc_file = ""
+        app.state.pdf_bytes.clear()
+        let data = read_storage(handle, nb.pdf)
+        if data.len() == 0u64 { return }
+        app.state.pdf_bytes = move data
+        let doc = bnpdf.open_document(app.state.pdf_bytes.view_of())
+        if doc == 0u64 { app.state.pdf_bytes.clear(); return }
+        app.state.pdf_doc = doc
+        app.state.pdf_doc_file = nb.pdf.clone()
+        app.state.pdf_page_ix = 0u64
+    }
+    if app.state.pdf_page == 0u64 || app.state.pdf_page_ix != pi {
+        if app.state.pdf_page != 0u64 { bnpdf.close_page(app.state.pdf_page); app.state.pdf_page = 0u64 }
+        let page = bnpdf.load_page(app.state.pdf_doc, pi.to_u32())
+        if page == 0u64 { return }
+        app.state.pdf_page = page
+        app.state.pdf_page_ix = pi
+    }
     let ow = std.num.max<f32>(1.0, std.f32.round(aw * dpr)).to_u32()
     let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()
     let buf = Vec.filled<u8>(ow.to_u64() * oh.to_u64() * 4u64, 0u8)
     let dst = buf.items.slice_mut(0u64, buf.len())
-    let g = bn.page_geom(app.state, aw, ah)
-    let ok = bnpdf.render_view(data.view_of(), pi.to_u32(), mut dst, ow, oh, g.x, g.y, g.scale, dpr)
+    let ok = bnpdf.render_loaded(app.state.pdf_page, mut dst, ow, oh, g.x, g.y, g.scale, dpr)
     if !ok { return }
     let raw = ui.WindowHost.image(handle, app.state.pdf_image.to_u64(), buf, ow.to_u64(), oh.to_u64())
     app.state.pdf_image = raw.to_u32()
@@ -168,6 +195,9 @@ fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, b
     app.state.pdf_sig_aw = aw
     app.state.pdf_sig_ah = ah
     app.state.pdf_sig_dpr = dpr
+    app.state.pdf_g0_scale = g.scale
+    app.state.pdf_g0_x = g.x
+    app.state.pdf_g0_y = g.y
 }
 
 /// Exports a copy of the open notebook's PDF with all ink as vector path objects into the
@@ -248,6 +278,10 @@ pub fn blood_android_event(
             app.icons_ready = true
             app.state.icons = bn.upload_icon_images(handle)
         }
+        if !app.pdf_inited {
+            app.pdf_inited = true
+            bnpdf.init()
+        }
         if !app.folder_loaded {
             app.folder_loaded = true
             load_folder(handle, mut app)
@@ -264,12 +298,19 @@ pub fn blood_android_event(
         }
         if kind == EV_GESTURE_ZOOM {
             let ratio = a.to_f32() / 4096.0
+            app.state.zoom_gesture_active = true
+            app.state.pan_gesture_active = false
             bn.gesture_zoom(mut app.state, ratio)
             app.state.gesture_accum_y = 0.0
             app.surface.inner.window.invalidate()
             return ui.android.Surface.requests(app.surface, 0u32, true)
         }
         if kind == EV_GESTURE_PAN {
+            if app.state.zoom_gesture_active {
+                // Keep centre-zoom exact while pinching; focal translation is dropped until
+                // the full-resolution re-render at gesture end.
+                return ui.android.Surface.requests(app.surface, 0u32, false)
+            }
             let dx = a.to_f32() / 16.0
             let dy = b.to_f32() / 16.0
             if app.state.gesture == bn.GESTURE_DRAW { return 0u32 }
@@ -283,9 +324,15 @@ pub fn blood_android_event(
                     app.state.gesture_accum_y = 0.0
                 }
             } else {
+                app.state.pan_gesture_active = true
                 bn.gesture_pan(mut app.state, dx, dy)
                 app.state.gesture_accum_y = 0.0
             }
+            app.surface.inner.window.invalidate()
+            return ui.android.Surface.requests(app.surface, 0u32, true)
+        }
+        if kind == EV_GESTURE_END {
+            bn.end_gesture(mut app.state)
             app.surface.inner.window.invalidate()
             return ui.android.Surface.requests(app.surface, 0u32, true)
         }
@@ -372,7 +419,14 @@ pub fn blood_android_event(
         }
         let dirty = app.dirty
         app.dirty = false
-        ui.android.Surface.requests(app.surface, 0u32, dirty)
+        let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
+        // BLOOD_ANDROID_REQ_DRAGGING (16): our patched host treats this as "raw pointer
+        // capture" so editor touches get EV_MOVE/EV_UP instead of being converted to scroll.
+        if kind == ui.engine.EV_DOWN && app.state.screen == bn.SCREEN_EDITOR {
+            flags | 16u32
+        } else {
+            flags
+        }
     }
     match result {
         .Some(flags) => flags

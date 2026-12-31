@@ -200,7 +200,16 @@ pub fn gesture_zoom(mut s: State, ratio: f32) {
     s.pan_x *= r
     s.pan_y *= r
     if z <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+}
+
+/// Called when a two-finger gesture finishes: clamps the pan and asks hosts to refresh the
+/// PDF view at full resolution for the settled camera.
+pub fn end_gesture(mut s: State) {
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    if s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+    s.zoom_gesture_active = false
+    s.pan_gesture_active = false
+    s.gesture_accum_y = 0.0
 }
 
 /// Two-finger drag pans the zoomed page by a screen-point delta.

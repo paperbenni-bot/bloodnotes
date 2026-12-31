@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.2.1"
+pub const APP_VERSION: str = "0.2.2"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -125,6 +125,21 @@ pub struct State {
     pub pdf_sig_aw: f32 = 0.0
     pub pdf_sig_ah: f32 = 0.0
     pub pdf_sig_dpr: f32 = 0.0
+    /// Camera geometry the cached PDF texture was rendered for (for live zoom transforms).
+    pub pdf_g0_scale: f32 = 0.0
+    pub pdf_g0_x: f32 = 0.0
+    pub pdf_g0_y: f32 = 0.0
+    /// Host-managed cached PDFium handles for the open PDF notebook/page.
+    pub pdf_doc: u64 = 0u64
+    pub pdf_doc_file: str = ""
+    /// PDFium keeps pointers into the load buffer; keep the bytes alive while `pdf_doc` is.
+    pub pdf_bytes: Vec<u8> = []
+    pub pdf_page: u64 = 0u64
+    pub pdf_page_ix: u64 = 0u64
+    /// Two-finger gesture state: zoom gestures transform the cached texture; pan gestures
+    /// re-render at reduced resolution and refresh at full resolution on release.
+    pub zoom_gesture_active: bool = false
+    pub pan_gesture_active: bool = false
     /// Device pixels per logical UI point from the host (Android display density, Linux UI scale).
     pub display_scale: f32 = 1.0
     pub safe_top: f32 = 0.0

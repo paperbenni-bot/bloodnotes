@@ -4,7 +4,7 @@
 /// the pinned archives are re-hosted as .tar.gz assets on the Bloodnotes deps release.
 Package {
     name: "bnpdf"
-    version: "0.2.1"
+    version: "0.2.2"
     caps: []
     deps: []
     ffi: Ffi {

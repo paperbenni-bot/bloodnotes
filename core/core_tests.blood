@@ -330,3 +330,22 @@ test "page number and zoom label data stay consistent" {
     assert s.page_ix == 0u64
     assert s.zoom == 1.0
 }
+
+test "gesture end clamps pan and clears gesture flags for PDF refresh" {
+    let s = new_editor()
+    s.zoom = 2.0
+    s.pdf_sig_zoom = 2.0
+    s.zoom_gesture_active = true
+    gesture_pan(mut s, 5000.0, 5000.0)
+    end_gesture(mut s)
+    assert !s.zoom_gesture_active
+    assert !s.pan_gesture_active
+    assert s.gesture_accum_y == 0.0
+    assert s.pan_x > 0.0 && s.pan_x < 5000.0
+    // zooming out to fit clears pan at gesture end
+    s.zoom = 0.8
+    s.pan_x = 50.0
+    s.pan_y = -30.0
+    end_gesture(mut s)
+    assert s.pan_x == 0.0 && s.pan_y == 0.0
+}

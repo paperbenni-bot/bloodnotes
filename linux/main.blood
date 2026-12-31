@@ -96,28 +96,50 @@ fn save_notebook(s: bn.State, dir: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Renders the visible viewport of the open PDF-backed notebook into an uploaded texture
-/// whenever the camera (notebook, page, zoom, pan, viewport) changed.
-fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost, std.sys.Fs } {
+/// whenever the camera (notebook, page, zoom, pan, viewport, density) changed. The PDFium
+/// document and page are loaded once and reused, so pan/zoom re-renders only redraw the page.
+fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     let .Some((ni, pi)) = s.page_slot() else { return }
     if s.screen != bn.SCREEN_EDITOR { return }
     let nb = s.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return }
+    if s.zoom_gesture_active { return }
     let aw = s.view_w
-    let ah = bn.canvas_area_h(s)
-    let dpr = if s.display_scale > 0.0 { s.display_scale } else { 1.0 }
+    let ah = s.view_h
+    let base_dpr = if s.display_scale > 0.0 { s.display_scale } else { 1.0 }
+    let dpr = if s.pan_gesture_active { std.num.max<f32>(0.5, base_dpr * 0.5) } else { base_dpr }
     if s.pdf_sig_id == nb.id && s.pdf_sig_page == pi && s.pdf_sig_zoom == s.zoom
         && s.pdf_sig_pan_x == s.pan_x && s.pdf_sig_pan_y == s.pan_y
         && s.pdf_sig_aw == aw && s.pdf_sig_ah == ah && s.pdf_sig_dpr == dpr {
         return
     }
-    let path = std.path.join(s.notes_path, nb.pdf)
-    let data = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => return }
+    let g = bn.editor_page_geom(s, aw, ah)
+    if s.pdf_doc == 0u64 || s.pdf_doc_file != nb.pdf {
+        if s.pdf_page != 0u64 { bnpdf.close_page(s.pdf_page); s.pdf_page = 0u64 }
+        if s.pdf_doc != 0u64 { bnpdf.close_document(s.pdf_doc); s.pdf_doc = 0u64 }
+        s.pdf_doc_file = ""
+        s.pdf_bytes.clear()
+        let path = std.path.join(s.notes_path, nb.pdf)
+        let data = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => return }
+        s.pdf_bytes = data.into_vec()
+        let doc = bnpdf.open_document(s.pdf_bytes.view_of())
+        if doc == 0u64 { s.pdf_bytes.clear(); return }
+        s.pdf_doc = doc
+        s.pdf_doc_file = nb.pdf.clone()
+        s.pdf_page_ix = 0u64
+    }
+    if s.pdf_page == 0u64 || s.pdf_page_ix != pi {
+        if s.pdf_page != 0u64 { bnpdf.close_page(s.pdf_page); s.pdf_page = 0u64 }
+        let page = bnpdf.load_page(s.pdf_doc, pi.to_u32())
+        if page == 0u64 { return }
+        s.pdf_page = page
+        s.pdf_page_ix = pi
+    }
     let ow = std.num.max<f32>(1.0, std.f32.round(aw * dpr)).to_u32()
     let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()
     let buf = Vec.filled<u8>(ow.to_u64() * oh.to_u64() * 4u64, 0u8)
     let dst = buf.items.slice_mut(0u64, buf.len())
-    let g = bn.page_geom(s, aw, ah)
-    let ok = bnpdf.render_view(data.view_of(), pi.to_u32(), mut dst, ow, oh, g.x, g.y, g.scale, dpr)
+    let ok = bnpdf.render_loaded(s.pdf_page, mut dst, ow, oh, g.x, g.y, g.scale, dpr)
     if !ok { return }
     let raw = ui.WindowHost.image(host, s.pdf_image.to_u64(), buf, ow.to_u64(), oh.to_u64())
     s.pdf_image = raw.to_u32()
@@ -129,6 +151,9 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
     s.pdf_sig_aw = aw
     s.pdf_sig_ah = ah
     s.pdf_sig_dpr = dpr
+    s.pdf_g0_scale = g.scale
+    s.pdf_g0_x = g.x
+    s.pdf_g0_y = g.y
 }
 
 /// Exports a copy of the open notebook's PDF with all ink as vector path objects into the
@@ -212,7 +237,7 @@ fn linux_on(
     mut s: bn.State,
     move msg: bn.Msg,
     move cmds: ui.Cmds<bn.Msg>,
-) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, bnpdf.Pdfium, ui.WindowHost } {
+) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, bnpdf.Pdfium, ui.WindowHost, std.sys.Stdio } {
     let out = bn.on(mut s, move msg, move cmds)
     if s.open_url_requested {
         s.open_url_requested = false
@@ -314,6 +339,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     let state = bn.State.new()
     state.view_w = win_w
     state.view_h = win_h
+    provide { bnpdf.Pdfium } { bnpdf.init() }
     let notes_dir = if folder_arg { folder } else if interactive { default_folder() } else { "" }
     state.notes_path = notes_dir.clone()
     if notes_dir.len() > 0u64 {
@@ -390,6 +416,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 sh.run_with(mut scene, mut state, 16u64, bn.draw, bn.on)
             }
         }
+    }
+    provide { bnpdf.Pdfium } {
+        bnpdf.close_page(state.pdf_page)
+        bnpdf.close_document(state.pdf_doc)
     }
     if state.restart_requested && exe_path.len() > 0u64 {
         let _ = bnupd.spawn_self(exe_path)

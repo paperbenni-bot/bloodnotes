@@ -9,11 +9,11 @@ hero:
     alt: Bloodnotes
   actions:
     - theme: brand
-      text: Download Android APK
-      link: https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes.apk
+      text: Download APK v__VERSION__
+      link: https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-__VERSION__.apk
     - theme: alt
-      text: Download Linux bundle
-      link: https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-linux-x86_64.tar.gz
+      text: Download Linux v__VERSION__
+      link: https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-__VERSION__-linux-x86_64.tar.gz
     - theme: alt
       text: Source on GitHub
       link: https://github.com/paperbenni-bot/bloodnotes
@@ -48,15 +48,18 @@ features:
 
 ## Download
 
-- **Android (arm64-v8a, Android 9+):** [bloodnotes.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes.apk)
-- **Linux (x86_64):** [bloodnotes-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-linux-x86_64.tar.gz) — extract and run `./bloodnotes-linux-x86_64` (contains the binary and `libpdfium.so`)
+- **Android (arm64-v8a, Android 9+):** [bloodnotes-__VERSION__.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-__VERSION__.apk)
+- **Linux (x86_64):** [bloodnotes-__VERSION__-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-__VERSION__-linux-x86_64.tar.gz) — extract and run `./bloodnotes-linux-x86_64` (contains the binary and `libpdfium.so`)
+- **Older versions / release notes:** [github.com/paperbenni-bot/bloodnotes/releases](https://github.com/paperbenni-bot/bloodnotes/releases) — every release keeps its versioned files, so downloads no longer collide in your Downloads folder.
 - **Latest release:** [github.com/paperbenni-bot/bloodnotes/releases](https://github.com/paperbenni-bot/bloodnotes/releases)
 - **Continuous build of `main`:** [releases/tag/continuous](https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous)
 
 ## Status
 
-v0.2.1: ink canvas, templates, plain-folder storage, Syncthing sync, PDF import + vector-sourced
-page rendering + vector-ink PDF export, updater, Android APK and Linux bundle. v0.2.1 adds
-two-finger pan/pinch zoom, physical-resolution PDF rendering, a compact non-overlapping top bar,
-a shorter toolbar, and light-theme-safe status bar/inset handling. Next: PDF text search, share
-sheet, lasso, text boxes, notebook rename/delete — see the [guide](/guide).
+v__VERSION__: ink canvas, templates, plain-folder storage, Syncthing sync, PDF import +
+vector-sourced page rendering + vector-ink PDF export, updater, Android APK and Linux bundle.
+This release brings floating toolbars over a full-window canvas, working stylus drawing and
+two-finger gestures, cached PDF rendering (crisp re-render when zooming stops), circular tool
+buttons, readable update banners, dark status-bar icons on the light theme, and a consistent
+release signing key + versioned download names. Next: PDF text search, share sheet, lasso, text
+boxes, notebook rename/delete — see the [guide](/guide).

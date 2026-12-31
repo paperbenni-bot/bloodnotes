@@ -67,8 +67,27 @@ pub fn stroke_width(size: f32, pressure: f32) -> f32 {
 pub const EDITOR_TOP_H: f32 = 60.0
 pub const EDITOR_BOTTOM_H: f32 = 108.0
 
+pub fn editor_chrome_top(s: State) -> f32 {
+    s.safe_top + EDITOR_TOP_H
+}
+
+pub fn editor_chrome_bottom(s: State) -> f32 {
+    s.safe_bottom + EDITOR_BOTTOM_H
+}
+
 pub fn canvas_area_h(s: State) -> f32 {
-    std.num.max<f32>(120.0, s.view_h - s.safe_top - s.safe_bottom - EDITOR_TOP_H - EDITOR_BOTTOM_H)
+    std.num.max<f32>(120.0, s.view_h - editor_chrome_top(s) - editor_chrome_bottom(s))
+}
+
+/// Page placement inside the full-window editor stage. The paper fits between the floating
+/// top/bottom bars (so nothing is hidden at 100%), but the stage itself extends behind the
+/// bars so zoomed content is visible around and beneath them.
+pub fn editor_page_geom(s: State, full_w: f32, full_h: f32) -> PageGeom {
+    let top = editor_chrome_top(s)
+    let bottom = editor_chrome_bottom(s)
+    let avail_h = std.num.max<f32>(1.0, full_h - top - bottom)
+    let g = page_geom(s, full_w, avail_h)
+    PageGeom { x: g.x, y: g.y + top, w: g.w, h: g.h, scale: g.scale }
 }
 
 pub fn canvas_area_w(s: State) -> f32 {

@@ -1,5 +1,7 @@
 # Bloodnotes
 
+### [**Website & downloads → paperbenni-bot.github.io/bloodnotes**](https://paperbenni-bot.github.io/bloodnotes/)
+
 Handwritten notes that live in **plain files you own**, for Android and Linux, written in
 [Blood](https://github.com/anomalyco/blood) (0.0.28).
 
@@ -8,31 +10,43 @@ imported PDF is an ordinary `*.pdf` file in the same folder. On Android the fold
 with the system document picker (storage access framework); on Linux it is a normal directory
 (default `~/Bloodnotes`). Point both at a Syncthing folder and your notes sync between tablet
 and desktop without an account or a cloud. Ink is stored as vector strokes, so it stays sharp at
-every zoom level; PDF pages are rendered from the original vector PDF on demand (PDFium) and
-exported as a copy of the original PDF with ink added as real vector path objects.
+every zoom level; PDF pages are rendered from the original vector PDF (PDFium) and exported as
+a copy of the original PDF with ink added as real vector path objects.
 
-**Download:** [Android APK](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes.apk)
-· [Linux x86_64 bundle](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-linux-x86_64.tar.gz)
-· [Releases](https://github.com/paperbenni-bot/bloodnotes/releases)
-· [Continuous build from `main`](https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous)
-· [Website](https://paperbenni-bot.github.io/bloodnotes/)
+## Download
 
-Linux bundle: `tar -xzf bloodnotes-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+| | |
+|---|---|
+| **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
+| **Android APK (v0.2.2, arm64-v8a, Android 9+)** | [bloodnotes-0.2.2.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.2.2.apk) |
+| **Linux bundle (v0.2.2, x86_64)** | [bloodnotes-0.2.2-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.2.2-linux-x86_64.tar.gz) |
+| **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
+| **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
+
+APK and Linux files now carry the version in their names, so successive downloads no longer
+overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` /
+`bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
+v0.2.1 can still find the next update.
+
+Linux bundle: `tar -xzf bloodnotes-0.2.2-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.2.1 — Android polish + gestures.** v0.2 added PDF import, vector-sourced PDF
-> page rendering behind ink, and PDF export that keeps the original text/links and adds ink as
-> vector paths. v0.2.1 fixes the first round of on-device feedback: light status-bar/clock
-> icons on the light theme, safe-area-aware banners below the notch/clock, compact top bar
-> with a vertically centred page pill and no page/zoom overlap, shorter bottom toolbar, PDF
-> pages rendered at the exact physical display resolution, a fixed horizontal PDF offset that
-> cut off the left edge, and two-finger pan/pinch zoom (vertical two-finger swipe turns pages
-> at fit zoom). Covered by 20 pure-Blood host tests plus CI APK/Linux builds and PDF smoke
-> checks. The Android UI is compiled and packaged in CI but has not yet been exercised on a
-> phone by the author; test it on your own tablet and report what breaks. Still to come: PDF
-> text search, share sheet, lasso, text boxes, notebook rename/delete, partial eraser,
-> handwriting OCR (see Roadmap).
+> **Status: v0.2.2 — drawing + floating chrome + PDF performance.** v0.2.2 fixes the second
+> round of on-device feedback: stylus drawing works again (the host was converting drags into
+> scroll/Blur after touch slop; the editor now requests raw pointer capture), toolbars float
+> over a full-window canvas so zoomed content is visible beside and beneath them, circular tool
+> buttons, cached PDFium document/page handles with live zoom-texture transforms and a
+> full-resolution re-render when gestures end, readable update banners, a consistent release
+> signing key (APK auto-updates verify), versioned download filenames, and the website link in
+> this README. Covered by 21 pure-Blood host tests plus CI APK/Linux builds and PDF smoke
+> checks. Still to come: PDF text search, share sheet, lasso, text boxes, notebook
+> rename/delete, partial eraser, handwriting OCR (see Roadmap).
+>
+> **Upgrading from v0.2.1 or earlier:** those builds were signed with a different throwaway CI
+> key, so Android will refuse to install over them. Uninstall the old app once, then install
+> bloodnotes-0.2.2.apk. Every release from v0.2.2 on is signed with the same release key, so
+> the in-app updater works from here.
 
 ## Screenshots
 
@@ -150,7 +164,7 @@ core/                 bncore — pure Blood model, ink state machine, geometry, 
   demo.blood          seeded sample notes and named demo states
   agent.blood         text command language over the same state
   icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
-  core_tests.blood    20 host tests
+  core_tests.blood    21 host tests
 pdfkit/               bnpdf — PDFium bindings (FFI): render viewport → RGBA, export vector ink
   pdf.blood           FFI declarations, render_view (matrix + white compositing), export_doc
   shim/bn_pdf_shim.c  tiny C shim: in-memory FPDF_SaveAsCopy + Multiply blend helper
@@ -202,7 +216,7 @@ Needs Blood 0.0.28 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 20 tests
+blood test                                   # 21 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)

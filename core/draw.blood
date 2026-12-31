@@ -64,7 +64,7 @@ priv fn flat_icon_button_style(mut v: ui.View<Msg>, active: bool, enabled: bool)
         bg: .Some(bg)
         hover_bg: .Some(hover)
         pressed_bg: .Some(pressed)
-        radius: 12.0
+        radius: 18.0
         opacity: if enabled { 1.0 } else { 0.28 }
         animate: true
         transition: .Curve(motion.SETTLE.enter)
@@ -118,7 +118,7 @@ fn update_banner(mut v: ui.View<Msg>, s: State, with_safe: bool) {
     let text = match s.update_stage {
         UPDATE_DOWNLOADING => "Downloading update ${s.update_tag}…"
         UPDATE_READY => "Update ${s.update_tag} is ready to install"
-        UPDATE_FAILED => "Update failed. Check your connection."
+        UPDATE_FAILED => "Update failed. Tap Retry."
         UPDATE_CHECKING => "Checking for updates…"
         UPDATE_UP_TO_DATE => "Bloodnotes ${APP_VERSION} is up to date"
         _ => ""
@@ -131,7 +131,9 @@ fn update_banner(mut v: ui.View<Msg>, s: State, with_safe: bool) {
         w: .Fill, h: .Fixed(top_pad + 46.0), style: st, align: .Center, gap: 10.0,
         pad: ui.Insets { left: 18.0, top: top_pad + 8.0, right: 10.0, bottom: 8.0 }
     }) { mut v =>
-        v.text_box("m", text, .Fill, .Hug, msg_st)
+        v.row("msg_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.text("m", text, msg_st)
+        }
         if s.update_stage == UPDATE_READY {
             small_action(mut v, "Install", Msg.InstallUpdate)
         } else if s.update_stage == UPDATE_FAILED {
@@ -153,7 +155,9 @@ fn notice_banner(mut v: ui.View<Msg>, s: State, with_safe: bool) {
         w: .Fill, h: .Fixed(top_pad + 48.0), style: st, align: .Center, gap: 10.0,
         pad: ui.Insets { left: 18.0, top: top_pad + 8.0, right: 10.0, bottom: 8.0 }
     }) { mut v =>
-        v.text_box("m", s.notice, .Fill, .Hug, msg_st)
+        v.row("msg_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.text("m", s.notice, msg_st)
+        }
         let xst = v.style(ui.Style { bg: .Some(rgba(0xFFFFFF, 0.0)), hover_bg: .Some(rgb(0xE8EAF2)), radius: 14.0 })
         v.row("close", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: xst, align: .Center, justify: .Center }) { mut v =>
             v.on_click(Msg.DismissNotice)
@@ -802,8 +806,8 @@ fn make_geom(s: State, area_w: f32, area_h: f32) -> PageGeom {
 fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let vp = v.vp()
     let area_w = std.num.max<f32>(1.0, vp.w)
-    let area_h = std.num.max<f32>(120.0, vp.h - (s.safe_top + EDITOR_TOP_H) - (s.safe_bottom + EDITOR_BOTTOM_H))
-    let g = make_geom(s, area_w, area_h)
+    let area_h = std.num.max<f32>(1.0, vp.h)
+    let g = editor_page_geom(s, area_w, area_h)
     let segs: Vec<Seg> = []
     let total = 1u64
     let has_page = false
@@ -821,62 +825,74 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let chunks = std.num.max<u64>(1u64, (n + MAX_SEG - 1u64) / MAX_SEG)
     let stage_bg = v.style(ui.Style { bg: .Some(col_desk()), clip_children: true })
     let pdf_on = s.pdf_active()
+    // While pinching to zoom, scale the cached PDF viewport texture about the centre of the
+    // visible area (between the floating bars) instead of re-rendering PDFium every frame.
+    let top_chrome = editor_chrome_top(s)
+    let bottom_chrome = editor_chrome_bottom(s)
+    let avail_h = std.num.max<f32>(1.0, area_h - top_chrome - bottom_chrome)
+    let anchor_y = std.num.clamp<f32>((top_chrome + avail_h * 0.5) / area_h, 0.0, 1.0)
+    let pdf_k = if s.zoom_gesture_active && s.pdf_g0_scale > 0.0001 { g.scale / s.pdf_g0_scale } else { 1.0 }
     v.stack("editor_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(col_desk()) }) }) { mut v =>
-        v.col("editor_base", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            editor_top_bar(mut v, s, total)
-            v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: stage_bg }) { mut v =>
-                if pdf_on {
-                    v.image("pdf_bg", ui.Size { w: area_w, h: area_h }, ui.ImageId { raw: s.pdf_image })
-                }
-                if has_page || true {
-                    for k in 0..chunks {
-                        let from = k * MAX_SEG
-                        let to = std.num.min<u64>(from + MAX_SEG, n)
-                        let paper = k == 0u64 && !pdf_on
-                        v.canvas_static("scene_$k", ui.Size { w: area_w, h: area_h }) { mut c =>
-                            paint_scene(mut c, g, segs, from, to, paper)
-                        }
+        v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: stage_bg }) { mut v =>
+            if pdf_on {
+                let img_st = v.style(ui.Style { scale: pdf_k, anchor_x: 0.5, anchor_y })
+                v.image_styled("pdf_bg", ui.Size { w: area_w, h: area_h }, ui.ImageId { raw: s.pdf_image }, img_st)
+            }
+            if has_page || true {
+                for k in 0..chunks {
+                    let from = k * MAX_SEG
+                    let to = std.num.min<u64>(from + MAX_SEG, n)
+                    let paper = k == 0u64 && !pdf_on
+                    v.canvas_static("scene_$k", ui.Size { w: area_w, h: area_h }) { mut c =>
+                        paint_scene(mut c, g, segs, from, to, paper)
                     }
                 }
             }
-            v.on_input(|move ev| -> ui.Reply<Msg> {
-                let area_w2 = ev.rect.w
-                let area_h2 = ev.rect.h
-                let g2 = make_geom(s, area_w2, area_h2)
-                match ev.kind {
-                    ui.InputKind.Down { button, clicks: _ } => {
-                        if button != ui.Button.Left { return .Pass }
-                        if s.tool_kind == TOOLKIND_FINGER {
-                            return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, w: area_w2, h: area_h2 })
-                        }
-                        let eraser = s.tool == TOOL_ERASER || s.tool_kind == TOOLKIND_ERASER
+        }
+        v.on_input(|move ev| -> ui.Reply<Msg> {
+            let area_w2 = ev.rect.w
+            let area_h2 = ev.rect.h
+            let g2 = editor_page_geom(s, area_w2, area_h2)
+            match ev.kind {
+                ui.InputKind.Down { button, clicks: _ } => {
+                    if button != ui.Button.Left { return .Pass }
+                    if s.tool_kind == TOOLKIND_FINGER {
+                        return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, w: area_w2, h: area_h2 })
+                    }
+                    let eraser = s.tool == TOOL_ERASER || s.tool_kind == TOOLKIND_ERASER
+                    let (px, py) = screen_to_page(g2, ev.x, ev.y)
+                    let cx = std.num.clamp<f32>(px, 0.0, PAGE_W)
+                    let cy = std.num.clamp<f32>(py, 0.0, PAGE_H)
+                    .Send(Msg.Press {
+                        mode: if eraser { GESTURE_ERASE } else { GESTURE_DRAW }
+                        x: cx
+                        y: cy
+                        p: s.pressure
+                        w: area_w2
+                        h: area_h2
+                    })
+                }
+                ui.InputKind.Move => {
+                    if s.gesture == GESTURE_PAN {
+                        .Send(Msg.Move { x: ev.x, y: ev.y, p: s.pressure, w: area_w2, h: area_h2 })
+                    } else {
                         let (px, py) = screen_to_page(g2, ev.x, ev.y)
                         let cx = std.num.clamp<f32>(px, 0.0, PAGE_W)
                         let cy = std.num.clamp<f32>(py, 0.0, PAGE_H)
-                        .Send(Msg.Press {
-                            mode: if eraser { GESTURE_ERASE } else { GESTURE_DRAW }
-                            x: cx
-                            y: cy
-                            p: s.pressure
-                            w: area_w2
-                            h: area_h2
-                        })
+                        .Send(Msg.Move { x: cx, y: cy, p: s.pressure, w: area_w2, h: area_h2 })
                     }
-                    ui.InputKind.Move => {
-                        if s.gesture == GESTURE_PAN {
-                            .Send(Msg.Move { x: ev.x, y: ev.y, p: s.pressure, w: area_w2, h: area_h2 })
-                        } else {
-                            let (px, py) = screen_to_page(g2, ev.x, ev.y)
-                            let cx = std.num.clamp<f32>(px, 0.0, PAGE_W)
-                            let cy = std.num.clamp<f32>(py, 0.0, PAGE_H)
-                            .Send(Msg.Move { x: cx, y: cy, p: s.pressure, w: area_w2, h: area_h2 })
-                        }
-                    }
-                    ui.InputKind.Up { button: _ } => .Send(Msg.Release),
-                    ui.InputKind.Cancel => .Send(Msg.Cancel),
-                    _ => .Pass
                 }
-            })
+                ui.InputKind.Up { button: _ } => .Send(Msg.Release),
+                ui.InputKind.Cancel => .Send(Msg.Cancel),
+                _ => .Pass
+            }
+        })
+        // Floating chrome over the full-window stage: the paper and PDF show through around
+        // and beneath the pills when zoomed.
+        v.col("top_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
+            editor_top_bar(mut v, s, total)
+        }
+        v.col("bottom_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
             editor_bottom_bar(mut v, s)
         }
         banner_overlay(mut v, s)

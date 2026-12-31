@@ -5,7 +5,6 @@
 namespace bnupd
 
 pub const API_URL: str = "https://api.github.com/repos/paperbenni-bot/bloodnotes/releases/latest"
-pub const ASSET_NAME: str = "bloodnotes-linux-x86_64"
 const STATUS_FILE: str = "update-status"
 const REQUEST_FILE: str = "update-request"
 const DOWNLOAD_FILE: str = "bloodnotes-linux-x86_64.update"
@@ -98,9 +97,20 @@ fn fetch_release(api: str) -> Option<Release> needs { http.Client } {
     .Some(release)
 }
 
+/// Versioned release asset: `bloodnotes-<version>-linux-x86_64` (not the `.tar.gz` bundle,
+/// not the legacy unversioned alias).
 fn asset_url(release: Release) -> str {
+    let tag = release.tag_name
+    let version = if tag.starts_with("v") { tag[1u64..tag.len].clone() } else { tag.clone() }
+    let exact = "bloodnotes-${version}-linux-x86_64"
     for i in 0..release.assets.len() {
-        if release.assets[i].name == ASSET_NAME { return "${release.assets[i].browser_download_url}" }
+        if release.assets[i].name == exact { return "${release.assets[i].browser_download_url}" }
+    }
+    for i in 0..release.assets.len() {
+        let name = release.assets[i].name
+        if name.starts_with("bloodnotes-") && name.ends_with("-linux-x86_64") {
+            return "${release.assets[i].browser_download_url}"
+        }
     }
     ""
 }

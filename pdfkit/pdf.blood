@@ -53,11 +53,14 @@ extern service Pdfium {
 pub const PAGE_W: f32 = 595.0
 pub const PAGE_H: f32 = 842.0
 
+/// Initializes the PDFium library once per host. Call inside `provide { bnpdf.Pdfium }`.
+pub fn init() needs { Pdfium } {
+    Pdfium.init()
+}
+
 /// Page count of a PDF byte slice (0 when it cannot be opened).
 pub fn count_pages(data: [u8]) -> u32 needs { Pdfium } {
     if data.len() == 0u64 { return 0u32 }
-    Pdfium.init()
-    defer Pdfium.destroy()
     let doc = Pdfium.doc_from_mem(data, 0u64)
     if doc == 0u64 { return 0u32 }
     defer Pdfium.close_doc(doc)
@@ -65,13 +68,32 @@ pub fn count_pages(data: [u8]) -> u32 needs { Pdfium } {
     if n > 0i32 { n.to_u32() } else { 0u32 }
 }
 
-/// Renders the visible viewport of PDF `page_index` into `out` (RGBA straight alpha,
-/// `out_w`×`out_h` pixels). Camera: page placement `gx, gy` and `gscale` logical points per
-/// page point inside the viewport, with `dpr` device pixels per logical point. The paper is
-/// composited opaque white inside its rect; outside stays transparent.
-pub fn render_view(
-    data: [u8],
-    page_index: u32,
+/// Opens a PDFium document kept alive across viewport renders (host caches the handle).
+pub fn open_document(data: [u8]) -> u64 needs { Pdfium } {
+    if data.len() == 0u64 { return 0u64 }
+    Pdfium.doc_from_mem(data, 0u64)
+}
+
+pub fn close_document(doc: u64) needs { Pdfium } {
+    if doc != 0u64 { Pdfium.close_doc(doc) }
+}
+
+pub fn load_page(doc: u64, index: u32) -> u64 needs { Pdfium } {
+    if doc == 0u64 { return 0u64 }
+    Pdfium.load_page(doc, index.to_i32())
+}
+
+pub fn close_page(page: u64) needs { Pdfium } {
+    if page != 0u64 { Pdfium.close_page(page) }
+}
+
+/// Renders the visible viewport of an already loaded PDF `page` into `out` (RGBA straight
+/// alpha, `out_w`×`out_h` pixels). Camera: page placement `gx, gy` and `gscale` logical points
+/// per page point inside the viewport, with `dpr` device pixels per logical point. The paper
+/// is composited opaque white inside its rect; outside stays transparent. Loading the page
+/// once and reusing it keeps pan/zoom re-renders cheap.
+pub fn render_loaded(
+    page: u64,
     mut out: [u8],
     out_w: u32,
     out_h: u32,
@@ -80,16 +102,8 @@ pub fn render_view(
     gscale: f32,
     dpr: f32,
 ) -> bool needs { Pdfium } {
-    if data.len() == 0u64 || out.len() < out_w.to_u64() * out_h.to_u64() * 4u64 { return false }
+    if page == 0u64 || out.len() < out_w.to_u64() * out_h.to_u64() * 4u64 { return false }
     if out_w == 0u32 || out_h == 0u32 || gscale <= 0.0 || dpr <= 0.0 { return false }
-    Pdfium.init()
-    defer Pdfium.destroy()
-    let doc = Pdfium.doc_from_mem(data, 0u64)
-    if doc == 0u64 { return false }
-    defer Pdfium.close_doc(doc)
-    let page = Pdfium.load_page(doc, page_index.to_i32())
-    if page == 0u64 { return false }
-    defer Pdfium.close_page(page)
     let pw = Pdfium.page_width(page).to_f32()
     let ph = Pdfium.page_height(page).to_f32()
     if pw <= 0.0 || ph <= 0.0 { return false }
@@ -101,16 +115,16 @@ pub fn render_view(
     Pdfium.bitmap_fill(bmp, 0i32, 0i32, w, h, 0x00000000u32)
     let sx = (PAGE_W / pw) * gscale * dpr
     let sy = (PAGE_H / ph) * gscale * dpr
-    // FPDF_RenderPageBitmapWithMatrix treats the matrix output as device coordinates with
-    // y up (origin bottom-left); the framebuffer is then flipped. Map PDF user space (also
-    // y up) straight through, compensating for the viewport origin.
+    // FPDF_RenderPageBitmapWithMatrix maps the page into device pixels with the page's
+    // top-left corner at (e, f) and y growing downward. The page starts at screen x = gx,
+    // y = gy in logical points (top-left origin).
     let mat = FsMatrix {
         a: sx
         b: 0.0
         c: 0.0
         d: sy
         e: gx * dpr
-        f: out_h.to_f32() - (gy + PAGE_H * gscale) * dpr
+        f: gy * dpr
     }
     let clip = FsRectF { left: 0.0, top: 0.0, right: out_w.to_f32(), bottom: out_h.to_f32() }
     Pdfium.render_matrix(bmp, page, mat, clip, 0i32)
@@ -207,8 +221,6 @@ fn add_highlighter(obj: u64, r: u32, g: u32, b: u32, width: f32) needs { Pdfium 
 /// returns the annotated PDF bytes (text, links and pages of the original stay intact).
 pub fn export_doc(data: [u8], pages: [ExportPage]) -> Option<Vec<u8>> needs { Pdfium } {
     if data.len() == 0u64 { return .None }
-    Pdfium.init()
-    defer Pdfium.destroy()
     let doc = Pdfium.doc_from_mem(data, 0u64)
     if doc == 0u64 { return .None }
     defer Pdfium.close_doc(doc)

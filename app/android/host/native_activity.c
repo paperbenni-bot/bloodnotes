@@ -59,6 +59,7 @@
 #define BLOOD_ANDROID_EV_METRICS            205u
 #define BLOOD_ANDROID_EV_GESTURE_PAN        206u
 #define BLOOD_ANDROID_EV_GESTURE_ZOOM       207u
+#define BLOOD_ANDROID_EV_GESTURE_END        208u
 // App-defined wire event: updater status from the Java host shim. `a` = stage
 // (1 downloading, 2 ready, 3 failed) and the text payload is the release tag.
 // `setapp.blood_android_event` handles kind 201.
@@ -2496,6 +2497,23 @@ static bool blood_android_track_touch(
     uint64_t wgen = host->window_gen;
     float dx_dp = x_dp - host->origin_x_dp;
     float dy_dp = y_dp - host->origin_y_dp;
+    // Raw pointer capture (the app returned BLOOD_ANDROID_REQ_DRAGGING on DOWN): the editor
+    // wants every move/up for drawing and panning, never scroll conversion or a slop BLUR.
+    if (host->grabbed && !host->sliding) {
+        if (emit_move) {
+            if (blood_android_input_valid(token, queue, qgen) == NULL ||
+                host->active_pointer_id != ptr_id || host->window_gen != wgen) {
+                return false;
+            }
+            if (!blood_android_dispatch_pinned(
+                    host, BLOOD_ANDROID_EV_MOVE, 0u,
+                    blood_android_fixed16_dp(x_dp), blood_android_fixed16_dp(y_dp),
+                    now_ns, NULL, 0, false)) {
+                return false;
+            }
+        }
+        return true;
+    }
     if (!host->dragging && !host->sliding &&
         hypotf(dx_dp, dy_dp) > BLOOD_ANDROID_DRAG_SLOP_DP) {
         // A sideways drag on a grabbed View.on_drag control belongs to the control;
@@ -2637,6 +2655,14 @@ static bool blood_android_pinch_geometry(
     return true;
 }
 
+static void blood_android_end_pinch(BloodAndroidHost *host, uint64_t now_ns) {
+    if (!host->pinch_active) return;
+    host->pinch_active = false;
+    blood_android_reset_pointer(host);
+    (void)blood_android_dispatch_pinned(
+        host, BLOOD_ANDROID_EV_GESTURE_END, 0u, 0, 0, now_ns, NULL, 0, false);
+}
+
 static int blood_android_handle_motion(
     BloodAndroidHost *host,
     uint64_t token,
@@ -2722,9 +2748,8 @@ static int blood_android_handle_motion(
             }
             if (host->pinch_active) {
                 // Stylus arriving during a two-finger gesture: end the gesture, let stylus win.
-                host->pinch_active = false;
+                blood_android_end_pinch(host, now_ns);
                 int32_t ox = 0, oy = 0;
-                blood_android_reset_pointer(host);
                 (void)blood_android_dispatch_pinned(
                     host, BLOOD_ANDROID_EV_BLUR, 0u, ox, oy, now_ns, NULL, 0, false);
             }
@@ -2765,10 +2790,8 @@ static int blood_android_handle_motion(
                 float dy = cy - host->pinch_cy_dp;
                 int32_t dx_fixed = blood_android_fixed16_dp(dx);
                 int32_t dy_fixed = blood_android_fixed16_dp(dy);
-                if (dx_fixed != 0 || dy_fixed != 0) {
-                    (void)blood_android_dispatch_pinned(
-                        host, BLOOD_ANDROID_EV_GESTURE_PAN, 0u, dx_fixed, dy_fixed, now_ns, NULL, 0, false);
-                }
+                // Zoom first: while the app is in zoom-transform mode it ignores pan deltas
+                // so the cached texture scales exactly about the visible-area centre.
                 if (host->pinch_span_dp > 0.5f && span > 0.5f) {
                     float ratio = span / host->pinch_span_dp;
                     if (ratio < 0.5f) ratio = 0.5f;
@@ -2778,6 +2801,10 @@ static int blood_android_handle_motion(
                         (void)blood_android_dispatch_pinned(
                             host, BLOOD_ANDROID_EV_GESTURE_ZOOM, 0u, ratio_fixed, 0, now_ns, NULL, 0, false);
                     }
+                }
+                if (dx_fixed != 0 || dy_fixed != 0) {
+                    (void)blood_android_dispatch_pinned(
+                        host, BLOOD_ANDROID_EV_GESTURE_PAN, 0u, dx_fixed, dy_fixed, now_ns, NULL, 0, false);
                 }
                 host->pinch_cx_dp = cx;
                 host->pinch_cy_dp = cy;
@@ -2802,8 +2829,7 @@ static int blood_android_handle_motion(
                 if (action == AMOTION_EVENT_ACTION_UP || idx >= count ||
                     AMotionEvent_getPointerId(ev, idx) == host->pinch_id0 ||
                     AMotionEvent_getPointerId(ev, idx) == host->pinch_id1) {
-                    host->pinch_active = false;
-                    blood_android_reset_pointer(host);
+                    blood_android_end_pinch(host, now_ns);
                 }
                 return 1;
             }
@@ -2859,8 +2885,7 @@ static int blood_android_handle_motion(
         }
         case AMOTION_EVENT_ACTION_CANCEL: {
             if (host->pinch_active) {
-                host->pinch_active = false;
-                blood_android_reset_pointer(host);
+                blood_android_end_pinch(host, now_ns);
                 return 1;
             }
             int32_t ox = blood_android_fixed16_dp(host->origin_x_dp);

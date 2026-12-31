@@ -22,6 +22,10 @@ mkdir -p dist/site
 cp -R site/.vitepress/dist/. dist/site/
 cp -R screenshots/. dist/site/screenshots/
 
+# Bake the version into every page (download links, labels) so the built site never contains
+# the placeholder and always links to the versioned release files.
+find dist/site -name '*.html' -print0 | xargs -0 sed -i "s/__VERSION__/$version/g"
+
 cat > dist/site/version.json <<JSON
 {
   "version": "$version",
@@ -30,9 +34,10 @@ cat > dist/site/version.json <<JSON
   "release_url": "$repo/releases/tag/v$version",
   "releases_url": "$repo/releases",
   "assets": {
-    "android_apk": "$repo/releases/latest/download/bloodnotes.apk",
-    "linux_x86_64": "$repo/releases/latest/download/bloodnotes-linux-x86_64.tar.gz",
-    "linux_binary": "$repo/releases/latest/download/bloodnotes-linux-x86_64",
+    "android_apk": "$repo/releases/latest/download/bloodnotes-$version.apk",
+    "android_apk_legacy": "$repo/releases/latest/download/bloodnotes.apk",
+    "linux_x86_64": "$repo/releases/latest/download/bloodnotes-$version-linux-x86_64.tar.gz",
+    "linux_binary": "$repo/releases/latest/download/bloodnotes-$version-linux-x86_64",
     "libpdfium_linux": "$repo/releases/latest/download/libpdfium.so"
   }
 }

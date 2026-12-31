@@ -197,6 +197,16 @@ pub fn reset_doc_state(mut s: State) {
     s.pdf_sig_page = 0u64
     s.pdf_sig_zoom = -1.0
     s.pdf_sig_dpr = 0.0
+    s.pdf_g0_scale = 0.0
+    s.pdf_g0_x = 0.0
+    s.pdf_g0_y = 0.0
+    s.pdf_doc = 0u64
+    s.pdf_doc_file = ""
+    s.pdf_bytes.clear()
+    s.pdf_page = 0u64
+    s.pdf_page_ix = 0u64
+    s.zoom_gesture_active = false
+    s.pan_gesture_active = false
     s.gesture_accum_y = 0.0
 }
 
@@ -234,6 +244,20 @@ pub fn load_demo(mut s: State, name: str) {
     } else if name == "page2" {
         open_notebook(mut s, first)
         fire(mut s, Msg.NextPage)
+    } else if name == "update" {
+        s.safe_top = 32.0
+        s.safe_bottom = 16.0
+        s.update_stage = UPDATE_READY
+        s.update_tag = "v0.2.3"
+        s.screen = SCREEN_EDITOR
+        fire(mut s, Msg.OpenNotebook(first))
+    } else if name == "update_failed" {
+        s.safe_top = 32.0
+        s.safe_bottom = 16.0
+        s.update_stage = UPDATE_FAILED
+        s.update_tag = "v0.2.3"
+        s.screen = SCREEN_EDITOR
+        fire(mut s, Msg.OpenNotebook(first))
     } else if name == "grid" {
         if notebook_index(s.doc, 3u64) is .Some(i) {
             let id = s.doc.notebooks[i].id

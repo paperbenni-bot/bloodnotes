@@ -49,7 +49,7 @@ public final class UpdateBridge {
 
     private static final String API =
             "https://api.github.com/repos/paperbenni-bot/bloodnotes/releases/latest";
-    private static final String ASSET_NAME = "bloodnotes.apk";
+    private static final String APK_FILE = "update.apk";
     private static final String UPDATE_DIR = "updates";
     private static final long MAX_APK_BYTES = 64L * 1024L * 1024L;
 
@@ -117,7 +117,7 @@ public final class UpdateBridge {
             public void run() {
                 checkInBackground(app, manual);
             }
-        }, "set-update-check");
+        }, "bloodnotes-update-check");
         thread.setDaemon(true);
         thread.start();
     }
@@ -143,7 +143,7 @@ public final class UpdateBridge {
             public void run() {
                 installInBackground(app);
             }
-        }, "set-update-install");
+        }, "bloodnotes-update-install");
         thread.setDaemon(true);
         thread.start();
     }
@@ -215,6 +215,29 @@ public final class UpdateBridge {
         return out.toString();
     }
 
+    /** Versioned APK first (`bloodnotes-<version>.apk`), then any versioned APK, then legacy. */
+    private static String pickAssetUrl(String tag, JSONArray assets) {
+        if (assets == null) return "";
+        String version = tag;
+        if (version.startsWith("v") || version.startsWith("V")) version = version.substring(1);
+        String exact = "bloodnotes-" + version + ".apk";
+        String anyVersioned = "";
+        String legacy = "";
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject asset = assets.optJSONObject(i);
+            if (asset == null) continue;
+            String name = asset.optString("name", "");
+            String url = asset.optString("browser_download_url", "");
+            if (url.isEmpty()) continue;
+            if (exact.equals(name)) return url;
+            if (name.startsWith("bloodnotes-") && name.endsWith(".apk") && anyVersioned.isEmpty()) {
+                anyVersioned = url;
+            }
+            if ("bloodnotes.apk".equals(name) && legacy.isEmpty()) legacy = url;
+        }
+        return !anyVersioned.isEmpty() ? anyVersioned : legacy;
+    }
+
     private static void checkInBackground(Context app, boolean manual) {
         String tag = "";
         try {
@@ -224,7 +247,7 @@ public final class UpdateBridge {
             conn.setReadTimeout(15000);
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
-            conn.setRequestProperty("User-Agent", "SetPractice");
+            conn.setRequestProperty("User-Agent", "Bloodnotes");
             if (conn.getResponseCode() != 200) {
                 conn.disconnect();
                 if (manual) {
@@ -245,17 +268,7 @@ public final class UpdateBridge {
             latestTag = tag;
             notifyStatus(STAGE_DOWNLOADING, tag);
 
-            String url = "";
-            JSONArray assets = release.optJSONArray("assets");
-            if (assets != null) {
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject asset = assets.optJSONObject(i);
-                    if (asset != null && ASSET_NAME.equals(asset.optString("name"))) {
-                        url = asset.optString("browser_download_url", "");
-                        break;
-                    }
-                }
-            }
+            String url = pickAssetUrl(tag, release.optJSONArray("assets"));
             if (url.isEmpty()) {
                 notifyStatus(STAGE_FAILED, tag);
                 return;
@@ -266,14 +279,14 @@ public final class UpdateBridge {
                 notifyStatus(STAGE_FAILED, tag);
                 return;
             }
-            File tmp = new File(dir, ASSET_NAME + ".part");
-            File dest = new File(dir, ASSET_NAME);
+            File tmp = new File(dir, APK_FILE + ".part");
+            File dest = new File(dir, APK_FILE);
 
             HttpURLConnection dl = (HttpURLConnection) new URL(url).openConnection();
             dl.setConnectTimeout(15000);
             dl.setReadTimeout(30000);
             dl.setInstanceFollowRedirects(true);
-            dl.setRequestProperty("User-Agent", "SetPractice");
+            dl.setRequestProperty("User-Agent", "Bloodnotes");
             if (dl.getResponseCode() != 200) {
                 dl.disconnect();
                 notifyStatus(STAGE_FAILED, tag);
@@ -333,7 +346,7 @@ public final class UpdateBridge {
 
     private static void installInBackground(Context app) {
         String tag = latestTag;
-        File apk = new File(new File(app.getCacheDir(), UPDATE_DIR), ASSET_NAME);
+        File apk = new File(new File(app.getCacheDir(), UPDATE_DIR), APK_FILE);
         if (!apk.isFile() || apk.length() < 4096L) {
             notifyStatus(STAGE_FAILED, tag);
             return;
