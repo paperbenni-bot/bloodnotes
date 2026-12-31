@@ -1,0 +1,278 @@
+/// Pure-Blood PDFium wrapper: render a page view into RGBA pixels and export the original
+/// PDF with vector ink strokes added as path objects (text stays selectable).
+namespace bnpdf
+
+@repr(C) @derive(Copy)
+pub struct FsMatrix {
+    pub a: f32 = 1.0
+    pub b: f32 = 0.0
+    pub c: f32 = 0.0
+    pub d: f32 = 1.0
+    pub e: f32 = 0.0
+    pub f: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct FsRectF {
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+}
+
+extern service Pdfium {
+    fn init() = "FPDF_InitLibrary"
+    fn destroy() = "FPDF_DestroyLibrary"
+    fn doc_from_mem(data: [u8], password: u64) -> u64 = "FPDF_LoadMemDocument"
+    fn page_count(doc: u64) -> i32 = "FPDF_GetPageCount"
+    fn load_page(doc: u64, index: i32) -> u64 = "FPDF_LoadPage"
+    fn page_width(page: u64) -> f64 = "FPDF_GetPageWidth"
+    fn page_height(page: u64) -> f64 = "FPDF_GetPageHeight"
+    fn close_page(page: u64) = "FPDF_ClosePage"
+    fn close_doc(doc: u64) = "FPDF_CloseDocument"
+    fn bitmap_create(w: i32, h: i32, format: i32, @ptr buf: [u8], stride: i32) -> u64 = "FPDFBitmap_CreateEx"
+    fn bitmap_fill(bmp: u64, left: i32, top: i32, w: i32, h: i32, color: u32) = "FPDFBitmap_FillRect"
+    fn render_matrix(bmp: u64, page: u64, matrix: FsMatrix, clip: FsRectF, flags: i32) = "FPDF_RenderPageBitmapWithMatrix"
+    fn bitmap_destroy(bmp: u64) = "FPDFBitmap_Destroy"
+    fn create_path(x: f32, y: f32) -> u64 = "FPDFPageObj_CreateNewPath"
+    fn path_move_to(obj: u64, x: f32, y: f32) -> i32 = "FPDFPath_MoveTo"
+    fn path_line_to(obj: u64, x: f32, y: f32) -> i32 = "FPDFPath_LineTo"
+    fn set_draw_mode(obj: u64, fill_mode: i32, stroke: i32) -> i32 = "FPDFPath_SetDrawMode"
+    fn set_stroke_color(obj: u64, r: u32, g: u32, b: u32, a: u32) -> i32 = "FPDFPageObj_SetStrokeColor"
+    fn set_fill_color(obj: u64, r: u32, g: u32, b: u32, a: u32) -> i32 = "FPDFPageObj_SetFillColor"
+    fn set_stroke_width(obj: u64, width: f32) -> i32 = "FPDFPageObj_SetStrokeWidth"
+    fn set_line_cap(obj: u64, cap: i32) -> i32 = "FPDFPageObj_SetLineCap"
+    fn set_line_join(obj: u64, join: i32) -> i32 = "FPDFPageObj_SetLineJoin"
+    fn insert_object(page: u64, obj: u64) -> i32 = "FPDFPage_InsertObject"
+    fn generate_content(page: u64) -> i32 = "FPDFPage_GenerateContent"
+    fn save_into(doc: u64, mut out: [u8]) -> u64 = "bn_pdf_save_into"
+    fn set_multiply(obj: u64) -> i32 = "bn_pdf_set_multiply"
+}
+
+/// Logical Bloodnotes page size; ink coordinates are stored in this space.
+pub const PAGE_W: f32 = 595.0
+pub const PAGE_H: f32 = 842.0
+
+/// Page count of a PDF byte slice (0 when it cannot be opened).
+pub fn count_pages(data: [u8]) -> u32 needs { Pdfium } {
+    if data.len() == 0u64 { return 0u32 }
+    Pdfium.init()
+    defer Pdfium.destroy()
+    let doc = Pdfium.doc_from_mem(data, 0u64)
+    if doc == 0u64 { return 0u32 }
+    defer Pdfium.close_doc(doc)
+    let n = Pdfium.page_count(doc)
+    if n > 0i32 { n.to_u32() } else { 0u32 }
+}
+
+/// Renders the visible viewport of PDF `page_index` into `out` (RGBA straight alpha,
+/// `out_w`×`out_h` pixels). Camera: page placement `gx, gy` and `gscale` logical points per
+/// page point inside the viewport, with `dpr` device pixels per logical point. The paper is
+/// composited opaque white inside its rect; outside stays transparent.
+pub fn render_view(
+    data: [u8],
+    page_index: u32,
+    mut out: [u8],
+    out_w: u32,
+    out_h: u32,
+    gx: f32,
+    gy: f32,
+    gscale: f32,
+    dpr: f32,
+) -> bool needs { Pdfium } {
+    if data.len() == 0u64 || out.len() < out_w.to_u64() * out_h.to_u64() * 4u64 { return false }
+    if out_w == 0u32 || out_h == 0u32 || gscale <= 0.0 || dpr <= 0.0 { return false }
+    Pdfium.init()
+    defer Pdfium.destroy()
+    let doc = Pdfium.doc_from_mem(data, 0u64)
+    if doc == 0u64 { return false }
+    defer Pdfium.close_doc(doc)
+    let page = Pdfium.load_page(doc, page_index.to_i32())
+    if page == 0u64 { return false }
+    defer Pdfium.close_page(page)
+    let pw = Pdfium.page_width(page).to_f32()
+    let ph = Pdfium.page_height(page).to_f32()
+    if pw <= 0.0 || ph <= 0.0 { return false }
+    let w = out_w.to_i32()
+    let h = out_h.to_i32()
+    let bmp = Pdfium.bitmap_create(w, h, 4i32, out, w * 4i32)
+    if bmp == 0u64 { return false }
+    defer Pdfium.bitmap_destroy(bmp)
+    Pdfium.bitmap_fill(bmp, 0i32, 0i32, w, h, 0x00000000u32)
+    let sx = (PAGE_W / pw) * gscale * dpr
+    let sy = (PAGE_H / ph) * gscale * dpr
+    // FPDF_RenderPageBitmapWithMatrix treats the matrix output as device coordinates with
+    // y up (origin bottom-left); the framebuffer is then flipped. Map PDF user space (also
+    // y up) straight through, compensating for the viewport origin.
+    let mat = FsMatrix {
+        a: sx
+        b: 0.0
+        c: 0.0
+        d: sy
+        e: -gx * dpr
+        f: out_h.to_f32() - (gy + PAGE_H * gscale) * dpr
+    }
+    let clip = FsRectF { left: 0.0, top: 0.0, right: out_w.to_f32(), bottom: out_h.to_f32() }
+    Pdfium.render_matrix(bmp, page, mat, clip, 0i32)
+    // PDFium wrote straight BGRA with transparent surroundings. Composite the page rect over
+    // white so the paper is opaque, and keep the area outside the sheet transparent.
+    let px0 = gx * dpr
+    let py0 = gy * dpr
+    let px1 = (gx + PAGE_W * gscale) * dpr
+    let py1 = (gy + PAGE_H * gscale) * dpr
+    let n = out_w.to_u64() * out_h.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        let x = (i % out_w.to_u64()).to_f32()
+        let y = (i / out_w.to_u64()).to_f32()
+        let o = i * 4u64
+        let b = out[o].to_f32()
+        let g = out[o + 1u64].to_f32()
+        let r = out[o + 2u64].to_f32()
+        let a = out[o + 3u64].to_f32()
+        if x >= px0 && x < px1 && y >= py0 && y < py1 {
+            let af = a / 255.0
+            let inv = 1.0 - af
+            out[o] = std.num.clamp<f32>(std.f32.round(r * af + 255.0 * inv), 0.0, 255.0).to_u8()
+            out[o + 1u64] = std.num.clamp<f32>(std.f32.round(g * af + 255.0 * inv), 0.0, 255.0).to_u8()
+            out[o + 2u64] = std.num.clamp<f32>(std.f32.round(b * af + 255.0 * inv), 0.0, 255.0).to_u8()
+            out[o + 3u64] = 255u8
+        } else {
+            out[o] = 0u8
+            out[o + 1u64] = 0u8
+            out[o + 2u64] = 0u8
+            out[o + 3u64] = 0u8
+        }
+        i += 1u64
+    }
+    true
+}
+
+// --- vector export ---------------------------------------------------------
+
+@derive(Copy)
+pub struct ExportPoint {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub p: f32 = 0.55
+}
+
+pub struct ExportStroke {
+    pub tool: u8 = 0u8
+    pub color: u32 = 0u32
+    pub size: f32 = 3.0
+    pub points: Vec<ExportPoint> = []
+}
+
+pub struct ExportPage {
+    pub strokes: Vec<ExportStroke> = []
+}
+
+pub fn stroke_width(size: f32, pressure: f32) -> f32 {
+    let p = std.num.clamp<f32>(pressure, 0.0, 1.0)
+    std.num.max<f32>(0.5, size * (0.42 + 0.95 * p))
+}
+
+fn rgb(rgb_hex: u32) -> (u32, u32, u32) {
+    ((rgb_hex >> 16u32) & 0xFFu32, (rgb_hex >> 8u32) & 0xFFu32, rgb_hex & 0xFFu32)
+}
+
+fn map_x(x: f32, sx: f32) -> f32 { x * sx }
+fn map_y(y: f32, sy: f32) -> f32 { (PAGE_H - y) * sy }
+
+fn add_pen_segment(page: u64, ax: f32, ay: f32, bx: f32, by: f32, width: f32, r: u32, g: u32, b: u32) -> bool needs { Pdfium } {
+    let obj = Pdfium.create_path(ax, ay)
+    if obj == 0u64 { return false }
+    let _ = Pdfium.set_draw_mode(obj, 0i32, 1i32)
+    let _ = Pdfium.set_stroke_color(obj, r, g, b, 255u32)
+    let _ = Pdfium.set_stroke_width(obj, width)
+    let _ = Pdfium.set_line_cap(obj, 1i32)   // round
+    let _ = Pdfium.set_line_join(obj, 1i32)  // round
+    let _ = Pdfium.path_move_to(obj, ax, ay)
+    let _ = Pdfium.path_line_to(obj, bx, by)
+    let _ = Pdfium.insert_object(page, obj)
+    true
+}
+
+fn add_highlighter(obj: u64, r: u32, g: u32, b: u32, width: f32) needs { Pdfium } {
+    let _ = Pdfium.set_draw_mode(obj, 0i32, 1i32)
+    let _ = Pdfium.set_stroke_color(obj, r, g, b, 90u32)
+    let _ = Pdfium.set_stroke_width(obj, width)
+    let _ = Pdfium.set_line_cap(obj, 0i32)   // butt, like the screen highlighter
+    let _ = Pdfium.set_line_join(obj, 1i32)
+    let _ = Pdfium.set_multiply(obj)
+}
+
+/// Adds every stroke as real PDF path objects to the matching pages of a copy of `data` and
+/// returns the annotated PDF bytes (text, links and pages of the original stay intact).
+pub fn export_doc(data: [u8], pages: [ExportPage]) -> Option<Vec<u8>> needs { Pdfium } {
+    if data.len() == 0u64 { return .None }
+    Pdfium.init()
+    defer Pdfium.destroy()
+    let doc = Pdfium.doc_from_mem(data, 0u64)
+    if doc == 0u64 { return .None }
+    defer Pdfium.close_doc(doc)
+    let count = Pdfium.page_count(doc)
+    if count <= 0i32 { return .None }
+    for pi in 0..pages.len() {
+        if pi >= count.to_u64() { break }
+        let page = Pdfium.load_page(doc, pi.to_i32())
+        if page == 0u64 { continue }
+        let pw = Pdfium.page_width(page).to_f32()
+        let ph = Pdfium.page_height(page).to_f32()
+        if pw > 0.0 && ph > 0.0 {
+            let sx = pw / PAGE_W
+            let sy = ph / PAGE_H
+            // PDF user space has y up from the bottom-left.
+            let page_rec = pages[pi]
+            for si in 0..page_rec.strokes.len() {
+                let st = page_rec.strokes[si]
+                if st.points.len() == 0u64 { continue }
+                let (r, g, b) = rgb(st.color)
+                if st.tool == 1u8 {
+                    // Highlighter: one path, constant width, translucent Multiply ink.
+                    let p0 = st.points[0]
+                    let obj = Pdfium.create_path(map_x(p0.x, sx), map_y(p0.y, sy))
+                    if obj == 0u64 { continue }
+                    add_highlighter(obj, r, g, b, st.size * sx)
+                    if st.points.len() == 1u64 {
+                        let _ = Pdfium.path_line_to(obj, map_x(p0.x, sx) + 0.1, map_y(p0.y, sy))
+                    } else {
+                        for k in 1..st.points.len() {
+                            let p = st.points[k]
+                            let _ = Pdfium.path_line_to(obj, map_x(p.x, sx), map_y(p.y, sy))
+                        }
+                    }
+                    let _ = Pdfium.insert_object(page, obj)
+                } else {
+                    // Pen: each segment carries its own pressure-derived width.
+                    if st.points.len() == 1u64 {
+                        let p0 = st.points[0]
+                        let w = stroke_width(st.size, p0.p) * sx
+                        let ax = map_x(p0.x, sx)
+                        let ay = map_y(p0.y, sy)
+                        let _ = add_pen_segment(page, ax, ay, ax + 0.1, ay, w, r, g, b)
+                    } else {
+                        for k in 1..st.points.len() {
+                            let a = st.points[k - 1u64]
+                            let c = st.points[k]
+                            let w = stroke_width(st.size, (a.p + c.p) * 0.5) * sx
+                            let _ = add_pen_segment(page, map_x(a.x, sx), map_y(a.y, sy), map_x(c.x, sx), map_y(c.y, sy), w, r, g, b)
+                        }
+                    }
+                }
+            }
+            let _ = Pdfium.generate_content(page)
+        }
+        Pdfium.close_page(page)
+    }
+    // Query the saved length, allocate, then copy through the C shim.
+    let empty: [u8; 0] = []
+    let need = Pdfium.save_into(doc, mut empty)
+    if need == 0u64 || need > 512u64 * 1024u64 * 1024u64 { return .None }
+    let out = Vec.filled<u8>(need, 0u8)
+    let dst = out.items.slice_mut(0u64, need)
+    let got = Pdfium.save_into(doc, mut dst)
+    if got != need { return .None }
+    .Some(move out)
+}

@@ -1,11 +1,13 @@
 /// Native Linux entry point: the same Bloodnotes UI in a `pkg/ui` desktop window.
 ///
 /// Notes live as one `.bnote` JSON file per notebook in a folder (default `~/Bloodnotes`,
-/// or `--folder DIR`). Point that folder at Syncthing to sync with Android.
+/// or `--folder DIR`), alongside any imported `*.pdf` files. Point that folder at Syncthing
+/// to sync with Android.
 ///
 ///   bloodnotes-linux --folder DIR                        interactive window
 ///   bloodnotes-linux --demo editor --headless-render editor.png --frames 2
-///   bloodnotes-linux --folder DIR --exec "new ruled; title Test; tool pen; stroke 0.2,0.3,0.6 0.5,0.4,0.3" --save --dump
+///   bloodnotes-linux --folder DIR --import-pdf paper.pdf  import a PDF (creates a notebook)
+///   bloodnotes-linux --folder DIR --exec "open 0; ..." --export-pdf --save --dump
 namespace bnlinux
 
 fn default_folder() -> str needs { std.sys.Env } {
@@ -17,8 +19,27 @@ fn ensure_dir(dir: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
 }
 
-/// Replaces `s.doc` with every valid `*.bnote` file in `dir`.
-fn load_folder(mut s: bn.State, dir: str) needs { std.sys.Fs } {
+fn file_basename(path: str) -> str {
+    let start = 0u64
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 { start = i + 1u64 }
+    }
+    path[start..path.len()].clone()
+}
+
+/// Copies a PDF into the notes folder so the folder loader picks it up on the next scan.
+fn copy_pdf_into_folder(src_path: str, dir: str) -> bool needs { std.sys.Fs } {
+    let name = file_basename(src_path)
+    if !name.ends_with(".pdf") && !name.ends_with(".PDF") { return false }
+    let data = try { std.sys.Fs.read_regular_bounded(src_path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => return false }
+    ensure_dir(dir)
+    let path = std.path.join(dir, name)
+    try { std.sys.Fs.write_atomic(path, data.into_vec())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Replaces `s.doc` with every valid `*.bnote` file in `dir` plus one PDF-backed notebook
+/// for each `*.pdf` file that no notebook references yet.
+fn load_folder(mut s: bn.State, dir: str) needs { std.sys.Fs, bnpdf.Pdfium } {
     s.folder_ready = true
     s.folder_label = "${dir}"
     let last = s.doc.last_open
@@ -40,6 +61,19 @@ fn load_folder(mut s: bn.State, dir: str) needs { std.sys.Fs } {
         if nb.id >= d.next_id { d.next_id = nb.id + 1u64 }
         d.notebooks.push(move nb)
     }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.kind != std.sys.FileKind.File { continue }
+        if !e.name.ends_with(".pdf") && !e.name.ends_with(".PDF") { continue }
+        if bn.pdf_is_export(e.name) { continue }
+        if bn.pdf_notebook_exists(d, e.name) { continue }
+        let path = std.path.join(dir, e.name.clone())
+        let raw = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => continue }
+        let pages = bnpdf.count_pages(raw.view_of())
+        if pages > 0u32 {
+            let _ = bn.add_pdf_notebook(mut d, e.name.clone(), pages, std.perf.now_ns())
+        }
+    }
     d.last_open = last
     s.doc = move d
     s.open_id = 0u64
@@ -47,6 +81,7 @@ fn load_folder(mut s: bn.State, dir: str) needs { std.sys.Fs } {
     s.screen = bn.SCREEN_HOME
     bn.reset_view(mut s)
     bn.reset_history(mut s)
+    s.pdf_sig_zoom = -1.0
 }
 
 /// Writes the notebook named by `s.save_id` into the notes folder.
@@ -58,6 +93,76 @@ fn save_notebook(s: bn.State, dir: str) -> bool needs { std.sys.Fs } {
     let path = std.path.join(dir, file)
     let ok = try { std.sys.Fs.write_atomic(path, std.bytes.of_str(json))?; true } catch { std.sys.IoError { .. } => false }
     ok
+}
+
+/// Renders the visible viewport of the open PDF-backed notebook into an uploaded texture
+/// whenever the camera (notebook, page, zoom, pan, viewport) changed.
+fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost, std.sys.Fs } {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    if s.screen != bn.SCREEN_EDITOR { return }
+    let nb = s.doc.notebooks[ni]
+    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return }
+    let aw = s.view_w
+    let ah = bn.canvas_area_h(s)
+    if s.pdf_sig_id == nb.id && s.pdf_sig_page == pi && s.pdf_sig_zoom == s.zoom
+        && s.pdf_sig_pan_x == s.pan_x && s.pdf_sig_pan_y == s.pan_y
+        && s.pdf_sig_aw == aw && s.pdf_sig_ah == ah {
+        return
+    }
+    let path = std.path.join(s.notes_path, nb.pdf)
+    let data = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => return }
+    let dpr: f32 = 2.0
+    let ow = std.num.max<f32>(1.0, std.f32.round(aw * dpr)).to_u32()
+    let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()
+    let buf = Vec.filled<u8>(ow.to_u64() * oh.to_u64() * 4u64, 0u8)
+    let dst = buf.items.slice_mut(0u64, buf.len())
+    let g = bn.page_geom(s, aw, ah)
+    let ok = bnpdf.render_view(data.view_of(), pi.to_u32(), mut dst, ow, oh, g.x, g.y, g.scale, dpr)
+    if !ok { return }
+    let raw = ui.WindowHost.image(host, s.pdf_image.to_u64(), buf, ow.to_u64(), oh.to_u64())
+    s.pdf_image = raw.to_u32()
+    s.pdf_sig_id = nb.id
+    s.pdf_sig_page = pi
+    s.pdf_sig_zoom = s.zoom
+    s.pdf_sig_pan_x = s.pan_x
+    s.pdf_sig_pan_y = s.pan_y
+    s.pdf_sig_aw = aw
+    s.pdf_sig_ah = ah
+}
+
+/// Exports a copy of the open notebook's PDF with all ink as vector path objects into the
+/// notes folder. Returns `(ok, filename, message)`.
+fn export_current_pdf(s: bn.State) -> str needs { std.sys.Fs, bnpdf.Pdfium } {
+    let .Some((ni, _)) = s.page_slot() else { return "Open a notebook first." }
+    let nb = s.doc.notebooks[ni]
+    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 {
+        return "This notebook is not backed by a PDF."
+    }
+    let path = std.path.join(s.notes_path, nb.pdf)
+    let data = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => return "Could not read the PDF file." }
+    let pages: Vec<bnpdf.ExportPage> = []
+    for p in 0..nb.pages.len() {
+        let ep = bnpdf.ExportPage {}
+        let page = nb.pages[p]
+        for si in 0..page.strokes.len() {
+            let st = page.strokes[si]
+            let es = bnpdf.ExportStroke { tool: st.tool, color: st.color, size: st.size }
+            for k in 0..st.points.len() {
+                let pt = st.points[k]
+                es.points.push(bnpdf.ExportPoint { x: pt.x, y: pt.y, p: pt.p })
+            }
+            ep.strokes.push(move es)
+        }
+        pages.push(move ep)
+    }
+    let .Some(out_bytes) = bnpdf.export_doc(data.view_of(), pages.view_of()) else {
+        return "PDF export failed."
+    }
+    let name = bn.export_filename_for(nb)
+    ensure_dir(s.notes_path)
+    let dst = std.path.join(s.notes_path, name)
+    let ok = try { std.sys.Fs.write_atomic(dst, out_bytes)?; true } catch { std.sys.IoError { .. } => false }
+    if ok { "Exported ${name}" } else { "Could not write ${name}" }
 }
 
 fn open_url(url: str) -> bool needs { std.sys.Process } {
@@ -85,15 +190,28 @@ fn open_url(url: str) -> bool needs { std.sys.Process } {
     }
 }
 
-fn open_folder_window(dir: str) needs { std.sys.Process } {
-    let _ = open_url(dir)
+/// Picks a PDF with zenity/kdialog on desktop and copies it into the notes folder.
+fn pick_and_import_pdf(dir: str) needs { std.sys.Process, std.sys.Fs } {
+    let cmd = std.sys.command("zenity")
+    std.sys.arg(mut cmd, "--file-selection")
+    std.sys.arg(mut cmd, "--file-filter=PDF files | *.pdf")
+    std.sys.arg(mut cmd, "--title=Import PDF into Bloodnotes")
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Null
+    let output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => return
+    }
+    let path = std.text.trim_end(output.stdout)
+    if path.len() > 0u64 {
+        let _ = copy_pdf_into_folder(path, dir)
+    }
 }
 
 fn linux_on(
     mut s: bn.State,
     move msg: bn.Msg,
     move cmds: ui.Cmds<bn.Msg>,
-) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process } {
+) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, bnpdf.Pdfium, ui.WindowHost } {
     let out = bn.on(mut s, move msg, move cmds)
     if s.open_url_requested {
         s.open_url_requested = false
@@ -108,11 +226,23 @@ fn linux_on(
     }
     if s.folder_requested {
         s.folder_requested = false
-        if s.notes_path.len() > 0u64 { open_folder_window(s.notes_path) }
+        if s.notes_path.len() > 0u64 { let _ = open_url(s.notes_path) }
     }
     if s.folder_refresh_requested {
         s.folder_refresh_requested = false
         if s.notes_path.len() > 0u64 { load_folder(mut s, s.notes_path) }
+    }
+    if s.import_pdf_requested {
+        s.import_pdf_requested = false
+        if s.notes_path.len() > 0u64 {
+            pick_and_import_pdf(s.notes_path)
+            load_folder(mut s, s.notes_path)
+        }
+    }
+    if s.export_requested {
+        s.export_requested = false
+        let msg_text = export_current_pdf(s)
+        bn.set_notice(mut s, msg_text)
     }
     if s.update_check_requested {
         s.update_check_requested = false
@@ -130,6 +260,7 @@ fn linux_on(
             s.update_stage = bn.UPDATE_FAILED
         }
     }
+    render_pdf_if_needed(mut s, s.window_host)
     move out
 }
 
@@ -142,6 +273,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     let folder_arg = false
     let folder = ""
     let exec = ""
+    let import_pdf = ""
+    let export_pdf = false
     let dump = false
     let save_flag = false
     let i: u64 = 0u64
@@ -161,6 +294,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
         } else if args[i] == "--exec" && i + 1u64 < args.len() {
             exec = args[i + 1u64].clone()
             i += 1u64
+        } else if args[i] == "--import-pdf" && i + 1u64 < args.len() {
+            import_pdf = args[i + 1u64].clone()
+            i += 1u64
+        } else if args[i] == "--export-pdf" {
+            export_pdf = true
         } else if args[i] == "--dump" {
             dump = true
         } else if args[i] == "--save" {
@@ -178,8 +316,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     let notes_dir = if folder_arg { folder } else if interactive { default_folder() } else { "" }
     state.notes_path = notes_dir.clone()
     if notes_dir.len() > 0u64 {
-        if interactive || save_flag { ensure_dir(notes_dir) }
-        load_folder(mut state, notes_dir)
+        if interactive || save_flag || import_pdf.len() > 0u64 { ensure_dir(notes_dir) }
+        if import_pdf.len() > 0u64 {
+            let _ = copy_pdf_into_folder(import_pdf, notes_dir)
+        }
+        provide { bnpdf.Pdfium } { load_folder(mut state, notes_dir) }
     } else {
         state.folder_ready = true
         state.folder_label = ""
@@ -191,6 +332,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     }
     if exec.len() > 0u64 {
         bn.run_script(mut state, exec)
+    }
+    if export_pdf {
+        provide { bnpdf.Pdfium } {
+            let msg_text = export_current_pdf(state)
+            bn.set_notice(mut state, msg_text)
+        }
     }
     if save_flag && notes_dir.len() > 0u64 && state.save_requested {
         if save_notebook(state, notes_dir) {
@@ -218,18 +365,22 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         let host = ui.Window.host_handle(sh)
-        state.icons = bn.upload_icon_images(host)
+        state.window_host = host
         let scene = ui.Scene.new<bn.Msg>(win_w, win_h)
-        if interactive {
-            provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
-                scope {
-                    let task = fork { bnupd.worker(updater_dir, api) }
-                    sh.run_with(mut scene, mut state, 16u64, bn.draw, linux_on)
-                    std.tasks.Task.cancel(move task)
+        provide { bnpdf.Pdfium } {
+            state.icons = bn.upload_icon_images(host)
+            if interactive {
+                provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
+                    scope {
+                        let task = fork { bnupd.worker(updater_dir, api) }
+                        sh.run_with(mut scene, mut state, 16u64, bn.draw, linux_on)
+                        std.tasks.Task.cancel(move task)
+                    }
                 }
+            } else {
+                render_pdf_if_needed(mut state, host)
+                sh.run_with(mut scene, mut state, 16u64, bn.draw, bn.on)
             }
-        } else {
-            sh.run_with(mut scene, mut state, 16u64, bn.draw, bn.on)
         }
     }
     if state.restart_requested && exe_path.len() > 0u64 {

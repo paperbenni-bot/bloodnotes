@@ -31,7 +31,9 @@ cat > dist/site/version.json <<JSON
   "releases_url": "$repo/releases",
   "assets": {
     "android_apk": "$repo/releases/latest/download/bloodnotes.apk",
-    "linux_x86_64": "$repo/releases/latest/download/bloodnotes-linux-x86_64"
+    "linux_x86_64": "$repo/releases/latest/download/bloodnotes-linux-x86_64.tar.gz",
+    "linux_binary": "$repo/releases/latest/download/bloodnotes-linux-x86_64",
+    "libpdfium_linux": "$repo/releases/latest/download/libpdfium.so"
   }
 }
 JSON

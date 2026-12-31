@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.1.0"
+pub const APP_VERSION: str = "0.2.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -60,6 +60,9 @@ pub enum Msg {
     OpenWebsite
     ChooseFolder
     RefreshFolder
+    ImportPdf
+    ExportPdf
+    DismissNotice
 }
 
 pub struct State {
@@ -102,9 +105,23 @@ pub struct State {
     pub folder_requested: bool = false
     /// UI asked the host to re-read the notes folder.
     pub folder_refresh_requested: bool = false
+    pub import_pdf_requested: bool = false
+    pub export_requested: bool = false
+    /// Message shown in a dismissable banner at the top (export result, errors).
+    pub notice: str = ""
     pub icons: Vec<u32> = []
     pub view_w: f32 = 411.0
     pub view_h: f32 = 860.0
+    /// Uploaded PDF viewport texture and the camera it was rendered for.
+    pub window_host: u64 = 0u64
+    pub pdf_image: u32 = 0u32
+    pub pdf_sig_id: u64 = 0u64
+    pub pdf_sig_page: u64 = 0u64
+    pub pdf_sig_zoom: f32 = -1.0
+    pub pdf_sig_pan_x: f32 = 0.0
+    pub pdf_sig_pan_y: f32 = 0.0
+    pub pdf_sig_aw: f32 = 0.0
+    pub pdf_sig_ah: f32 = 0.0
     pub safe_top: f32 = 0.0
     pub safe_bottom: f32 = 0.0
     pub safe_left: f32 = 0.0
@@ -143,6 +160,13 @@ pub fn State.open_index(s: State) -> Option<u64> {
     notebook_index(s.doc, s.open_id)
 }
 
+/// True when the open notebook page is backed by a PDF.
+pub fn State.pdf_active(s: State) -> bool {
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let nb = s.doc.notebooks[ni]
+    nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64
+}
+
 /// `(notebook index, page index)` for the open notebook with a valid page.
 pub fn State.page_slot(s: State) -> Option<(u64, u64)> {
     let .Some(ni) = s.open_index() else { return .None }
@@ -172,6 +196,11 @@ pub fn reset_view(mut s: State) {
     s.zoom = 1.0
     s.pan_x = 0.0
     s.pan_y = 0.0
+}
+
+/// Sets the dismissable notice banner text (export results, errors).
+pub fn set_notice(mut s: State, text: str) {
+    s.notice = "${text}"
 }
 
 /// Hosts call this when the platform delivered a new stylus pressure/tool sample.

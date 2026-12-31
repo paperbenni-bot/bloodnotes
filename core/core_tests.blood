@@ -241,3 +241,41 @@ test "choose folder and refresh folder set host requests" {
     fire(mut s, Msg.RefreshFolder)
     assert s.folder_refresh_requested
 }
+
+test "PDF notebooks come from folder PDFs and export beside their .bnote" {
+    let d = Doc {}
+    let id = add_pdf_notebook(mut d, "My Paper.pdf", 3u32, 1_000u64)
+    assert d.notebooks.len() == 1u64
+    let nb = d.notebooks[0]
+    assert nb.id == id
+    assert nb.title == "My Paper"
+    assert nb.pdf == "My Paper.pdf"
+    assert nb.pdf_pages == 3u32
+    assert nb.pages.len() == 3u64
+    assert nb.template == TEMPLATE_BLANK
+    assert nb.file == "my-paper-1.bnote"
+    assert pdf_notebook_exists(d, "My Paper.pdf")
+    assert !pdf_notebook_exists(d, "Other.pdf")
+    assert export_filename_for(nb) == "my-paper-1-annotated.pdf"
+    let entries: [FolderNote; 2] = [
+        FolderNote { file: "paper.pdf", pdf: true },
+        FolderNote { file: "notes.bnote", content: "{}" },
+    ]
+    assert doc_from_folder_notes(entries, 0u64).notebooks.len() == 0u64
+    assert decode_folder_entries("[{\"file\":\"a.pdf\",\"pdf\":true},{\"file\":\"a.bnote\",\"content\":\"{}\"}]").len() == 2u64
+}
+
+test "import and export requests are one-shot host flags" {
+    let s = new_editor()
+    fire(mut s, Msg.ImportPdf)
+    assert s.import_pdf_requested
+    fire(mut s, Msg.ExportPdf)
+    assert s.export_requested
+    set_notice(mut s, "Exported x.pdf")
+    assert s.notice == "Exported x.pdf"
+    fire(mut s, Msg.DismissNotice)
+    assert s.notice == ""
+    // save_id follows the open notebook for per-file persistence
+    draw_line(mut s, 50.0, 50.0, 90.0, 90.0)
+    assert s.save_id == s.open_id
+}

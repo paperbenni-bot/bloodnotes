@@ -1,10 +1,11 @@
 /// Android NativeActivity package: the C23 host and the Blood UI compile into one cdylib.
 Package {
     name: "bn_android"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "bnapp.main"
     deps: [
         Dep { name: "bncore", source: .Path { path: "../core" } },
+        Dep { name: "bnpdf", source: .Path { path: "../pdfkit" }, allow_ffi: true },
         Dep {
             name: "ui"
             source: .Blood
@@ -32,6 +33,8 @@ Package {
             "blood_android_storage_pick",
             "blood_android_storage_list",
             "blood_android_storage_write",
+            "blood_android_storage_read",
+            "blood_android_storage_pick_pdf",
         ]
         common: Link {
             c_sources: [

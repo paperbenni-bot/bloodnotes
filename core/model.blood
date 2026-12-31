@@ -257,6 +257,8 @@ pub fn notebook_from_bytes(bytes: [u8]) -> Option<Notebook> {
 pub struct FolderNote {
     pub file: str = ""
     pub content: str = ""
+    /// True for a `.pdf` file in the folder (no `content`).
+    pub pdf: bool = false
 }
 
 /// Build a library from folder entries, overriding each notebook's `file` with the real
@@ -265,6 +267,7 @@ pub fn doc_from_folder_notes(notes: [FolderNote], last_open: u64) -> Doc {
     let d = Doc {}
     for i in 0..notes.len() {
         let entry = notes[i]
+        if entry.pdf { continue }
         let .Some(nb0) = notebook_from_bytes(std.bytes.of_str(entry.content)) else { continue }
         let nb = nb0.clone()
         nb.file = entry.file.clone()
@@ -279,7 +282,15 @@ pub fn doc_from_folder_notes(notes: [FolderNote], last_open: u64) -> Doc {
     move d
 }
 
-/// Parse the JSON array produced by the Android StorageBridge.
+/// Decode the JSON array produced by the Android StorageBridge.
+pub fn decode_folder_entries(text: str) -> Vec<FolderNote> {
+    if text.len() == 0u64 { return [] }
+    let notes: Vec<FolderNote> = std.json.decode<Vec<FolderNote>>(text) ?? return []
+    move notes
+}
+
+/// Parse the JSON array produced by the Android StorageBridge (`.bnote` entries only; the
+/// host adds PDF-backed notebooks from the `.pdf` entries).
 pub fn doc_from_folder_json(text: str, last_open: u64) -> Option<Doc> {
     if text.len() == 0u64 { return .None }
     let notes: Vec<FolderNote> = std.json.decode<Vec<FolderNote>>(text) ?? return .None
@@ -292,4 +303,54 @@ pub fn notebook_for_save(doc: Doc, id: u64) -> Option<(u64, str, str)> {
     let nb = doc.notebooks[i]
     let file = if nb.file.len() > 0u64 { nb.file.clone() } else { filename_for(nb.title, nb.id) }
     .Some((i, file, notebook_json(nb)))
+}
+
+/// Title for a notebook created from a PDF file: its stem without `.pdf`.
+pub fn pdf_title_from_file(file: str) -> str {
+    let end = if file.ends_with(".pdf") || file.ends_with(".PDF") { file.len() - 4u64 } else { file.len() }
+    let stem = file[0u64..end].clone()
+    if stem.len() == 0u64 { "Imported PDF" } else { stem }
+}
+
+/// Exported annotated copies live beside their notebook but never become notebooks themselves.
+pub fn pdf_is_export(file: str) -> bool {
+    file.ends_with("-annotated.pdf")
+}
+
+pub fn pdf_notebook_exists(doc: Doc, pdf_file: str) -> bool {
+    for i in 0..doc.notebooks.len() {
+        if doc.notebooks[i].pdf == pdf_file { return true }
+    }
+    false
+}
+
+/// Adds a PDF-backed notebook with one ink page per PDF page.
+pub fn add_pdf_notebook(mut doc: Doc, pdf_file: str, page_count: u32, now_ns: u64) -> u64 {
+    let id = doc.next_id
+    doc.next_id += 1u64
+    let title = pdf_title_from_file(pdf_file)
+    let pages: Vec<Page> = []
+    let n = std.num.min<u64>(page_count.to_u64(), 400u64)
+    let i = 0u64
+    while i < n { pages.push(Page {}); i += 1u64 }
+    if pages.len() == 0u64 { pages.push(Page {}) }
+    let nb = Notebook {
+        id
+        title
+        template: TEMPLATE_BLANK
+        pages
+        created_ns: now_ns
+        updated_ns: now_ns
+        pdf: pdf_file.clone()
+        pdf_pages: std.num.max<u32>(page_count, 1u32)
+        file: filename_for(title, id)
+    }
+    doc.notebooks.push(move nb)
+    id
+}
+
+/// File name for an exported annotated PDF written next to its notebook.
+pub fn export_filename_for(nb: Notebook) -> str {
+    let base = if nb.file.ends_with(".bnote") { nb.file[0u64..nb.file.len() - 6u64].clone() } else { slugify(nb.title) }
+    "${base}-annotated.pdf"
 }

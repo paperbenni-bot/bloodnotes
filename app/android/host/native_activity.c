@@ -1492,6 +1492,87 @@ static bool blood_android_storage_write_call(
     return ok;
 }
 
+static uint64_t blood_android_storage_read_call(
+    ANativeActivity *activity, const uint8_t *name, uint64_t name_len, uint8_t *out, uint64_t cap) {
+    if (activity == NULL || activity->clazz == NULL || name == NULL || name_len == 0u || name_len > 255u) return 0uLL;
+    char *cname = (char *)malloc((size_t)name_len + 1u);
+    if (cname == NULL) return 0uLL;
+    memcpy(cname, name, (size_t)name_len);
+    cname[name_len] = '\0';
+    bool attached = false;
+    JNIEnv *env = blood_android_jni_env(activity, &attached);
+    if (env == NULL) { free(cname); return 0uLL; }
+    uint64_t result = 0uLL;
+    jclass cls = blood_android_storage_class(env, activity);
+    if (cls != NULL) {
+        jmethodID method = (*env)->GetStaticMethodID(env, cls, "readNote", "(Landroid/content/Context;Ljava/lang/String;)[B");
+        if (!blood_android_jni_clear_exception(env) && method != NULL) {
+            jstring jname = (*env)->NewStringUTF(env, cname);
+            if (!blood_android_jni_clear_exception(env) && jname != NULL) {
+                jbyteArray arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, cls, method, activity->clazz, jname);
+                if (!blood_android_jni_clear_exception(env) && arr != NULL) {
+                    jsize n = (*env)->GetArrayLength(env, arr);
+                    if (n > 0) {
+                        result = (uint64_t)n;
+                        if (out != NULL && cap >= result) {
+                            (*env)->GetByteArrayRegion(env, arr, 0, n, (jbyte *)out);
+                            if (blood_android_jni_clear_exception(env)) result = 0uLL;
+                        }
+                    }
+                    (*env)->DeleteLocalRef(env, arr);
+                }
+                (*env)->DeleteLocalRef(env, jname);
+            }
+        }
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    free(cname);
+    if (attached) {
+        JavaVM *vm = activity->vm;
+        if (vm != NULL) (void)(*vm)->DetachCurrentThread(vm);
+    }
+    return result;
+}
+
+static bool blood_android_storage_pick_pdf_call(ANativeActivity *activity) {
+    if (activity == NULL || activity->clazz == NULL) return false;
+    bool attached = false;
+    JNIEnv *env = blood_android_jni_env(activity, &attached);
+    if (env == NULL) return false;
+    bool ok = false;
+    jclass cls = blood_android_storage_class(env, activity);
+    if (cls != NULL) {
+        jmethodID method = (*env)->GetStaticMethodID(env, cls, "pickPdf", "(Landroid/content/Context;)V");
+        if (!blood_android_jni_clear_exception(env) && method != NULL) {
+            (*env)->CallStaticVoidMethod(env, cls, method, activity->clazz);
+            ok = !blood_android_jni_clear_exception(env);
+        }
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if (attached) {
+        JavaVM *vm = activity->vm;
+        if (vm != NULL) (void)(*vm)->DetachCurrentThread(vm);
+    }
+    return ok;
+}
+
+BLOOD_ANDROID_EXPORT uint64_t blood_android_storage_pick_pdf(uint64_t handle) {
+    BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
+    if (host == NULL) return 0uLL;
+    bool ok = blood_android_storage_pick_pdf_call(host->activity);
+    (void)blood_android_unpin(host);
+    return ok ? 1uLL : 0uLL;
+}
+
+BLOOD_ANDROID_EXPORT uint64_t blood_android_storage_read(
+    uint64_t handle, const uint8_t *name, uint64_t name_len, uint8_t *out, uint64_t cap) {
+    BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
+    if (host == NULL) return 0uLL;
+    uint64_t n = blood_android_storage_read_call(host->activity, name, name_len, out, cap);
+    (void)blood_android_unpin(host);
+    return n;
+}
+
 BLOOD_ANDROID_EXPORT uint64_t blood_android_storage_has_folder(uint64_t handle) {
     BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
     if (host == NULL) return 0uLL;

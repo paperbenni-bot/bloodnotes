@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -19,17 +20,20 @@ import java.nio.charset.StandardCharsets;
 
 /*
  * Notes-folder bridge: the user picks one folder with the system document picker (SAF);
- * Bloodnotes stores every notebook as a plain "<slug>-<id>.bnote" JSON file in it. Because
- * the folder is an ordinary shared-storage directory, Syncthing (or any file sync tool) can
- * synchronize it with the desktop build. The tree URI is persisted across launches.
+ * Bloodnotes stores every notebook as a plain "<slug>-<id>.bnote" JSON file in it and keeps
+ * imported PDFs as ordinary "*.pdf" documents in the same folder. Because the folder is an
+ * ordinary shared-storage directory, Syncthing (or any file sync tool) can synchronize it
+ * with the desktop build. The tree URI is persisted across launches.
  */
 public final class StorageBridge {
     private static final String PREFS = "bloodnotes";
     private static final String KEY_TREE = "tree_uri";
     private static final int REQ_PICK = 4107;
+    private static final int REQ_PDF = 4108;
     private static final String EXT = ".bnote";
     private static final int MAX_FILES = 512;
     private static final long MAX_FILE = 16L * 1024L * 1024L;
+    private static final long MAX_PDF = 128L * 1024L * 1024L;
 
     private static Activity activity;
 
@@ -54,17 +58,36 @@ public final class StorageBridge {
         }
     }
 
-    static void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQ_PICK || resultCode != Activity.RESULT_OK || data == null) return;
+    /** Opens the system document picker for one PDF; the chosen file is copied into the folder. */
+    static void pickPdf(Context ctx) {
         Activity a = activity;
-        Uri uri = data.getData();
-        if (a == null || uri == null) return;
+        if (a == null) return;
         try {
-            a.getContentResolver().takePersistableUriPermission(uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/pdf");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            a.startActivityForResult(intent, REQ_PDF);
         } catch (Throwable ignored) {
         }
-        a.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TREE, uri.toString()).apply();
+    }
+
+    static void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (resultCode != Activity.RESULT_OK || data == null) return;
+        Activity a = activity;
+        if (a == null) return;
+        if (requestCode == REQ_PICK) {
+            Uri uri = data.getData();
+            if (uri == null) return;
+            try {
+                a.getContentResolver().takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (Throwable ignored) {
+            }
+            a.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TREE, uri.toString()).apply();
+        } else if (requestCode == REQ_PDF) {
+            copyPickedPdf(a, data.getData());
+        }
     }
 
     private static Uri treeUri(Context ctx) {
@@ -86,7 +109,7 @@ public final class StorageBridge {
         return DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
     }
 
-    private static byte[] readDocument(ContentResolver cr, Uri uri) {
+    private static byte[] readDocument(ContentResolver cr, Uri uri, long limit) {
         InputStream in = null;
         try {
             in = cr.openInputStream(uri);
@@ -97,7 +120,7 @@ public final class StorageBridge {
             int n;
             while ((n = in.read(buf)) > 0) {
                 total += n;
-                if (total > MAX_FILE) return null;
+                if (total > limit) return null;
                 out.write(buf, 0, n);
             }
             return out.toByteArray();
@@ -113,7 +136,7 @@ public final class StorageBridge {
         }
     }
 
-    /** JSON array [{"file": "...", "content": "..."}] for every readable .bnote file. */
+    /** JSON array: .bnote files as {"file","content"}, PDFs as {"file","pdf":true}. */
     static byte[] listNotes(Context ctx) {
         JSONArray arr = new JSONArray();
         Uri tree = treeUri(ctx);
@@ -132,12 +155,18 @@ public final class StorageBridge {
                     String mime = c.getString(2);
                     if (id == null || name == null || mime == null) continue;
                     if (mime.equals(DocumentsContract.Document.MIME_TYPE_DIR)) continue;
-                    if (!name.endsWith(EXT)) continue;
-                    byte[] data = readDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id));
-                    if (data == null) continue;
+                    boolean bnote = name.endsWith(EXT);
+                    boolean pdf = name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
+                    if (!bnote && !pdf) continue;
                     JSONObject o = new JSONObject();
                     o.put("file", name);
-                    o.put("content", new String(data, StandardCharsets.UTF_8));
+                    if (bnote) {
+                        byte[] data = readDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id), MAX_FILE);
+                        if (data == null) continue;
+                        o.put("content", new String(data, StandardCharsets.UTF_8));
+                    } else {
+                        o.put("pdf", true);
+                    }
                     arr.put(o);
                     count++;
                 }
@@ -154,11 +183,48 @@ public final class StorageBridge {
         return arr.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    /** Creates or replaces `<name>` in the chosen folder. */
+    /** Reads any file (a .bnote or .pdf) from the chosen folder by display name. */
+    static byte[] readNote(Context ctx, String name) {
+        Uri tree = treeUri(ctx);
+        if (tree == null || name == null) return null;
+        ContentResolver cr = ctx.getContentResolver();
+        Cursor c = null;
+        try {
+            c = cr.query(childrenUri(tree), new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null);
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0);
+                String nm = c.getString(1);
+                String mime = c.getString(2);
+                if (id == null || nm == null || mime == null) continue;
+                if (mime.equals(DocumentsContract.Document.MIME_TYPE_DIR)) continue;
+                if (name.equals(nm)) {
+                    long limit = name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf") ? MAX_PDF : MAX_FILE;
+                    return readDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id), limit);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Creates or replaces `<name>` (.bnote or .pdf) in the chosen folder. */
     static boolean writeNote(Context ctx, String name, byte[] data) {
         Uri tree = treeUri(ctx);
         if (tree == null || name == null || data == null) return false;
-        if (name.isEmpty() || name.contains("/") || name.contains("\\") || !name.endsWith(EXT)) return false;
+        if (name.isEmpty() || name.contains("/") || name.contains("\\")) return false;
+        boolean bnote = name.endsWith(EXT);
+        boolean pdf = name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
+        if (!bnote && !pdf) return false;
         ContentResolver cr = ctx.getContentResolver();
         Uri target = null;
         Cursor c = null;
@@ -190,7 +256,8 @@ public final class StorageBridge {
         OutputStream os = null;
         try {
             if (target == null) {
-                target = DocumentsContract.createDocument(cr, rootDocument(tree), "application/octet-stream", name);
+                target = DocumentsContract.createDocument(cr, rootDocument(tree),
+                        pdf ? "application/pdf" : "application/octet-stream", name);
             }
             if (target == null) return false;
             os = cr.openOutputStream(target, "wt");
@@ -207,6 +274,83 @@ public final class StorageBridge {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+    }
+
+    private static String displayName(ContentResolver cr, Uri uri) {
+        Cursor c = null;
+        try {
+            c = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String name = c.getString(0);
+                if (name != null && !name.isEmpty()) return name;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return "imported.pdf";
+    }
+
+    private static String uniquePdfName(Context ctx, Uri tree, String raw) {
+        String base = raw;
+        int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+        if (slash >= 0) base = base.substring(slash + 1);
+        if (!base.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) base = base + ".pdf";
+        String stem = base.substring(0, base.length() - 4);
+        java.util.HashSet<String> names = new java.util.HashSet<>();
+        Cursor c = null;
+        try {
+            c = ctx.getContentResolver().query(childrenUri(tree), new String[]{
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+            while (c != null && c.moveToNext()) {
+                String nm = c.getString(0);
+                if (nm != null) names.add(nm);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        String candidate = base;
+        int n = 2;
+        while (names.contains(candidate)) {
+            candidate = stem + " (" + n + ").pdf";
+            n++;
+        }
+        return candidate;
+    }
+
+    /** Copies the PDF chosen in the system picker into the notes folder. */
+    private static void copyPickedPdf(Activity a, Uri src) {
+        if (src == null) return;
+        Uri tree = treeUri(a);
+        if (tree == null) return;
+        try {
+            byte[] data = readDocument(a.getContentResolver(), src, MAX_PDF);
+            if (data == null || data.length == 0) return;
+            String name = uniquePdfName(a, tree, displayName(a.getContentResolver(), src));
+            Uri dst = DocumentsContract.createDocument(a.getContentResolver(), rootDocument(tree),
+                    "application/pdf", name);
+            if (dst == null) return;
+            OutputStream os = a.getContentResolver().openOutputStream(dst, "wt");
+            if (os == null) return;
+            try {
+                os.write(data);
+                os.flush();
+            } finally {
+                os.close();
+            }
+        } catch (Throwable ignored) {
         }
     }
 }

@@ -39,12 +39,17 @@ files are not vendored.
      `ACTION_POINTER_UP` of a non-active pointer returns 0.
 6. **Notes folder bridge (Java `StorageBridge`).**
    - Exported C functions `blood_android_storage_has_folder`, `blood_android_storage_pick`,
-     `blood_android_storage_list` and `blood_android_storage_write` call
+     `blood_android_storage_pick_pdf`, `blood_android_storage_list`,
+     `blood_android_storage_read` and `blood_android_storage_write` call
      `io.github.paperbennibot.bloodnotes.StorageBridge` over JNI. `list` returns a UTF-8 JSON
-     array `[{file, content}]`; `write` creates or replaces one `.bnote` document in the
-     persisted SAF tree.
-   - No Java→C callback is needed: Blood calls `pick_folder`, and the app re-reads the folder
-     when Android delivers `EV_FOCUS` after the picker returns.
+     array (`{"file","content"}` for `.bnote`, `{"file","pdf":true}` for `.pdf`); `read` returns
+     any `.bnote`/`.pdf` document's bytes; `write` creates or replaces one `.bnote` or `.pdf`
+     document in the persisted SAF tree. `pick_pdf` opens `ACTION_OPEN_DOCUMENT` for one PDF
+     and copies it into the folder.
+   - No Java→C callback is needed: Blood calls `pick_folder`/`pick_pdf`, and the app re-reads
+     the folder when Android delivers `EV_FOCUS` after the picker returns.
+   - The APK packages `libpdfium.so` next to `libbloodnotes.so`; `bnpdf` loads it through the
+     normal dynamic linker (`FPDF_LoadMemDocument` works from the bytes StorageBridge returns).
 7. Host C string package names were updated from `io.github.paperbennibot.set` to
    `io.github.paperbennibot.bloodnotes`; the IME helper block is unused (no text fields in
    v0.1) and left dormant.
@@ -55,7 +60,8 @@ files are not vendored.
   `paperbenni-bot/bloodnotes` + `bloodnotes.apk`; background check, APK download and
   `PackageInstaller` install, plus `openUrl`.
 - `StorageBridge.java`: `ACTION_OPEN_DOCUMENT_TREE` picker with persisted read/write permission,
-  `DocumentsContract` listing/reading/writing of `.bnote` files (no AndroidX dependency).
+  `ACTION_OPEN_DOCUMENT` PDF import (copied into the folder), `DocumentsContract`
+  listing/reading/writing of `.bnote` and `.pdf` files (no AndroidX dependency).
 - `BloodnotesActivity.java`: a 20-line `NativeActivity` subclass that calls
   `StorageBridge.attach(this)` in `onCreate` and forwards `onActivityResult`.
 

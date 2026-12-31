@@ -189,6 +189,13 @@ pub fn reset_doc_state(mut s: State) {
     s.redo.clear()
     s.dirty = false
     s.save_requested = false
+    s.save_id = 0u64
+    s.import_pdf_requested = false
+    s.export_requested = false
+    s.notice = ""
+    s.pdf_sig_id = 0u64
+    s.pdf_sig_page = 0u64
+    s.pdf_sig_zoom = -1.0
 }
 
 /// Load a named demo state. `home`/`templates` seed sample notebooks; `editor` opens

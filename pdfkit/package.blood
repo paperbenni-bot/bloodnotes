@@ -1,0 +1,22 @@
+/// PDFium bindings used by Bloodnotes hosts: render PDF page views to RGBA and export a
+/// copy of the original PDF with vector ink path objects added to each page. PDFium is a
+/// prebuilt external library (BSD-3-Clause/Apache-2.0, bblanchon/pdfium-binaries 8244);
+/// the pinned archives are re-hosted as .tar.gz assets on the Bloodnotes deps release.
+Package {
+    name: "bnpdf"
+    version: "0.2.0"
+    caps: []
+    deps: []
+    ffi: Ffi {
+        symbols: ["FPDF*", "bn_pdf_*"]
+        archives: [
+            Archive { target: "linux-x64", url: "https://github.com/paperbenni-bot/bloodnotes/releases/download/deps-pdfium-8244/pdfium-linux-x64.tar.gz", sha256: "7525820f9199dd6ecbb9ee3fe406be66b6dee3c7c89d122d1bdb186f4c51b05f" },
+            Archive { target: "android-arm64", url: "https://github.com/paperbenni-bot/bloodnotes/releases/download/deps-pdfium-8244/pdfium-android-arm64.tar.gz", sha256: "bc8b038ae4612309521b25e99bea854f568fda7e77ce464819ae24830c547a75" },
+        ]
+        common: Link {
+            c_sources: ["shim/bn_pdf_shim.c"]
+            c_flags: ["-std=c23"]
+            libs: ["pdfium"]
+        }
+    }
+}

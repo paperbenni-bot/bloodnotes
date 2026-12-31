@@ -369,6 +369,15 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .RefreshFolder => {
             s.folder_refresh_requested = true
         }
+        .ImportPdf => {
+            s.import_pdf_requested = true
+        }
+        .ExportPdf => {
+            if s.gesture == GESTURE_NONE { s.export_requested = true }
+        }
+        .DismissNotice => {
+            s.notice = ""
+        }
         .CheckUpdate => {
             s.update_dismissed = false
             if s.update_stage == UPDATE_NONE || s.update_stage == UPDATE_FAILED || s.update_stage == UPDATE_UP_TO_DATE {

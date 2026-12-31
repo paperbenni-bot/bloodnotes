@@ -3,23 +3,31 @@
 Handwritten notes that live in **plain files you own**, for Android and Linux, written in
 [Blood](https://github.com/anomalyco/blood) (0.0.28).
 
-Every notebook is one `<slug>-<id>.bnote` JSON file inside a folder you pick. On Android the
-folder is chosen with the system document picker (storage access framework); on Linux it is a
-normal directory (default `~/Bloodnotes`). Point both at a Syncthing folder and your notes sync
-between tablet and desktop without an account or a cloud. Ink is stored as vector strokes, so it
-stays sharp at every zoom level.
+Every notebook is one `<slug>-<id>.bnote` JSON file inside a folder you pick, and every
+imported PDF is an ordinary `*.pdf` file in the same folder. On Android the folder is chosen
+with the system document picker (storage access framework); on Linux it is a normal directory
+(default `~/Bloodnotes`). Point both at a Syncthing folder and your notes sync between tablet
+and desktop without an account or a cloud. Ink is stored as vector strokes, so it stays sharp at
+every zoom level; PDF pages are rendered from the original vector PDF on demand (PDFium) and
+exported as a copy of the original PDF with ink added as real vector path objects.
 
 **Download:** [Android APK](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes.apk)
-· [Linux x86_64 binary](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-linux-x86_64)
+· [Linux x86_64 bundle](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-linux-x86_64.tar.gz)
 · [Releases](https://github.com/paperbenni-bot/bloodnotes/releases)
 · [Continuous build from `main`](https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous)
 · [Website](https://paperbenni-bot.github.io/bloodnotes/)
 
-> **Status: v0.1.0 — first playable prototype.** The ink canvas, folder storage, updater,
-> Android APK and Linux build work and are covered by 15 pure-Blood host tests. PDF import and
-> vector export, share/open-with and lasso are the next milestone (see Roadmap). The Android UI
-> has been compiled and packaged in CI but not yet exercised on a phone by the author; test it
-> on your own tablet and report what breaks.
+Linux bundle: `tar -xzf bloodnotes-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+(the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
+binary, so keep the folder together).
+
+> **Status: v0.2.0 — PDF notebooks land.** v0.2 adds PDF import, vector-sourced PDF page
+> rendering behind ink, and PDF export that keeps the original text/links and adds ink as
+> vector paths. Covered by 17 pure-Blood host tests plus CI APK/Linux builds and PDF smoke
+> checks. The Android UI is compiled and packaged in CI but has not yet been exercised on a
+> phone by the author; test it on your own tablet and report what breaks. Still to come: PDF
+> text search, share sheet, lasso, text boxes, notebook rename/delete, partial eraser,
+> handwriting OCR (see Roadmap).
 
 ## Screenshots
 
@@ -31,6 +39,8 @@ stays sharp at every zoom level.
   <img src="screenshots/zoom.png" width="30%" alt="Zoomed page with vector ink staying sharp">
 </p>
 <p align="center">
+  <img src="screenshots/pdf.png" width="30%" alt="Annotated PDF: highlighter and pen ink over a lecture PDF, exported banner">
+  &nbsp;
   <img src="screenshots/templates.png" width="23%" alt="Template picker: Blank, Ruled, Grid, Dots">
   &nbsp;
   <img src="screenshots/folder.png" width="23%" alt="First-run folder chooser explaining plain .bnote files and Syncthing">
@@ -41,7 +51,7 @@ stays sharp at every zoom level.
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
 the APK (`--demo <state> --headless-render out.png --frames 2`).
 
-## What works in v0.1.0
+## What works in v0.2.0
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
   state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation.
@@ -57,6 +67,15 @@ the APK (`--demo <state> --headless-render out.png --frames 2`).
   folder. Android writes through the persisted SAF tree permission; Linux writes atomically with
   `write_atomic`. Opening the app on the library screen reloads the folder, so edits synced from
   another device appear immediately.
+- **PDF notebooks.** Every `.pdf` in the notes folder that no notebook references yet becomes a
+  PDF-backed notebook (one ink page per PDF page). **Import PDF** copies a PDF into the folder
+  (Android system picker, Linux `zenity` picker or `--import-pdf FILE`). Pages are rendered by
+  PDFium from the vector source for the current zoom/pan viewport (crisp at any zoom, DPIs 2x),
+  with ink drawn above; no rasterized copy replaces the original PDF. **Export** (share icon in
+  the toolbar) writes `<name>-annotated.pdf` beside the notebook: a copy of the original PDF
+  with every stroke added as real PDF path objects (pressure widths per segment for pen,
+  translucent Multiply highlighter), so text stays selectable and links survive. Exported
+  `*-annotated.pdf` files are not auto-imported as notebooks.
 - **Updater.** Same flow as the Set game: GitHub latest release → background download → banner
   with Install; Android uses PackageInstaller, Linux replaces the binary and restarts.
 - **Cross-platform + agent control.** Identical UI on Android and Linux. The Linux binary can
@@ -68,10 +87,13 @@ the APK (`--demo <state> --headless-render out.png --frames 2`).
 - Android: first launch shows **Choose a notes folder**. Pick a folder in shared storage (for
   example one Syncthing manages). The app keeps read/write permission across restarts.
   `Change` in the library footer opens the picker again; returning home reloads the folder.
+  Dropping a `.pdf` into the folder (or tapping the library's PDF button) creates a PDF notebook
+  on the next library reload.
 - Linux: `~/Bloodnotes` by default, or `--folder DIR`.
 - File names are readable slugs plus the notebook id (`lecture-notes-1.bnote`). The file contains
-  the title, template, pages, strokes and samples as JSON. A `.bnote` file copied twice is
-  repaired on load (the duplicate gets a fresh id).
+  the title, template, pages, strokes and samples as JSON; a PDF notebook also stores the PDF
+  file name and page count. A `.bnote` file copied twice is repaired on load (the duplicate
+  gets a fresh id).
 - Sync semantics are last-writer-wins per file, as with any file sync. Don't edit the same
   notebook on two devices at the same moment; Syncthing conflict copies are kept as separate
   files.
@@ -84,9 +106,15 @@ the APK (`--demo <state> --headless-render out.png --frames 2`).
 
 # drive state without a window and print the document JSON
 ./bloodnotes-linux --folder /tmp/notes \
-  --exec "new ruled; title Field notes; tool pen; color 1; size 2;
+  --exec "new ruled; title Field notes; tool pen; color 1; size 1;
           stroke 0.2,0.3,0.6 0.35,0.4,0.8 0.5,0.35,0.5; undo; redo" \
   --save --dump
+
+# import a PDF, write on it, export the annotated copy and render a screenshot
+./bloodnotes-linux --folder /tmp/notes --import-pdf examples/lecture.pdf \
+  --exec "open 0; tool highlighter; color 0; stroke 0.07,0.26,0.5 0.3,0.26,0.5;
+          tool pen; color 1; stroke 0.1,0.35,0.5 0.4,0.35,0.7" \
+  --save --export-pdf --headless-render pdf.png --frames 2
 ```
 
 Commands (`;` or newline separated): `demo <home|editor|highlight|eraser|zoom|page2|grid|dots|templates|empty|folder>`,
@@ -94,41 +122,46 @@ Commands (`;` or newline separated): `demo <home|editor|highlight|eraser|zoom|pa
 `page <n>`, `prev-page`, `next-page`, `add-page`, `tool <pen|highlighter|eraser>`,
 `color <i>`, `size <0|1|2>`, `zoom <f>`, `pan <x> <y>`, `undo`, `redo`,
 `stroke x,y,p x,y,p ...` (normalized page coordinates + pressure), `erase <x,y>`.
-`--save` writes the changed notebook to the folder; `--dump` prints the in-memory document JSON.
+`--save` writes the changed notebook to the folder; `--export-pdf` writes the annotated PDF;
+`--dump` prints the in-memory document JSON. `--import-pdf FILE` copies a PDF into the folder
+and creates its notebook on load.
 
 ## Roadmap
 
-- **v0.2:** PDF import into the folder, PDF pages rendered server-side-free from vector tiles,
-  ink over PDFs, export with ink preserved as vectors; share/open-with; lasso selection; text
-  boxes; notebook rename/delete; partial-stroke eraser.
-- **Later:** images, bookmarks/outlines in the library, OCR/handwriting search, shapes, tape,
-  audio, optional infinite canvas. (The original brief also lists outlines; PDF outlines need
-  the PDF milestone.)
+- **v0.3:** PDF text search (PDFium text API) with jump-to-page; share sheet on Android;
+  lasso selection; text boxes; notebook rename/delete; partial-stroke eraser; PDF outlines.
+- **Later:** images, handwriting OCR, shapes, tape, audio, optional infinite canvas.
 
 ## How it is built
 
 ```
 core/                 bncore — pure Blood model, ink state machine, geometry, UI, demos, agent
-  model.blood         Page/Stroke/Notebook/Doc, templates, .bnote JSON, folder-library helpers
-  state.blood         State, Msg, versions, runtime flags
+  model.blood         Page/Stroke/Notebook/Doc, templates, .bnote JSON, folder/PDF helpers
+  state.blood         State, Msg, versions, runtime flags (PDF camera signature, notices)
   update.blood        on(State, Msg, Cmds): drawing, erasing, undo/redo, pages, zoom/pan
   layout.blood        fit/zoom/pan geometry and pressure→width
   theme.blood         light paper-first colours and ink alphas
-  draw.blood          all screens: library, templates, editor, canvas batches, toolbar
+  draw.blood          all screens: library, templates, editor, canvas batches, toolbar, PDF bg
   demo.blood          seeded sample notes and named demo states
   agent.blood         text command language over the same state
   icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
-  core_tests.blood    15 host tests
+  core_tests.blood    17 host tests
+pdfkit/               bnpdf — PDFium bindings (FFI): render viewport → RGBA, export vector ink
+  pdf.blood           FFI declarations, render_view (matrix + white compositing), export_doc
+  shim/bn_pdf_shim.c  tiny C shim: in-memory FPDF_SaveAsCopy + Multiply blend helper
+  package.blood       pinned PDFium 8244 archives (linux-x64, android-arm64)
 app/                  bn_android — NativeActivity cdylib
-  main.blood          AndroidApp.h exports, folder save/load via AndroidStorageHost, updater
+  main.blood          AndroidApp.h exports, folder/PDF load + save, PDF render/export, updater
   android/host/       vendored Blood 0.0.28 C23 host + local patches (HOST_PATCH.md)
   android/java/       UpdateBridge/UpdateReceiver (copied from Set) and StorageBridge/
-                      BloodnotesActivity (SAF folder picker + .bnote file read/write)
-linux/                bn_linux — desktop window, folder load/save, updater, agent CLI
+                      BloodnotesActivity (SAF folder/PDF picker, .bnote/.pdf read/write)
+linux/                bn_linux — desktop window, folder/PDF load + save, PDF render/export,
+                      updater, agent CLI
 site/                 VitePress website
 tools/icons/          build-time Lucide → base64 alpha masks (pkg/svg)
-scripts/              build-apk.sh, build-site.sh, linux-clang (wgpu-native wrapper)
-.github/workflows/    CI: test → APK + Linux + site → continuous/tag release → Pages
+examples/             lecture.typ + lecture.pdf sample used in screenshots and CI
+scripts/              build-linux.sh, build-apk.sh, build-site.sh, linux-clang
+.github/workflows/    CI: test → APK + Linux bundle + site → continuous/tag release → Pages
 ```
 
 - **Blood side.** The UI is `bn.draw(State, ui.View<Msg>)` and `bn.on(State, Msg, ui.Cmds<Msg>)`
@@ -145,8 +178,17 @@ scripts/              build-apk.sh, build-site.sh, linux-clang (wgpu-native wrap
   `ACTION_OPEN_DOCUMENT_TREE`, `DocumentsContract` file reads/writes, persisted tree URI) and a
   20-line `BloodnotesActivity` subclass that forwards the picker result. Everything else —
   model, UI, ink, storage format, updater UI, agent — is Blood.
+- **PDF side.** `pdfkit` (`bnpdf`) binds PDFium 8244 (BSD/Apache; pinned prebuilt archives
+  per target, re-hosted under the `deps-pdfium-8244` prerelease). `render_view` maps the
+  camera (notebook/page/zoom/pan/viewport) through `FPDF_RenderPageBitmapWithMatrix` into a
+  transparent RGBA buffer, composites the page rect over white and swaps BGRA→RGBA; hosts
+  upload it as one texture and re-render only when the camera signature changes. `export_doc`
+  creates PDF path objects per stroke (`FPDFPageObj_CreateNewPath`, width/cap/colour, Multiply
+  for highlighter), inserts them into the pages, regenerates content and saves a copy through
+  a small C shim that wraps `FPDF_SaveAsCopy` into an in-memory buffer.
 - **Linux side.** `ui.Window.open` + wgpu-native Vulkan; updater worker in `pkg/http` +
-  `pkg/tls`; headless renders via `--headless-render`.
+  `pkg/tls`; headless renders via `--headless-render`. The release bundle ships
+  `libpdfium.so` next to the binary (patched rpath `$ORIGIN`).
 
 ## Build from source
 
@@ -155,18 +197,19 @@ Needs Blood 0.0.28 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 15 tests
+blood test                                   # 17 tests
 
-# Linux window
-BLOOD_CC="$PWD/scripts/linux-clang" blood build bnlinux.main -o build/bloodnotes-linux
+# Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
+# or run with LD_LIBRARY_PATH=$PWD/build)
+./scripts/build-linux.sh
 
-# Linux APK-on-phone companion: build the arm64 APK (needs Android SDK 34, build-tools 35,
-# NDK r27+, JDK)
+# Android arm64 APK (needs Android SDK 34, build-tools 35, NDK r27+, JDK; bundles
+# libpdfium.so for android-arm64)
 ANDROID_HOME=... ANDROID_NDK_HOME=... ./scripts/build-apk.sh   # -> build/bloodnotes.apk
 
 # screenshots (needs Vulkan; lavapipe works headless)
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
-  ./build/bloodnotes-linux --demo editor --headless-render editor.png --frames 2
+  LD_LIBRARY_PATH=build ./build/bloodnotes-linux --demo editor --headless-render editor.png --frames 2
 ```
 
 Generating icons (only needed when changing the Lucide set):
@@ -179,5 +222,7 @@ blood run gen_icons.main > core/icon_masks.blood
 
 MIT (see `LICENSE`). Icons are [Lucide](https://lucide.dev) (ISC, `third_party/lucide/LICENSE`),
 rasterised at build time. Android text and the C23 host are from Blood (MIT, see
-`app/android/BLOOD-LICENSE`). `pkg/ui`, `pkg/motion`, `pkg/image`, `pkg/svg`, `pkg/http`,
-`pkg/tls` come from the Blood repository.
+`app/android/BLOOD-LICENSE`). PDF rendering/export uses PDFium 8244 binaries from
+[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) (BSD-3-Clause /
+Apache-2.0, LICENSE inside the archive). `pkg/ui`, `pkg/motion`, `pkg/image`, `pkg/svg`,
+`pkg/http`, `pkg/tls` come from the Blood repository.

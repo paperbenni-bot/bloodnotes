@@ -84,7 +84,7 @@ jobs:
           cp build/bloodnotes.apk dist/bloodnotes.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/bloodnotes.apk | head -3
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging dist/bloodnotes.apk | grep -E "package:|launchable-activity" | head -3
-          unzip -l dist/bloodnotes.apk | grep -E "libbloodnotes.so|classes.dex"
+          unzip -l dist/bloodnotes.apk | grep -E "libbloodnotes.so|libpdfium.so|classes.dex"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
@@ -105,7 +105,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang-19 libharfbuzz-dev libfreetype-dev libfontconfig1-dev \
             libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
-            libdbus-1-dev libx11-dev mesa-vulkan-drivers
+            libdbus-1-dev libx11-dev mesa-vulkan-drivers patchelf poppler-utils
           clang-19 --version | head -1
 
       - name: Install wgpu-native v29.0.1.1 (static archive)
@@ -133,13 +133,17 @@ jobs:
         run: |
           blood pkg fetch
           mkdir -p dist
-          BLOOD_CC="$PWD/scripts/linux-clang" blood build bnlinux.main -o dist/bloodnotes-linux-x86_64
+          ./scripts/build-linux.sh
+          cp build/bloodnotes-linux dist/bloodnotes-linux-x86_64
+          cp build/libpdfium.so dist/libpdfium.so
           chmod +x dist/bloodnotes-linux-x86_64
           if ldd dist/bloodnotes-linux-x86_64 | grep -q libwgpu_native; then
             echo "Linux binary still depends on libwgpu_native.so" >&2
             exit 1
           fi
+          ldd dist/bloodnotes-linux-x86_64 | grep -E "pdfium|not found" || true
           file dist/bloodnotes-linux-x86_64
+          tar -czf dist/bloodnotes-linux-x86_64.tar.gz -C dist bloodnotes-linux-x86_64 libpdfium.so
 
       - name: Smoke-test headless render and agent folder storage
         run: |
@@ -156,6 +160,18 @@ jobs:
           ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/notes" --exec "open 0; zoom 1.5; pan 20,-30" \
             --headless-render zoomed.png --frames 2
           test -s zoomed.png
+          mkdir -p "$RUNNER_TEMP/pdfnotes"
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/pdfnotes" --import-pdf examples/lecture.pdf \
+            --exec "open 0; tool pen; color 1; stroke 0.1,0.1,0.5 0.2,0.15,0.8" \
+            --save --export-pdf --headless-render pdf.png --frames 2
+          test -s pdf.png
+          test -f "$RUNNER_TEMP/pdfnotes/lecture-1.bnote"
+          test -f "$RUNNER_TEMP/pdfnotes/lecture-1-annotated.pdf"
+          head -c 5 "$RUNNER_TEMP/pdfnotes/lecture-1-annotated.pdf" | grep -q '%PDF-'
+          pdftotext "$RUNNER_TEMP/pdfnotes/lecture-1-annotated.pdf" - | grep -q 'Lecture 04'
+          # exported annotated copies must not turn into notebooks on reload
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/pdfnotes" --dump > reload.json
+          test "$(python3 -c 'import json;print(len(json.load(open("reload.json"))["notebooks"]))')" = "1"
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v7
@@ -242,12 +258,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           chmod +x dist/bloodnotes-linux-x86_64
-          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and Linux x86_64 binary."
+          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and Linux x86_64 bundle (binary + libpdfium.so)."
+          assets="dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 dist/libpdfium.so dist/bloodnotes-linux-x86_64.tar.gz"
           if gh release view continuous >/dev/null 2>&1; then
-            gh release upload continuous dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 --clobber
+            gh release upload continuous $assets --clobber
             gh release edit continuous --notes "$notes"
           else
-            gh release create continuous dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 \
+            gh release create continuous $assets \
               --prerelease --target "$GITHUB_SHA" \
               --title "Continuous build" --notes "$notes"
           fi
@@ -260,9 +277,10 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           chmod +x dist/bloodnotes-linux-x86_64
+          assets="dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 dist/libpdfium.so dist/bloodnotes-linux-x86_64.tar.gz"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 --clobber
+            gh release upload "$tag" $assets --clobber
           else
-            gh release create "$tag" dist/bloodnotes.apk dist/bloodnotes-linux-x86_64 \
+            gh release create "$tag" $assets \
               --title "Bloodnotes $tag" --generate-notes
           fi
