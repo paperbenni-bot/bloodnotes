@@ -21,9 +21,14 @@ Linux bundle: `tar -xzf bloodnotes-linux-x86_64.tar.gz && ./bloodnotes-linux-x86
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.2.0 — PDF notebooks land.** v0.2 adds PDF import, vector-sourced PDF page
-> rendering behind ink, and PDF export that keeps the original text/links and adds ink as
-> vector paths. Covered by 17 pure-Blood host tests plus CI APK/Linux builds and PDF smoke
+> **Status: v0.2.1 — Android polish + gestures.** v0.2 added PDF import, vector-sourced PDF
+> page rendering behind ink, and PDF export that keeps the original text/links and adds ink as
+> vector paths. v0.2.1 fixes the first round of on-device feedback: light status-bar/clock
+> icons on the light theme, safe-area-aware banners below the notch/clock, compact top bar
+> with a vertically centred page pill and no page/zoom overlap, shorter bottom toolbar, PDF
+> pages rendered at the exact physical display resolution, a fixed horizontal PDF offset that
+> cut off the left edge, and two-finger pan/pinch zoom (vertical two-finger swipe turns pages
+> at fit zoom). Covered by 20 pure-Blood host tests plus CI APK/Linux builds and PDF smoke
 > checks. The Android UI is compiled and packaged in CI but has not yet been exercised on a
 > phone by the author; test it on your own tablet and report what breaks. Still to come: PDF
 > text search, share sheet, lasso, text boxes, notebook rename/delete, partial eraser,
@@ -51,7 +56,7 @@ binary, so keep the folder together).
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
 the APK (`--demo <state> --headless-render out.png --frames 2`).
 
-## What works in v0.2.0
+## What works in v0.2.1
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
   state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation.
@@ -145,7 +150,7 @@ core/                 bncore — pure Blood model, ink state machine, geometry, 
   demo.blood          seeded sample notes and named demo states
   agent.blood         text command language over the same state
   icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
-  core_tests.blood    17 host tests
+  core_tests.blood    20 host tests
 pdfkit/               bnpdf — PDFium bindings (FFI): render viewport → RGBA, export vector ink
   pdf.blood           FFI declarations, render_view (matrix + white compositing), export_doc
   shim/bn_pdf_shim.c  tiny C shim: in-memory FPDF_SaveAsCopy + Multiply blend helper
@@ -197,7 +202,7 @@ Needs Blood 0.0.28 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 17 tests
+blood test                                   # 20 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)

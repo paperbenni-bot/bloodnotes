@@ -188,6 +188,30 @@ pub fn fire(mut s: State, move msg: Msg) {
     let _ = on(mut s, move msg, ui.Cmds.new<Msg>())
 }
 
+/// Two-finger pinch zoom around the canvas centre; keeps the zoomed page under the fingers
+/// by scaling pan with the zoom ratio.
+pub fn gesture_zoom(mut s: State, ratio: f32) {
+    if s.screen != SCREEN_EDITOR || s.gesture == GESTURE_DRAW { return }
+    if !std.f32.is_finite(ratio) || ratio <= 0.0 { return }
+    let old = s.zoom
+    let z = std.num.clamp<f32>(old * ratio, ZOOM_MIN, ZOOM_MAX)
+    let r = z / old
+    s.zoom = z
+    s.pan_x *= r
+    s.pan_y *= r
+    if z <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+}
+
+/// Two-finger drag pans the zoomed page by a screen-point delta.
+pub fn gesture_pan(mut s: State, dx: f32, dy: f32) {
+    if s.screen != SCREEN_EDITOR || s.gesture == GESTURE_DRAW { return }
+    if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
+    s.pan_x += dx
+    s.pan_y += dy
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+}
+
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .NewNotebook => {
@@ -242,20 +266,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .ZoomIn => {
             if s.gesture == GESTURE_NONE {
-                s.zoom = std.num.min<f32>(ZOOM_MAX, s.zoom * 1.25)
-                let aw = s.view_w
-                let ah = canvas_area_h(s)
-                if s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
-                clamp_pan(mut s, aw, ah)
+                gesture_zoom(mut s, 1.25)
             }
         }
         .ZoomOut => {
             if s.gesture == GESTURE_NONE {
-                s.zoom = std.num.max<f32>(ZOOM_MIN, s.zoom / 1.25)
-                let aw = s.view_w
-                let ah = canvas_area_h(s)
-                if s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
-                clamp_pan(mut s, aw, ah)
+                gesture_zoom(mut s, 0.8)
             }
         }
         .ZoomReset => {
@@ -296,6 +312,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.gesture = GESTURE_PAN
                 s.pan_last_x = x
                 s.pan_last_y = y
+                s.gesture_accum_y = 0.0
                 return move cmds
             }
             if s.page_slot() is .None { return move cmds }

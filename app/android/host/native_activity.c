@@ -56,6 +56,9 @@
 // `a` is the top inset (status bar / display cutout), `b` the bottom inset
 // (navigation bar / gesture area). `setapp.blood_android_event` handles kind 200.
 #define BLOOD_ANDROID_EV_INSETS             200u
+#define BLOOD_ANDROID_EV_METRICS            205u
+#define BLOOD_ANDROID_EV_GESTURE_PAN        206u
+#define BLOOD_ANDROID_EV_GESTURE_ZOOM       207u
 // App-defined wire event: updater status from the Java host shim. `a` = stage
 // (1 downloading, 2 ready, 3 failed) and the text payload is the release tag.
 // `setapp.blood_android_event` handles kind 201.
@@ -129,6 +132,13 @@ typedef struct BloodAndroidHost {
     uint32_t                    height_px;
     float                       scale;
     int32_t                     active_pointer_id;
+    // Two-finger gesture tracking: active when two finger pointers are down together.
+    bool                        pinch_active;
+    int32_t                     pinch_id0;
+    int32_t                     pinch_id1;
+    float                       pinch_cx_dp;
+    float                       pinch_cy_dp;
+    float                       pinch_span_dp;
     float                       origin_x_dp;
     float                       origin_y_dp;
     float                       previous_y_dp;
@@ -738,6 +748,105 @@ static void blood_android_jni_read_inset(
     if (value > *out) *out = value;
 }
 
+// Reads API 30+ WindowInsets.getInsets(typeMask) into max-merged pixel insets.
+static void blood_android_jni_read_insets_type(
+    JNIEnv *env, jobject insets, jint type_mask, jint *left, jint *top, jint *right, jint *bottom) {
+    jmethodID method = blood_android_jni_method(
+        env, insets, "getInsets", "(I)Landroid/graphics/Insets;");
+    if (method == NULL) return;
+    jobject gi = (*env)->CallObjectMethod(env, insets, method, type_mask);
+    if (blood_android_jni_clear_exception(env) || gi == NULL) {
+        blood_android_jni_delete_local(env, gi);
+        return;
+    }
+    jclass gcls = (*env)->GetObjectClass(env, gi);
+    if (!blood_android_jni_clear_exception(env) && gcls != NULL) {
+        jfieldID fl = (*env)->GetFieldID(env, gcls, "left", "I");
+        jfieldID ft = (*env)->GetFieldID(env, gcls, "top", "I");
+        jfieldID fr = (*env)->GetFieldID(env, gcls, "right", "I");
+        jfieldID fb = (*env)->GetFieldID(env, gcls, "bottom", "I");
+        if (!blood_android_jni_clear_exception(env) && fl && ft && fr && fb) {
+            jint l = (*env)->GetIntField(env, gi, fl);
+            jint t = (*env)->GetIntField(env, gi, ft);
+            jint r = (*env)->GetIntField(env, gi, fr);
+            jint b = (*env)->GetIntField(env, gi, fb);
+            if (l > *left) *left = l;
+            if (t > *top) *top = t;
+            if (r > *right) *right = r;
+            if (b > *bottom) *bottom = b;
+        }
+    }
+    blood_android_jni_delete_local(env, gcls);
+    blood_android_jni_delete_local(env, gi);
+}
+
+// Applies the light, edge-to-edge system bar treatment: transparent status/navigation bars
+// with dark icons (the app background is light), and content laid out behind the bars so
+// the dispatched insets are authoritative on every Android version.
+static void blood_android_apply_system_bars(ANativeActivity *activity) {
+    if (activity == NULL || activity->clazz == NULL) return;
+    bool attached = false;
+    JNIEnv *env = blood_android_jni_env(activity, &attached);
+    if (env == NULL) return;
+    jobject window = NULL;
+    jobject decor = NULL;
+    jobject controller = NULL;
+    jmethodID method = blood_android_jni_method(env, activity->clazz, "getWindow", "()Landroid/view/Window;");
+    if (method == NULL) goto done;
+    window = (*env)->CallObjectMethod(env, activity->clazz, method);
+    if (blood_android_jni_clear_exception(env) || window == NULL) goto done;
+    method = blood_android_jni_method(env, window, "getDecorView", "()Landroid/view/View;");
+    if (method == NULL) goto done;
+    decor = (*env)->CallObjectMethod(env, window, method);
+    if (blood_android_jni_clear_exception(env)) decor = NULL;
+    // Transparent bars (ignored on Android 15+ where edge-to-edge is always on).
+    method = blood_android_jni_method(env, window, "setStatusBarColor", "(I)V");
+    if (method != NULL) {
+        (*env)->CallVoidMethod(env, window, method, (jint)0);
+        (void)blood_android_jni_clear_exception(env);
+    }
+    method = blood_android_jni_method(env, window, "setNavigationBarColor", "(I)V");
+    if (method != NULL) {
+        (*env)->CallVoidMethod(env, window, method, (jint)0);
+        (void)blood_android_jni_clear_exception(env);
+    }
+    bool modern = false;
+    method = blood_android_jni_method(env, window, "setDecorFitsSystemWindows", "(Z)V");
+    if (method != NULL) {
+        (*env)->CallVoidMethod(env, window, method, (jboolean)JNI_FALSE);
+        if (!blood_android_jni_clear_exception(env)) modern = true;
+    }
+    method = blood_android_jni_method(env, window, "getInsetsController", "()Landroid/view/WindowInsetsController;");
+    if (method != NULL) {
+        controller = (*env)->CallObjectMethod(env, window, method);
+        if (!blood_android_jni_clear_exception(env) && controller != NULL) {
+            jmethodID appear = blood_android_jni_method(
+                env, controller, "setSystemBarsAppearance", "(II)V");
+            if (appear != NULL) {
+                // APPEARANCE_LIGHT_STATUS_BARS (8) | APPEARANCE_LIGHT_NAVIGATION_BARS (16)
+                (*env)->CallVoidMethod(env, controller, appear, (jint)24, (jint)24);
+                if (!blood_android_jni_clear_exception(env)) modern = true;
+            }
+        }
+    }
+    if (!modern && decor != NULL) {
+        // Legacy path: layout behind both bars + dark status/navigation icons.
+        method = blood_android_jni_method(env, decor, "setSystemUiVisibility", "(I)V");
+        if (method != NULL) {
+            (*env)->CallVoidMethod(env, decor, method, (jint)0x2710);
+            (void)blood_android_jni_clear_exception(env);
+        }
+    }
+done:
+    blood_android_jni_delete_local(env, controller);
+    blood_android_jni_delete_local(env, decor);
+    blood_android_jni_delete_local(env, window);
+    if (attached) {
+        JavaVM *vm = activity->vm;
+        if (vm != NULL) (void)(*vm)->DetachCurrentThread(vm);
+    }
+}
+
 // Reads the current safe-area insets in physical pixels: the larger of the system bar
 // inset and the display cutout (notch / punch hole) inset on each edge, including the
 // left/right edges used when the phone is in landscape. API 28+ (minSdk 28).
@@ -775,6 +884,8 @@ static bool blood_android_read_insets_px(ANativeActivity *activity, jint *top_px
     blood_android_jni_read_inset(env, insets, "getSystemWindowInsetBottom", "()I", bottom_px);
     blood_android_jni_read_inset(env, insets, "getSystemWindowInsetLeft", "()I", left_px);
     blood_android_jni_read_inset(env, insets, "getSystemWindowInsetRight", "()I", right_px);
+    // API 30+: systemBars() (1 | 2) plus displayCutout() (1 << 7 = 128).
+    blood_android_jni_read_insets_type(env, insets, 131, left_px, top_px, right_px, bottom_px);
     method = blood_android_jni_method(
         env, insets, "getDisplayCutout", "()Landroid/view/DisplayCutout;");
     if (method != NULL) {
@@ -2005,6 +2116,17 @@ static void blood_android_configure_window_pinned(BloodAndroidHost *host, bool f
             NULL,
             0,
             true);
+        blood_android_apply_system_bars(host->activity);
+        (void)blood_android_dispatch_pinned(
+            host,
+            BLOOD_ANDROID_EV_METRICS,
+            0u,
+            (int32_t)(scale * 1000.0f + 0.5f),
+            0,
+            blood_android_mono_ns(),
+            NULL,
+            0,
+            true);
         (void)blood_android_dispatch_insets(host);
     }
     ANativeWindow_release(win);
@@ -2494,6 +2616,27 @@ static void blood_android_dispatch_pointer_sample(
         host, 204u, (uint32_t)tool, fixed, tool, now_ns, NULL, 0, false);
 }
 
+static bool blood_android_pinch_geometry(
+    const AInputEvent *ev, int32_t id0, int32_t id1, float scale,
+    float *cx_dp, float *cy_dp, float *span_dp) {
+    size_t i0 = 0, i1 = 0;
+    size_t count = AMotionEvent_getPointerCount(ev);
+    bool found0 = false, found1 = false;
+    for (size_t i = 0; i < count; i++) {
+        int32_t id = AMotionEvent_getPointerId(ev, i);
+        if (id == id0) { i0 = i; found0 = true; }
+        if (id == id1) { i1 = i; found1 = true; }
+    }
+    if (!found0 || !found1) return false;
+    float x0 = AMotionEvent_getX(ev, i0) / scale, y0 = AMotionEvent_getY(ev, i0) / scale;
+    float x1 = AMotionEvent_getX(ev, i1) / scale, y1 = AMotionEvent_getY(ev, i1) / scale;
+    *cx_dp = (x0 + x1) * 0.5f;
+    *cy_dp = (y0 + y1) * 0.5f;
+    float dx = x1 - x0, dy = y1 - y0;
+    *span_dp = sqrtf(dx * dx + dy * dy);
+    return true;
+}
+
 static int blood_android_handle_motion(
     BloodAndroidHost *host,
     uint64_t token,
@@ -2509,6 +2652,7 @@ static int blood_android_handle_motion(
     switch (action) {
         case AMOTION_EVENT_ACTION_DOWN: {
             if (count == 0) return 0;
+            host->pinch_active = false;
             if (AMotionEvent_getToolType(ev, 0) == AMOTION_EVENT_TOOL_TYPE_PALM) return 0;
             float x_dp = AMotionEvent_getX(ev, 0) / scale;
             float y_dp = AMotionEvent_getY(ev, 0) / scale;
@@ -2542,14 +2686,48 @@ static int blood_android_handle_motion(
             if (idx >= count) return 0;
             int32_t tool = AMotionEvent_getToolType(ev, idx);
             bool incoming_stylus = tool == AMOTION_EVENT_TOOL_TYPE_STYLUS || tool == AMOTION_EVENT_TOOL_TYPE_ERASER;
-            if (!incoming_stylus) return 0;
             int32_t cur_tool = -1;
             size_t cur_idx = 0;
+            bool cur_found = false;
             if (host->active_pointer_id >= 0 &&
                 blood_android_find_pointer(ev, count, host->active_pointer_id, &cur_idx)) {
                 cur_tool = AMotionEvent_getToolType(ev, cur_idx);
+                cur_found = true;
             }
             bool cur_stylus = cur_tool == AMOTION_EVENT_TOOL_TYPE_STYLUS || cur_tool == AMOTION_EVENT_TOOL_TYPE_ERASER;
+            if (!incoming_stylus) {
+                // A second (or later) finger while a finger already owns the touch: cancel the
+                // single-finger gesture and start two-finger pan/zoom tracking.
+                if (host->pinch_active) return 1;
+                if (tool != AMOTION_EVENT_TOOL_TYPE_FINGER) return 0;
+                if (!cur_found || cur_stylus) return 0;
+                int32_t id0 = host->active_pointer_id;
+                int32_t id1 = AMotionEvent_getPointerId(ev, idx);
+                float cx = 0.0f, cy = 0.0f, span = 0.0f;
+                if (!blood_android_pinch_geometry(ev, id0, id1, scale, &cx, &cy, &span)) return 0;
+                int32_t ox = blood_android_fixed16_dp(host->origin_x_dp);
+                int32_t oy = blood_android_fixed16_dp(host->origin_y_dp);
+                blood_android_reset_pointer(host);
+                if (!blood_android_dispatch_pinned(
+                        host, BLOOD_ANDROID_EV_BLUR, 0u, ox, oy, now_ns, NULL, 0, false)) {
+                    return 1;
+                }
+                host->pinch_active = true;
+                host->pinch_id0 = id0;
+                host->pinch_id1 = id1;
+                host->pinch_cx_dp = cx;
+                host->pinch_cy_dp = cy;
+                host->pinch_span_dp = span;
+                return 1;
+            }
+            if (host->pinch_active) {
+                // Stylus arriving during a two-finger gesture: end the gesture, let stylus win.
+                host->pinch_active = false;
+                int32_t ox = 0, oy = 0;
+                blood_android_reset_pointer(host);
+                (void)blood_android_dispatch_pinned(
+                    host, BLOOD_ANDROID_EV_BLUR, 0u, ox, oy, now_ns, NULL, 0, false);
+            }
             if (cur_stylus) return 0;
             // A finger or palm went down first: cancel that gesture and let the stylus own the touch.
             if (host->active_pointer_id >= 0) {
@@ -2580,6 +2758,32 @@ static int blood_android_handle_motion(
             return 1;
         }
         case AMOTION_EVENT_ACTION_MOVE: {
+            if (host->pinch_active) {
+                float cx = 0.0f, cy = 0.0f, span = 0.0f;
+                if (!blood_android_pinch_geometry(ev, host->pinch_id0, host->pinch_id1, scale, &cx, &cy, &span)) return 1;
+                float dx = cx - host->pinch_cx_dp;
+                float dy = cy - host->pinch_cy_dp;
+                int32_t dx_fixed = blood_android_fixed16_dp(dx);
+                int32_t dy_fixed = blood_android_fixed16_dp(dy);
+                if (dx_fixed != 0 || dy_fixed != 0) {
+                    (void)blood_android_dispatch_pinned(
+                        host, BLOOD_ANDROID_EV_GESTURE_PAN, 0u, dx_fixed, dy_fixed, now_ns, NULL, 0, false);
+                }
+                if (host->pinch_span_dp > 0.5f && span > 0.5f) {
+                    float ratio = span / host->pinch_span_dp;
+                    if (ratio < 0.5f) ratio = 0.5f;
+                    if (ratio > 2.0f) ratio = 2.0f;
+                    int32_t ratio_fixed = (int32_t)(ratio * 4096.0f + 0.5f);
+                    if (ratio_fixed != 4096) {
+                        (void)blood_android_dispatch_pinned(
+                            host, BLOOD_ANDROID_EV_GESTURE_ZOOM, 0u, ratio_fixed, 0, now_ns, NULL, 0, false);
+                    }
+                }
+                host->pinch_cx_dp = cx;
+                host->pinch_cy_dp = cy;
+                host->pinch_span_dp = span;
+                return 1;
+            }
             int32_t ptr_id = host->active_pointer_id;
             if (ptr_id < 0) return 0;
             size_t idx = 0;
@@ -2594,6 +2798,15 @@ static int blood_android_handle_motion(
         case AMOTION_EVENT_ACTION_POINTER_UP: {
             size_t idx = (size_t)((raw_action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >>
                                   AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+            if (host->pinch_active) {
+                if (action == AMOTION_EVENT_ACTION_UP || idx >= count ||
+                    AMotionEvent_getPointerId(ev, idx) == host->pinch_id0 ||
+                    AMotionEvent_getPointerId(ev, idx) == host->pinch_id1) {
+                    host->pinch_active = false;
+                    blood_android_reset_pointer(host);
+                }
+                return 1;
+            }
             if (idx >= count) {
                 if (action == AMOTION_EVENT_ACTION_UP) blood_android_reset_pointer(host);
                 return 0;
@@ -2645,6 +2858,11 @@ static int blood_android_handle_motion(
             return 1;
         }
         case AMOTION_EVENT_ACTION_CANCEL: {
+            if (host->pinch_active) {
+                host->pinch_active = false;
+                blood_android_reset_pointer(host);
+                return 1;
+            }
             int32_t ox = blood_android_fixed16_dp(host->origin_x_dp);
             int32_t oy = blood_android_fixed16_dp(host->origin_y_dp);
             blood_android_reset_pointer(host);

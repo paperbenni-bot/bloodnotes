@@ -55,7 +55,8 @@ features:
 
 ## Status
 
-v0.2.0: ink canvas, templates, plain-folder storage, Syncthing sync, PDF import + vector-sourced
-page rendering + vector-ink PDF export, updater, Android APK and Linux bundle. Next: PDF text
-search, share sheet, lasso, text boxes, notebook rename/delete — see the [guide](/guide) for
-details, agent commands and the roadmap.
+v0.2.1: ink canvas, templates, plain-folder storage, Syncthing sync, PDF import + vector-sourced
+page rendering + vector-ink PDF export, updater, Android APK and Linux bundle. v0.2.1 adds
+two-finger pan/pinch zoom, physical-resolution PDF rendering, a compact non-overlapping top bar,
+a shorter toolbar, and light-theme-safe status bar/inset handling. Next: PDF text search, share
+sheet, lasso, text boxes, notebook rename/delete — see the [guide](/guide).

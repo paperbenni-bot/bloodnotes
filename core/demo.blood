@@ -196,6 +196,8 @@ pub fn reset_doc_state(mut s: State) {
     s.pdf_sig_id = 0u64
     s.pdf_sig_page = 0u64
     s.pdf_sig_zoom = -1.0
+    s.pdf_sig_dpr = 0.0
+    s.gesture_accum_y = 0.0
 }
 
 /// Load a named demo state. `home`/`templates` seed sample notebooks; `editor` opens

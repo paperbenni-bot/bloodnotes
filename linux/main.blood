@@ -104,14 +104,14 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return }
     let aw = s.view_w
     let ah = bn.canvas_area_h(s)
+    let dpr = if s.display_scale > 0.0 { s.display_scale } else { 1.0 }
     if s.pdf_sig_id == nb.id && s.pdf_sig_page == pi && s.pdf_sig_zoom == s.zoom
         && s.pdf_sig_pan_x == s.pan_x && s.pdf_sig_pan_y == s.pan_y
-        && s.pdf_sig_aw == aw && s.pdf_sig_ah == ah {
+        && s.pdf_sig_aw == aw && s.pdf_sig_ah == ah && s.pdf_sig_dpr == dpr {
         return
     }
     let path = std.path.join(s.notes_path, nb.pdf)
     let data = try { std.sys.Fs.read_regular_bounded(path, 128u64 * 1024u64 * 1024u64)? } catch { std.sys.IoError { .. } => return }
-    let dpr: f32 = 2.0
     let ow = std.num.max<f32>(1.0, std.f32.round(aw * dpr)).to_u32()
     let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()
     let buf = Vec.filled<u8>(ow.to_u64() * oh.to_u64() * 4u64, 0u8)
@@ -128,6 +128,7 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
     s.pdf_sig_pan_y = s.pan_y
     s.pdf_sig_aw = aw
     s.pdf_sig_ah = ah
+    s.pdf_sig_dpr = dpr
 }
 
 /// Exports a copy of the open notebook's PDF with all ink as vector path objects into the
@@ -366,6 +367,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
         defer sh.close()
         let host = ui.Window.host_handle(sh)
         state.window_host = host
+        if interactive {
+            let sc = ui.Window.ui_scale(sh)
+            bn.set_display_scale(mut state, if sc > 0.0 { sc } else { 1.0 })
+        } else {
+            // Headless renders capture at 2x; render PDF views at that same pixel density.
+            bn.set_display_scale(mut state, 2.0)
+        }
         let scene = ui.Scene.new<bn.Msg>(win_w, win_h)
         provide { bnpdf.Pdfium } {
             state.icons = bn.upload_icon_images(host)

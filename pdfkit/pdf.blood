@@ -109,7 +109,7 @@ pub fn render_view(
         b: 0.0
         c: 0.0
         d: sy
-        e: -gx * dpr
+        e: gx * dpr
         f: out_h.to_f32() - (gy + PAGE_H * gscale) * dpr
     }
     let clip = FsRectF { left: 0.0, top: 0.0, right: out_w.to_f32(), bottom: out_h.to_f32() }

@@ -10,10 +10,17 @@ files are not vendored.
 
 ## `host/native_activity.c`
 
-1. **Safe-area insets (event 200 / 203).**
-   - `blood_android_read_insets_px()` reads `WindowInsets` and `DisplayCutout` over JNI;
-     `blood_android_dispatch_insets()` sends `a = top`, `b = bottom` (1/16 dp), plus left/right
-     as event 203. Handled in `app/main.blood` into `State.safe_top/bottom/left/right`.
+1. **Safe-area insets (events 200 / 203), system bars and display metrics (event 205).**
+   - `blood_android_read_insets_px()` merges the legacy `getSystemWindowInset*`, the API 30+
+     `WindowInsets.getInsets(systemBars() | displayCutout())` call and `getDisplayCutout()`, so
+     insets are correct under Android 15+ edge-to-edge enforcement.
+   - `blood_android_apply_system_bars()` (called on configure) makes the status and navigation
+     bars transparent, requests dark status/navigation icons (`APPEARANCE_LIGHT_STATUS_BARS |
+     APPEARANCE_LIGHT_NAVIGATION_BARS`, legacy `setSystemUiVisibility` fallback) and puts the
+     window in edge-to-edge mode (`setDecorFitsSystemWindows(false)`).
+   - `blood_android_dispatch_insets()` sends `a = top`, `b = bottom` (1/16 dp), plus left/right
+     as event 203. Configure also dispatches event 205 with `a = display density * 1000` so PDF
+     views render at exact physical-pixel resolution (`State.display_scale`).
 2. **Auto-updater bridge (event 201).**
    - Same design as the Set game: exported C functions back the `AndroidUpdateHost` Blood
      extern service and call `io.github.paperbennibot.bloodnotes.UpdateBridge`; results arrive
@@ -30,14 +37,20 @@ files are not vendored.
      active pointer's DOWN/MOVE. `app/main.blood` stores it via `bn.set_pointer_sample`.
    - Pressure drives pen width; `TOOL_TYPE_ERASER` (4) erases instead of drawing;
      `TOOL_TYPE_FINGER` (1) pans instead of drawing.
-5. **Stylus-priority palm handling (local).**
+5. **Two-finger pan/zoom (events 206 / 207, local).**
+   - When a second finger joins a finger touch, the single-pointer gesture is cancelled
+     (`EV_BLUR`) and `pinch_active` tracks the two finger pointer ids. Moves compute centroid
+     delta (dispatched as event 206, 1/16 dp) and span ratio (event 207, 4096 = 1.0). Ending
+     either pinch pointer or cancelling clears the gesture; remaining fingers are ignored until
+     lifted. A stylus arriving during a pinch wins and cancels the pinch.
+6. **Stylus-priority palm handling (local).**
    - `ACTION_POINTER_DOWN`: a stylus/eraser pointer arriving while a finger or palm owns the
      gesture blurs the finger (`EV_BLUR`, so the app cancels its pan) and starts the gesture
      from the stylus pointer; a finger never steals an active stylus gesture.
    - `ACTION_DOWN` of `AMOTION_EVENT_TOOL_TYPE_PALM` is dropped entirely.
    - When a stylus is active the single-active-pointer logic already ignores other pointers;
      `ACTION_POINTER_UP` of a non-active pointer returns 0.
-6. **Notes folder bridge (Java `StorageBridge`).**
+7. **Notes folder bridge (Java `StorageBridge`).**
    - Exported C functions `blood_android_storage_has_folder`, `blood_android_storage_pick`,
      `blood_android_storage_pick_pdf`, `blood_android_storage_list`,
      `blood_android_storage_read` and `blood_android_storage_write` call
@@ -50,9 +63,11 @@ files are not vendored.
      the folder when Android delivers `EV_FOCUS` after the picker returns.
    - The APK packages `libpdfium.so` next to `libbloodnotes.so`; `bnpdf` loads it through the
      normal dynamic linker (`FPDF_LoadMemDocument` works from the bytes StorageBridge returns).
-7. Host C string package names were updated from `io.github.paperbennibot.set` to
-   `io.github.paperbennibot.bloodnotes`; the IME helper block is unused (no text fields in
-   v0.1) and left dormant.
+8. Host C string package names were updated from `io.github.paperbennibot.set` to
+   `io.github.paperbennibot.bloodnotes`; the IME helper block is unused (no text fields yet)
+   and left dormant.
+9. `host/image_store.h`: the activity's upload budget is 64 MiB (was 16 MiB) so a physical-
+   resolution PDF viewport texture plus icons fits on high-density tablets.
 
 ## Java shims (`app/android/java/io/github/paperbennibot/bloodnotes/`)
 

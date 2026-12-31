@@ -65,8 +65,12 @@ pub fn stroke_width(size: f32, pressure: f32) -> f32 {
 
 /// Fixed heights of the editor chrome above and below the paper area.
 pub const EDITOR_TOP_H: f32 = 60.0
-pub const EDITOR_BOTTOM_H: f32 = 134.0
+pub const EDITOR_BOTTOM_H: f32 = 108.0
 
 pub fn canvas_area_h(s: State) -> f32 {
     std.num.max<f32>(120.0, s.view_h - s.safe_top - s.safe_bottom - EDITOR_TOP_H - EDITOR_BOTTOM_H)
+}
+
+pub fn canvas_area_w(s: State) -> f32 {
+    std.num.max<f32>(1.0, s.view_w)
 }
