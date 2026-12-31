@@ -211,6 +211,9 @@ pub fn reset_doc_state(mut s: State) {
     s.pdf_bytes.clear()
     s.pdf_page = 0u64
     s.pdf_page_ix = 0u64
+    s.pdf_lo_image = 0u32
+    s.pdf_lo_id = 0u64
+    s.pdf_lo_page = 0u64
     s.zoom_gesture_active = false
     s.pan_gesture_active = false
     s.gesture_accum_y = 0.0

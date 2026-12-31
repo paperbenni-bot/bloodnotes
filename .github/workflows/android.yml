@@ -172,6 +172,19 @@ jobs:
           # exported annotated copies must not turn into notebooks on reload
           ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/pdfnotes" --dump > reload.json
           test "$(python3 -c 'import json;print(len(json.load(open("reload.json"))["notebooks"]))')" = "1"
+          # high-resolution surface at 400% zoom: visible tile grid exceeds the old 64-tile cap
+          ./dist/bloodnotes-linux-x86_64 --demo editor --size 800x1280 --exec "open 0; zoom 4" \
+            --headless-render hires-zoom.png --frames 2
+          test -s hires-zoom.png
+          # dense scribble-flood page through the tiled ink cache and vector fallback
+          ./dist/bloodnotes-linux-x86_64 --demo flood --headless-render flood.png --frames 2
+          test -s flood.png
+          ./dist/bloodnotes-linux-x86_64 --demo editor --headless-render vec.png --no-tiles --frames 2
+          test -s vec.png
+          # long pan inside one gesture: full-page low-res PDF sheet + live tile grid refresh
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/pdfnotes" --exec "open 0; zoom 2.2" \
+            --preview-pan "-180,130" --headless-render pan-gesture.png --frames 2
+          test -s pan-gesture.png
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v7

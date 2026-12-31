@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.4.0"
+pub const APP_VERSION: str = "0.4.1"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -150,6 +150,11 @@ pub struct State {
     pub pdf_bytes: Vec<u8> = []
     pub pdf_page: u64 = 0u64
     pub pdf_page_ix: u64 = 0u64
+    /// Low-resolution full-page texture used underneath the transformed viewport texture
+    /// during pan/zoom gestures, so margins exposed by a long gesture are never blank.
+    pub pdf_lo_image: u32 = 0u32
+    pub pdf_lo_id: u64 = 0u64
+    pub pdf_lo_page: u64 = 0u64
     /// Two-finger gesture state: zoom gestures transform the cached texture; pan gestures
     /// re-render at reduced resolution and refresh at full resolution on release.
     pub zoom_gesture_active: bool = false

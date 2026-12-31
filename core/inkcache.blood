@@ -6,7 +6,8 @@
 namespace bn
 
 pub const TILE_PX: u64 = 256u64
-pub const TILE_MAX: u64 = 64u64
+/// Headroom above the visible grid; the live cache is always `visible_tiles + TILE_EXTRA`.
+pub const TILE_EXTRA: u64 = 8u64
 /// Physical pixels per page point buckets (ratio ~1.35). The renderer picks the smallest
 /// bucket >= the current zoom * display density, so settled tiles are always crisp.
 pub const TILE_BUCKETS: [f32; 17] = [
@@ -139,16 +140,23 @@ fn bucket_for_px(px_per_pt: f32) -> (u64, f32) {
     (TILE_BUCKETS.len(), std.num.min<f32>(ts, TILE_BUCKET_MAX))
 }
 
-fn evict_if_full(mut c: InkCache, host: u64) needs { ui.WindowHost } {
-    while c.tiles.len() >= TILE_MAX {
+/// Evicts the oldest tiles from before the current prepare tick until `c.tiles.len() < cap`.
+/// Tiles already claimed for the current visible grid carry `last_used == tick` and are never
+/// evicted, so the visible grid can always be assembled without freeing an image slot that the
+/// current frame still references.
+fn evict_for_capacity(mut c: InkCache, host: u64, cap: u64, tick: u64) needs { ui.WindowHost } {
+    while c.tiles.len() >= cap {
         let oldest: u64 = 0u64
-        let oldest_tick = c.tiles[0u64].last_used
-        for i in 1..c.tiles.len() {
+        let oldest_tick = tick
+        let found = false
+        for i in 0..c.tiles.len() {
             if c.tiles[i].last_used < oldest_tick {
                 oldest_tick = c.tiles[i].last_used
                 oldest = i
+                found = true
             }
         }
+        if !found { break }
         let victim = c.tiles.swap_remove(oldest) ?? InkTile {}
         if victim.image != 0u32 { let _ = ui.WindowHost.release_image(host, victim.image.to_u64()) }
     }
@@ -229,9 +237,10 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     let area_h = std.num.max<f32>(1.0, s.view_h)
     let g = editor_page_geom(s, area_w, area_h)
 
-    // During a pan/zoom gesture the host does not rebuild tiles: the existing grid is moved
-    // and scaled by the current camera for free, matching the cached PDF background.
-    if s.zoom_gesture_active || s.pan_gesture_active || s.gesture == GESTURE_PAN || s.gesture == GESTURE_ERASE {
+    // During a pinch-zoom or erase gesture the host keeps the existing grid untouched: zoom
+    // scales it with the camera, erase rebuilds on release. Pure pan gestures at unchanged
+    // zoom can build newly exposed tiles incrementally, so ink never leaves blank rectangles.
+    if s.zoom_gesture_active || s.gesture == GESTURE_ERASE {
         let cache_ok = s.ink_cache.valid && s.ink_cache.nb_id == nb.id && s.ink_cache.page_ix == pi
         if !cache_ok { s.tile_active = false }
         return
@@ -252,6 +261,14 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     let tscale = std.num.min<f32>(px_per_pt, 256.0)
     let bucket: u64 = 0u64
     let tile_page = TILE_PX.to_f32() / tscale
+    // While a wet stroke is active the camera and dry grid cannot change. Skip the grid
+    // bookkeeping entirely on those high-frequency pointer events (critical at high zoom
+    // where a tablet can show 80+ tiles).
+    if s.gesture == GESTURE_DRAW && s.tile_active && s.ink_cache.valid
+        && s.ink_cache.nb_id == nb.id && s.ink_cache.page_ix == pi && s.ink_cache.tscale == tscale
+        && s.ink_cache.applied_rev == s.ink_rev && s.ink_cache.applied_count == page.strokes.len() {
+        return
+    }
 
     // Visible page rectangle -> visible tile index range, clipped to the page extent.
     let vx0 = std.num.clamp<f32>((0.0 - g.x) / g.scale, 0.0, nb.page_w)
@@ -280,6 +297,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     let c = s.ink_cache
     c.tick += 1u64
     let tick = c.tick
+    let tile_cap = cols * rows + TILE_EXTRA
 
     // Cache identity: page or density bucket changed -> drop old tiles, start fresh.
     if !c.valid || c.nb_id != nb.id || c.page_ix != pi || c.bucket != bucket || c.tscale != tscale {
@@ -384,7 +402,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
             let tile = match found {
                 .Some(ix) => c.tiles.swap_remove(ix) ?? InkTile {}
                 .None => {
-                    evict_if_full(mut c, host)
+                    evict_for_capacity(mut c, host, tile_cap, tick)
                     InkTile { tx, ty, rev: 0u64, image: 0u32, pixels: [] }
                 }
             }

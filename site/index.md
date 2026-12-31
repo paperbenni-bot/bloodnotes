@@ -61,7 +61,23 @@ features:
 
 ## Status
 
-v__VERSION__ is the **Notewise-class ink engine** release. It keeps the v0.3 foundation —
+v__VERSION__ fixes the high-zoom ink issues and the long-pan PDF margin gap:
+
+- **High-zoom flicker / missing cells / misplaced stroke fragments fixed.** On a 1600×2560
+  physical viewport at 400% the screen shows 88 tiles; the old 64-tile LRU cap evicted tiles the
+  current grid still referenced, freed their image slots and let later uploads reuse those ids.
+  The cache is now sized `visible_grid + 8`, evicts only older-tick tiles, and skips grid work
+  during active wet drawing.
+- **Long pans inside one gesture never show blank PDF margins.** Every PDF page also gets a
+  cached full-page low-resolution texture (max side 1024 px) drawn under the transformed
+  viewport texture during gestures; exposed margins show the complete page immediately while
+  the crisp viewport region stays on top, then the settle render refreshes at full resolution.
+  Pure pans also refresh exposed ink tiles incrementally.
+- **CI/agent coverage:** `--size WxH` lets headless checks render tablet-sized surfaces
+  (`--size 800x1280 --exec "open 0; zoom 4"`), and CI smoke-tests that case, the 10k-stroke
+  flood page and the pan-gesture sheet.
+
+v0.4.0 was the **Notewise-class ink engine** release. It keeps the v0.3 foundation —
 `.bnote` v2 ZIP archives, one “+” menu for handwritten notes and linked/embedded PDFs,
 aspect-correct PDF pages, zoom to 3200%, gesture-time cached PDF transforms, updater and
 versioned downloads — and replaces the stroke renderer:
@@ -83,6 +99,6 @@ versioned downloads — and replaces the stroke renderer:
 
 Limits we are upfront about: highlighter blending is translucent source-over rather than true
 multiply in-app (PDF export uses Multiply), tessellation is CPU-side into one GPU batch, tiles
-are cached per open page, and long pans inside one gesture reuse the old tile/PDF texture until
-settle. Next: PDF text search, share sheet, lasso, text boxes, notebook rename/delete — see the
-[guide](/guide).
+are cached per open page, and during a pinch-zoom-out old ink tiles can show un-cached margins
+until settle (PDFs show the full low-res sheet underneath). Next: PDF text search, share sheet,
+lasso, text boxes, notebook rename/delete — see the [guide](/guide).

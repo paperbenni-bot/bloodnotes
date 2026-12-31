@@ -935,6 +935,29 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let py = if transforming { ty - by } else { 0.0 }
     v.stack("editor_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(col_desk()) }) }) { mut v =>
         v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: stage_bg }) { mut v =>
+            // Full-page low-resolution PDF sheet under the transformed viewport texture:
+            // at gesture start it matches the cached viewport exactly; margins exposed by a
+            // long pan or a zoom-out show this complete sheet instead of blank desk.
+            if pdf_on && transforming && s.pdf_lo_image != 0u32 {
+                let lo_visible = g.x + g.w > 0.0 && g.x < area_w && g.y + g.h > 0.0 && g.y < area_h
+                if lo_visible {
+                    let lo_ow = if g.x >= 0.0 { area_w } else { std.num.max<f32>(1.0, g.w + g.x) }
+                    let lo_oh = if g.y >= 0.0 { area_h } else { std.num.max<f32>(1.0, g.h + g.y) }
+                    let lo_align = if g.x >= 0.0 { ui.Align.Start } else { ui.Align.End }
+                    let lo_just = if g.y >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
+                    let lo_pad = ui.Insets {
+                        left: std.num.max<f32>(g.x, 0.0), top: std.num.max<f32>(g.y, 0.0), right: 0.0, bottom: 0.0
+                    }
+                    let lo_clip_st = v.style(ui.Style { clip_children: true })
+                    v.col("pdf_lo_pos", ui.Box {
+                        w: .Fixed(lo_ow), h: .Fixed(lo_oh), align: lo_align, justify: lo_just, pad: lo_pad
+                    }) { mut v =>
+                        v.stack("pdf_lo_clip", ui.Box { w: .Fixed(g.w), h: .Fixed(g.h), style: lo_clip_st }) { mut v =>
+                            v.image("pdf_lo_bg", ui.Size { w: g.w, h: g.h }, ui.ImageId { raw: s.pdf_lo_image })
+                        }
+                    }
+                }
+            }
             if pdf_on {
                 // Full-stage texture scaled about its centre and shifted with non-negative
                 // padding (align End/justify End realizes negative shifts too).

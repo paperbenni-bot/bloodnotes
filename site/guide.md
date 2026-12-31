@@ -20,7 +20,9 @@
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
    is rendered from the original vector PDF for the current zoom/pan and ink stays vector on top.
    While a pan/zoom gesture is active the cached PDF viewport and cached ink tiles are moved and
-   scaled by the UI with no PDFium calls; on settle both refresh at full physical resolution.
+   scaled by the UI with no PDFium calls; a cached full-page low-res PDF sheet underneath fills
+   any margin exposed by a long pan or zoom-out, and pure pans refresh ink tiles incrementally.
+   On settle everything refreshes at full physical resolution.
    Tap the share icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the
    original text and links are kept and every stroke is added as real PDF paths.
 5. **Sync.** On Linux point `--folder` (or `~/Bloodnotes` through a symlink) at the same
@@ -62,8 +64,10 @@ notebooks.
   Appending a pen stroke composites just that stroke into the tiles it touches; appending a
   highlighter re-bakes only touched tiles so highlighters stay under existing pen ink; undo and
   erase mark tiles stale and rebuild them when visible; the cache is LRU-bounded at 64 tiles
-  and released when leaving the editor. A frame therefore draws a handful of tile images no
-  matter how many vectors the page holds.
+  and released when leaving the editor. Capacity is the visible grid plus 8 tiles; eviction never
+  frees a tile still claimed by the current grid (on a 1600×2560 physical screen at 400% that is
+  88 live tiles). A frame therefore draws a handful of tile images no matter how many vectors the
+  page holds.
 - **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
   time order with its pressure. Capture distance adapts to zoom and pressure gets a
   distance-adaptive low-pass filter.
@@ -71,10 +75,14 @@ notebooks.
   (2,500 strokes / 30,000 points) 0.46 s; `--demo flood` (10,000 strokes / 120,000 points)
   0.66 s including 0.29 s start-up; the same flood page with `--no-tiles` (vector-every-frame
   fallback) takes 3.04 s and a 125 ms GPU submit.
+- **PDF gesture sheet:** every PDF page has a cached full-page low-resolution texture (max side
+  1024 px) drawn under the transformed viewport texture while panning/zooming, so long pans
+  never expose blank PDF margins; pure pan gestures also update exposed ink tiles incrementally.
 - **Limits:** in-app highlighter compositing is translucent source-over (no multiply blend mode
   in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch, tiles are
-  cached for the open page, and an active zoom gesture scales old tiles slightly soft until
-  settle.
+  cached for the open page (float RGBA buffers for visible grid + 8), and a pinch-zoom-out scales
+  old ink tiles slightly soft with un-cached ink margins until settle (PDFs show the low-res
+  full-page sheet underneath).
 
 ## Agent control (Linux)
 
@@ -101,14 +109,15 @@ document JSON without opening a window. `--preview-zoom R` / `--preview-pan DX,D
 gesture active for the final render (cached PDF/tile textures transform without re-rendering).
 `--exec-live "cmds"` runs commands after opening the window and refreshes the tile cache
 between each one (tests incremental append/highlighter/erase paths). `--no-tiles` forces the
-vector fallback renderer.
+vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
+`--size 800x1280 --exec "open 0; zoom 4"` produces a 1600×2560 physical viewport at 2× with
+88 visible tiles).
 
 ## Roadmap
 
 - **Next** — PDF text search with jump-to-page; share sheet on Android; lasso; text boxes;
   rename/delete notebooks; partial-stroke eraser; PDF outlines; per-page tile reuse across page
-  switches; tiled full-page PDF cache so long pans inside one gesture never reveal unrendered
-  margins.
+  switches; a low-res full-page ink sheet so pinch-zoom-out never shows un-cached ink margins.
 - **Later** — true multiply-blended highlighters in-app; images, handwriting OCR, shapes, tape,
   audio, optional infinite canvas, scribble-to-fill shapes.
 

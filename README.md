@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.4.0, arm64-v8a, Android 9+)** | [bloodnotes-0.4.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.4.0.apk) |
-| **Linux bundle (v0.4.0, x86_64)** | [bloodnotes-0.4.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.4.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.4.1, arm64-v8a, Android 9+)** | [bloodnotes-0.4.1.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.4.1.apk) |
+| **Linux bundle (v0.4.1, x86_64)** | [bloodnotes-0.4.1-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.4.1-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,30 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.4.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.4.1-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.4.0 — Notewise-class ink engine: variable-width ribbon meshes + tiled dry-ink cache.**
+> **Status: v0.4.1 — high-zoom tile cache fix, full-page PDF gesture sheet, faster wet drawing.**
+> - **Fixed high-zoom flicker, missing rectangles and misplaced stroke fragments:** at 400% on
+>   high-resolution tablets the screen can show more than 64 tiles (e.g. 8×11 = 88 tiles on a
+>   1600×2560 physical viewport). The LRU cap evicted tiles still referenced by the current grid,
+>   freed their image slots and let later uploads reuse those ids — producing missing cells,
+>   stroke pieces from another tile and constant rebuild thrash. The cache cap is now
+>   `visible_grid + 8` and eviction never touches a tile claimed for the current tick; draw
+>   calls during an active wet stroke return before any grid bookkeeping.
+> - **Long pans inside one gesture no longer reveal blank PDF margins:** every PDF page also
+>   gets a cached full-page low-resolution texture (max side 1024 px). During a pan/zoom gesture
+>   it sits under the transformed viewport texture, so margins exposed by a long pan or
+>   zoom-out show the complete page immediately (crisp viewport region on top, low-res sheet
+>   underneath); settling still re-renders the viewport at full resolution. Pure pan gestures
+>   also refresh the ink tile grid incrementally, so ink does not leave blank cells while
+>   panning.
+> - Added `--size WxH` (agent/benchmark surfaces, e.g. `--size 800x1280 --exec "open 0; zoom 4"`)
+>   and CI smoke checks for the 88-tile zoom case, the 10k-stroke flood page and the
+>   pan-gesture sheet.
+>
+> **v0.4.0 — Notewise-class ink engine: variable-width ribbon meshes + tiled dry-ink cache.**
 > - **Brush geometry** — every stroke is now one filled, variable-width ribbon polygon:
 >   centripetal Catmull-Rom centreline with clamped neighbour knots, adaptive flatness
 >   tessellation, pressure-driven radius, round caps, and a two-rail anti-aliasing fringe.
@@ -94,7 +113,7 @@ binary, so keep the folder together).
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
 the APK (`--demo <state> --headless-render out.png --frames 2`).
 
-## What works in v0.4.0
+## What works in v0.4.1
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
   state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation.
@@ -122,8 +141,9 @@ the APK (`--demo <state> --headless-render out.png --frames 2`).
   Pages are rendered by PDFium from the vector source for the current viewport at exactly the
   physical display density; ink tiles and the wet stroke sit above. During pan/zoom gestures the
   cached viewport texture and cached ink tiles are transformed by the UI with no PDFium calls;
-  when the gesture settles both refresh at full resolution. Cached PDFium document/page handles
-  are reused. **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original
+  a cached full-page low-res sheet fills any PDF margin exposed by a long pan/zoom, pure pans
+  refresh exposed ink tiles incrementally, and when the gesture settles both refresh at full
+  resolution. Cached PDFium document/page handles are reused. **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original
   PDF plus every stroke as real PDF path objects (pressure widths for pen, translucent Multiply
   highlighter), so text stays selectable and links survive. Exported `*-annotated.pdf` files are
   not auto-imported as notebooks.
@@ -190,11 +210,12 @@ including start-up):**
 **Honest limits:** the ribbon tessellation runs on the CPU (one GPU triangle batch, not a
 geometry shader); highlighters use translucent source-over blending rather than true multiply
 blending because `pkg/ui` exposes no multiply blend mode (the exported PDF does use Multiply);
-during a zoom gesture old tiles scale (slightly soft) and during a long pan inside one gesture
-newly exposed margins can be blank until the settle rebuild; the tile cache is per open page
-(revisiting a dense page re-bakes visible tiles); Android motion prediction is our own
-kinematic extrapolation rather than the AndroidX/system predictor; and the eraser is whole-stroke
-(stale tiles rebuild on release, not per-finger-move).
+during a pinch-zoom gesture the old ink tiles scale (slightly soft) and zooming far out can show
+un-cached ink margins until settle, while PDFs always show the full-page low-res sheet underneath
+(pure pan gestures refresh ink tiles incrementally); the tile cache is per open page (revisiting
+a dense page re-bakes visible tiles) and holds float RGBA buffers for the visible grid + 8 tiles;
+Android motion prediction is our own kinematic extrapolation rather than the AndroidX/system
+predictor; and the eraser is whole-stroke (stale tiles rebuild on release, not per-finger-move).
 
 ## Notes folder and Syncthing
 
@@ -247,7 +268,9 @@ Commands (`;` or newline separated): `demo <name>`, `home`, `templates`, `new <b
 a PDF into the folder and creates its notebook on load; `--embed-pdf` embeds it in the archive.
 `--preview-zoom R` / `--preview-pan DX,DY` leave a gesture active for the final render;
 `--exec-live "cmds"` runs commands one-by-one after opening the window and refreshes the tile
-cache between them; `--no-tiles` forces the vector fallback renderer for comparison/debugging.
+cache between them; `--no-tiles` forces the vector fallback renderer; `--size WxH` sets the
+logical viewport (e.g. `--size 800x1280` at 2× = 1600×2560 physical, which shows 88 tiles at
+400% zoom).
 
 ## Roadmap
 

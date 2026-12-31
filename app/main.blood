@@ -236,6 +236,12 @@ fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, b
     if app.state.pdf_doc == 0u64 || app.state.pdf_doc_file != nb.pdf || app.state.pdf_doc_id != nb.id {
         if app.state.pdf_page != 0u64 { bnpdf.close_page(app.state.pdf_page); app.state.pdf_page = 0u64 }
         if app.state.pdf_doc != 0u64 { bnpdf.close_document(app.state.pdf_doc); app.state.pdf_doc = 0u64 }
+        if app.state.pdf_lo_image != 0u32 {
+            let _ = ui.WindowHost.release_image(handle, app.state.pdf_lo_image.to_u64())
+            app.state.pdf_lo_image = 0u32
+            app.state.pdf_lo_id = 0u64
+            app.state.pdf_lo_page = 0u64
+        }
         app.state.pdf_doc_file = ""
         app.state.pdf_bytes.clear()
         let data = pdf_bytes_for(handle, mut app.state)
@@ -254,6 +260,23 @@ fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, b
         if page == 0u64 { return }
         app.state.pdf_page = page
         app.state.pdf_page_ix = pi
+    }
+    // Full-page low-resolution texture for gesture margins (covers any pan/zoom reveal).
+    if app.state.pdf_lo_image == 0u32 || app.state.pdf_lo_id != nb.id || app.state.pdf_lo_page != pi {
+        let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
+        let lsc = 1024.0 / max_side
+        let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
+        let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
+        let lbuf = Vec.filled<u8>(lw.to_u64() * lh.to_u64() * 4u64, 0u8)
+        let ldst = lbuf.items.slice_mut(0u64, lbuf.len())
+        if bnpdf.render_loaded(app.state.pdf_page, mut ldst, lw, lh, 0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h) {
+            let lraw = ui.WindowHost.image(handle, app.state.pdf_lo_image.to_u64(), lbuf, lw.to_u64(), lh.to_u64())
+            if lraw != 0u64 {
+                app.state.pdf_lo_image = lraw.to_u32()
+                app.state.pdf_lo_id = nb.id
+                app.state.pdf_lo_page = pi
+            }
+        }
     }
     let ow = std.num.max<f32>(1.0, std.f32.round(aw * dpr)).to_u32()
     let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()

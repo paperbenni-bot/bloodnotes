@@ -182,6 +182,12 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
     if s.pdf_doc == 0u64 || s.pdf_doc_file != nb.pdf || s.pdf_doc_id != nb.id {
         if s.pdf_page != 0u64 { bnpdf.close_page(s.pdf_page); s.pdf_page = 0u64 }
         if s.pdf_doc != 0u64 { bnpdf.close_document(s.pdf_doc); s.pdf_doc = 0u64 }
+        if s.pdf_lo_image != 0u32 {
+            let _ = ui.WindowHost.release_image(host, s.pdf_lo_image.to_u64())
+            s.pdf_lo_image = 0u32
+            s.pdf_lo_id = 0u64
+            s.pdf_lo_page = 0u64
+        }
         s.pdf_doc_file = ""
         s.pdf_bytes.clear()
         let data = pdf_bytes_for(s, s.notes_path)
@@ -200,6 +206,23 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
         if page == 0u64 { return }
         s.pdf_page = page
         s.pdf_page_ix = pi
+    }
+    // Full-page low-resolution texture for gesture margins (covers any pan/zoom reveal).
+    if s.pdf_lo_image == 0u32 || s.pdf_lo_id != nb.id || s.pdf_lo_page != pi {
+        let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
+        let lsc = 1024.0 / max_side
+        let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
+        let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
+        let lbuf = Vec.filled<u8>(lw.to_u64() * lh.to_u64() * 4u64, 0u8)
+        let ldst = lbuf.items.slice_mut(0u64, lbuf.len())
+        if bnpdf.render_loaded(s.pdf_page, mut ldst, lw, lh, 0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h) {
+            let lraw = ui.WindowHost.image(host, s.pdf_lo_image.to_u64(), lbuf, lw.to_u64(), lh.to_u64())
+            if lraw != 0u64 {
+                s.pdf_lo_image = lraw.to_u32()
+                s.pdf_lo_id = nb.id
+                s.pdf_lo_page = pi
+            }
+        }
     }
     let ow = std.num.max<f32>(1.0, std.f32.round(aw * dpr)).to_u32()
     let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()
@@ -372,6 +395,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     let export_pdf = false
     let embed_flag = false
     let no_tiles = false
+    let win_size_arg = ""
     let exec_live = ""
     let preview_zoom: f32 = 1.0
     let preview_pan_x: f32 = 0.0
@@ -415,6 +439,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
             }
             if vals.len() >= 2u64 { preview_pan_x = vals[0]; preview_pan_y = vals[1] }
             i += 1u64
+        } else if args[i] == "--size" && i + 1u64 < args.len() {
+            win_size_arg = args[i + 1u64].clone()
+            i += 1u64
         } else if args[i] == "--no-tiles" {
             no_tiles = true
         } else if args[i] == "--exec-live" && i + 1u64 < args.len() {
@@ -429,6 +456,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     }
     let win_w: f32 = if landscape { 860.0 } else { 411.0 }
     let win_h: f32 = if landscape { 411.0 } else { 860.0 }
+    if win_size_arg.len() > 0u64 {
+        let parts = std.text.replace(win_size_arg, "x", " ").split(" ")
+        if parts.len() >= 2u64 {
+            let ow = std.num.parse_u64(std.text.trim(parts[0u64])) ?? 0u64
+            let oh = std.num.parse_u64(std.text.trim(parts[1u64])) ?? 0u64
+            if ow >= 240u64 && oh >= 240u64 && ow <= 4096u64 && oh <= 4096u64 {
+                win_w = ow.to_f32()
+                win_h = oh.to_f32()
+            }
+        }
+    }
     let exe_path = std.os.self_path()?
     let interactive = !headless && !dump
     let state = bn.State.new()
@@ -538,6 +576,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 } else if preview_pan_x != 0.0 || preview_pan_y != 0.0 {
                     state.pan_gesture_active = true
                     bn.gesture_pan(mut state, preview_pan_x, preview_pan_y)
+                    // Real pan events refresh the ink tile grid while keeping the cached PDF
+                    // viewport transform (backed by the full-page low-res sheet).
+                    bn.prepare_ink_cache(mut state, host)
                 }
                 sh.run_with(mut scene, mut state, 16u64, bn.draw, bn.on)
             }
