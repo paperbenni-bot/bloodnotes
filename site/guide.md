@@ -19,7 +19,9 @@
    side** (PDFs default to vertical). In continuous layouts just scroll to the next page; the
    page nearest the centre becomes active and crisp, neighbours show low-res previews, and
    pressing a stylus on any visible page writes on that page. The layout choice is saved in the
-   notebook metadata.
+   notebook metadata. Flick and lift a finger to fling with inertia — single-finger and
+   two-finger pans both coast, stop at the strip edges, and cancel as soon as you touch again.
+   Holding still before lifting does not fling; reduce-motion disables inertia.
 4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
    zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
@@ -79,6 +81,12 @@ notebooks.
   crisp. The per-page spatial index persists across zoom changes and is updated incrementally by
   new strokes; opaque pen-core triangles overwrite pixels directly; Android runs tile
   preparation once per frame instead of once per historical pointer sample.
+- **Kinetic fling.** Recent camera positions are timestamped while panning; on release a
+  weighted secant estimate over the last 100 ms gives velocity (a final release-position sample
+  makes holding still decay to zero). Exact exponential decay (`k = 4.2/s`, 110–6000 dp/s clamp,
+  stops below 18 dp/s) integrates per frame, zeroes an axis when it hits a page/strip edge, and
+  respects `reduce_motion`. It runs in pure Blood on both platforms, cancels on touch/pinch/
+  navigation, and settles on the nearest page for continuous layouts.
 - **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
   time order with its pressure. Capture distance adapts to zoom and pressure gets a
   distance-adaptive low-pass filter.
@@ -94,9 +102,9 @@ notebooks.
 - **Limits:** in-app highlighter compositing is translucent source-over (no multiply blend mode
   in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch,
   preview/non-active pages are intentionally lower resolution until they settle/become active,
-  the full tile cache is per open page, there is no kinetic fling yet, and a pinch-zoom-out in
-  single-page layout can show un-cached ink margins until settle (PDFs show the low-res
-  full-page sheet underneath).
+  the full tile cache is per open page, fling currently uses a fixed exponential friction rather
+  than per-device tuning, and a pinch-zoom-out in single-page layout can show un-cached ink
+  margins until settle (PDFs show the low-res full-page sheet underneath).
 
 ## Agent control (Linux)
 
@@ -130,10 +138,9 @@ vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
 
 ## Roadmap
 
-- **Next** — kinetic fling/inertia + velocity-aware prefetch; PDF text search with jump-to-page;
-  share sheet on Android; lasso; text boxes; rename/delete notebooks; partial-stroke eraser;
-  PDF outlines; per-page tile reuse across page switches; higher-res previews for non-active
-  pages on demand.
+- **Next** — velocity-aware tile prefetch; PDF text search with jump-to-page; share sheet on
+  Android; lasso; text boxes; rename/delete notebooks; partial-stroke eraser; PDF outlines;
+  per-page tile reuse across page switches; higher-res previews for non-active pages on demand.
 - **Later** — true multiply-blended highlighters in-app; images, handwriting OCR, shapes, tape,
   audio, optional infinite canvas, scribble-to-fill shapes.
 

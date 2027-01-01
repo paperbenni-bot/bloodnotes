@@ -184,6 +184,13 @@ pub fn reset_doc_state(mut s: State) {
     s.pressure = 0.55
     s.tool_kind = TOOLKIND_UNKNOWN
     s.gesture = GESTURE_NONE
+    s.fling_active = false
+    s.fling_vx = 0.0
+    s.fling_vy = 0.0
+    s.fling_last_ns = 0u64
+    s.fling_tick_pending = false
+    s.tile_tick_pending = false
+    s.pan_samples.clear()
     s.current = Stroke {}
     s.pending_page = Page {}
     s.pending_valid = false

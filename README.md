@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.5.0, arm64-v8a, Android 9+)** | [bloodnotes-0.5.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.5.0.apk) |
-| **Linux bundle (v0.5.0, x86_64)** | [bloodnotes-0.5.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.5.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.6.0, arm64-v8a, Android 9+)** | [bloodnotes-0.6.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.6.0.apk) |
+| **Linux bundle (v0.6.0, x86_64)** | [bloodnotes-0.6.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.6.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,33 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.5.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.6.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.5.0 — continuous PDF pages, high-zoom panning performance pass, preview tiles.**
+> **Status: v0.6.0 — pure-Blood kinetic fling (camera inertia), no platform physics glue.**
+> - **Flick to scroll:** lifting a finger after a fast pan now hands off to a pure-Blood inertia
+>   integrator shared by Android and Linux. A short timestamped ring buffer of camera positions
+>   estimates release velocity (weighted secant estimate over the last 100 ms, newest weighted
+>   highest); holding still before lifting naturally decays the velocity to zero, slow drags and
+>   `reduce_motion` never start a fling. Exact exponential decay (`k = 4.2/s`, 110–6000 dp/s
+>   clamp, stops below 18 dp/s) is integrated per frame; hitting a page/strip edge zeroes that
+>   axis. Any new touch, pinch, layout/page navigation or Back cancels inertia immediately.
+> - **Works everywhere a pan works:** single-finger drags, two-finger pans, zoomed single-page
+>   panning, and continuous vertical/horizontal page scrolling. A fling keeps the cached
+>   PDF/tile gesture transform alive (preview tiles for newly exposed cells, cached PDF sheet),
+>   then settles on the page nearest the viewport centre and hands off to the crisp render and
+>   the frame-budgeted tile upgrade.
+> - **No Android `VelocityTracker`/`OverScroller` shim needed:** velocity and decay live in
+>   `core/update.blood` next to the camera, so desktop and Android share the exact same feel.
+>   Android steps inertia from its existing `EV_TICK` display link; Linux uses a self-perpetuating
+>   `Cmds.after(8 ms, FlingTick)` timer (and `TileTick` for post-pan preview upgrades). The host
+>   mechanisms are tiny (`fling_host_ticks` flag + tick call).
+> - Added 4 focused tests (34 total): flick start/decay/edge stop, hold/slow/reduce-motion
+>   rejection, touch-cancel + two-finger hand-off, and continuous cross-page fling + timer vs
+>   host-tick scheduling.
+>
+> **v0.5.0 — continuous PDF pages, high-zoom panning performance pass, preview tiles.**
 > - **Continuous pages:** PDF notebooks now open as a **vertical stack of pages** by default
 >   (scroll straight through the document instead of pressing arrows). The layout button in the
 >   page pill cycles **Single page → Vertical → Horizontal (side by side)** and the choice is
@@ -63,8 +85,9 @@ binary, so keep the folder together).
 >   pipeline vs **1.54 s** when every pan bakes full tiles synchronously; 35-step continuous
 >   scroll across a 3-page PDF **0.39 s**; cold 10,000-stroke paper page 0.71 s, 88-tile
 >   1600×2560 @ 400% flood page 1.24 s.
-> - 30 pure-Blood host tests (continuous geometry/clamp/scroll, PDF default layout, PressAt
->   drawing on a non-active page, per-page revisions, plus previous ink/archive tests).
+> - 34 pure-Blood host tests (kinetic fling velocity/decay/cancel, continuous geometry/clamp/scroll,
+>   PDF default layout, PressAt drawing on a non-active page, per-page revisions, plus previous
+>   ink/archive tests).
 >
 > **v0.4.1 — high-zoom tile cache fix, full-page PDF gesture sheet, faster wet drawing.**
 > - **Fixed high-zoom flicker, missing rectangles and misplaced stroke fragments:** at 400% on
@@ -149,7 +172,7 @@ binary, so keep the folder together).
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
 the APK (`--demo <state> --headless-render out.png --frames 2`).
 
-## What works in v0.5.0
+## What works in v0.6.0
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
   state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
@@ -227,6 +250,11 @@ WILL and Android stylus guidance point at the same set of techniques):
    The cache is sized to `visible_grid + 8` (never evicting tiles claimed by the current frame);
    the spatial index for a page is kept across zoom changes and updated incrementally; blank
    tiles skip raster/upload entirely.
+   A **kinetic fling** layer lives in the same pure-Blood core: recent camera positions are
+   timestamped while panning, release velocity is estimated with a weighted 100 ms secant
+   estimator (a final release sample makes holding still decay to zero), and per-frame exact
+   exponential decay moves/clamps the camera. It cancels on touch/pinch/navigation, respects
+   `reduce_motion`, and stays in gesture-preview mode until it settles on the active page.
 5. **Panning uses preview tiles + frame budget.** A pure pan starts baking missing tiles as
    128 px previews immediately (16× fewer pixels than a full tile, uploaded in the same image
    slot) and upgrades them to 256 px within a 4 ms per-frame CPU budget; the host keeps ticking
@@ -267,8 +295,7 @@ stop; non-active pages in continuous layout show PDF at ≤800 px and ink at ≤
 page is always full-resolution tiles + physical-pixel PDF); the full-resolution tile cache is
 per open page (page switches start with previews and upgrade in the frame budget, revisiting a
 page rebuilds its tiles); during pinch zoom-out old ink tiles may still show un-cached margins
-in single-page layout if no valid ink preview exists; there is no kinetic fling/inertia yet;
-Android motion prediction is our own kinematic extrapolation rather than the AndroidX/system
+in single-page layout if no valid ink preview exists; Android motion prediction is our own kinematic extrapolation rather than the AndroidX/system
 predictor; and the eraser is whole-stroke (stale tiles rebuild on release, not per-finger-move).
 
 ## Notes folder and Syncthing
@@ -330,10 +357,10 @@ gesture (preview tiles + catch-up) without a touch screen.
 
 ## Roadmap
 
-- **Next** — kinetic fling/inertia + velocity-aware tile prefetch; PDF text search (PDFium text
-  API) with jump-to-page; share sheet on Android; lasso selection; text boxes; notebook
-  rename/delete; partial-stroke eraser; PDF outlines; per-page tile cache reuse across page
-  switches; higher-resolution previews for non-active pages on demand.
+- **Next** — velocity-aware tile prefetch; PDF text search (PDFium text API) with jump-to-page;
+  share sheet on Android; lasso selection; text boxes; notebook rename/delete; partial-stroke
+  eraser; PDF outlines; per-page tile cache reuse across page switches; higher-resolution
+  previews for non-active pages on demand.
 - **Later** — true multiply-blended highlighter rendering; images; handwriting OCR; shapes;
   tape; audio; optional infinite canvas; hand-drawn scribble-to-fill shapes.
 
@@ -355,7 +382,7 @@ core/                 bncore — pure Blood model, ink engine, tile cache, UI, d
   demo.blood          seeded sample notes, stress/flood/live states
   agent.blood         text command language over the same state
   icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
-  core_tests.blood    30 host tests
+  core_tests.blood    34 host tests
 pdfkit/               bnpdf — PDFium bindings (FFI): render viewport → RGBA, export vector ink
   pdf.blood           FFI declarations, cached doc/page handles, render_loaded, export_doc
   shim/bn_pdf_shim.c  tiny C shim: in-memory FPDF_SaveAsCopy + Multiply blend helper
@@ -410,7 +437,7 @@ Needs Blood 0.0.28 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 30 tests
+blood test                                   # 34 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)

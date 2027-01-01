@@ -137,6 +137,7 @@ fn undo_redo_ready(s: State) -> bool {
 }
 
 pub fn create_notebook(mut s: State, template: u8) {
+    stop_fling_for_touch(mut s)
     let t = std.num.min<u64>(template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
     let id = add_notebook(mut s.doc, t, std.perf.now_ns())
     if s.page_layout_auto { s.page_layout = PAGE_LAYOUT_SINGLE }
@@ -151,6 +152,7 @@ pub fn create_notebook(mut s: State, template: u8) {
 }
 
 pub fn open_notebook(mut s: State, id: u64) {
+    stop_fling_for_touch(mut s)
     if notebook_index(s.doc, id) is .Some(ni) {
         let nb = s.doc.notebooks[ni]
         if nb.layout <= 2u8 {
@@ -169,6 +171,7 @@ pub fn open_notebook(mut s: State, id: u64) {
 }
 
 pub fn go_back(mut s: State) {
+    stop_fling_for_touch(mut s)
     if s.screen == SCREEN_EDITOR {
         if s.gesture == GESTURE_DRAW { s.current = Stroke {} }
         s.gesture = GESTURE_NONE
@@ -221,11 +224,177 @@ pub fn fire(mut s: State, move msg: Msg) {
     let _ = on(mut s, move msg, ui.Cmds.new<Msg>())
 }
 
+// --- pure-Blood kinetic fling (camera inertia) ------------------------------
+
+const FLING_WINDOW_NS: u64 = 100_000_000u64
+const FLING_MIN_SPEED: f32 = 110.0
+const FLING_MAX_SPEED: f32 = 6000.0
+const FLING_DECAY: f32 = 4.2
+const FLING_STOP_SPEED: f32 = 18.0
+const FLING_MAX_GAP_NS: u64 = 120_000_000u64
+const FLING_MIN_SPAN_NS: u64 = 5_000_000u64
+const PAN_SAMPLE_CAP: u64 = 16u64
+
+/// Captures the current camera position with a timestamp while panning. Timestamps are
+/// host event times; 0 falls back to the monotonic performance clock (tests/legacy calls).
+fn pan_record(mut s: State, t_ns: u64) {
+    if s.screen != SCREEN_EDITOR { return }
+    let t = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
+    let n = s.pan_samples.len()
+    if n > 0u64 {
+        let last = s.pan_samples[n - 1u64]
+        if t < last.t_ns { return }
+        if t == last.t_ns {
+            s.pan_samples[n - 1u64] = PanSample { t_ns: t, x: s.pan_x, y: s.pan_y }
+            return
+        }
+    }
+    s.pan_samples.push(PanSample { t_ns: t, x: s.pan_x, y: s.pan_y })
+    if s.pan_samples.len() > PAN_SAMPLE_CAP {
+        s.pan_samples = s.pan_samples.slice(1u64, s.pan_samples.len())
+    }
+}
+
+/// Stops any active fling without touching `pan_gesture_active` (callers manage gesture
+/// flags depending on whether a new touch/pinch is taking over).
+fn cancel_fling_only(mut s: State) {
+    s.fling_active = false
+    s.fling_vx = 0.0
+    s.fling_vy = 0.0
+}
+
+/// A new touch always kills inertia and its recorded samples.
+fn stop_fling_for_touch(mut s: State) {
+    if s.fling_active {
+        s.fling_active = false
+        s.fling_vx = 0.0
+        s.fling_vy = 0.0
+        s.pan_gesture_active = false
+    }
+    s.pan_samples.clear()
+}
+
+/// Finishes an inertia run: clears the active-pan flags and lets continuous layouts settle on
+/// the page nearest the viewport centre (hosts then refresh the crisp PDF/tiles).
+fn finish_fling(mut s: State) {
+    s.fling_active = false
+    s.fling_vx = 0.0
+    s.fling_vy = 0.0
+    s.pan_gesture_active = false
+    s.pan_samples.clear()
+    sync_active_page(mut s)
+}
+
+/// Estimates release velocity from the recent camera-position samples (weighted secant
+/// estimate over the last 100 ms, newest samples weighted highest) and starts a fling when
+/// it exceeds the threshold. Adds a final release-position sample so holding still before
+/// lifting naturally decays the velocity to zero. Returns true when a fling started.
+pub fn start_fling_from_samples(mut s: State, t_release: u64) -> bool {
+    if s.screen != SCREEN_EDITOR || s.reduce_motion {
+        s.pan_samples.clear()
+        return false
+    }
+    let now = if t_release > 0u64 { t_release } else { std.perf.now_ns() }
+    pan_record(mut s, now)
+    let n = s.pan_samples.len()
+    if n < 2u64 { return false }
+    let last = s.pan_samples[n - 1u64]
+    let den: f32 = 0.0
+    let nx: f32 = 0.0
+    let ny: f32 = 0.0
+    let oldest_t: u64 = last.t_ns
+    let i = n - 1u64
+    while i > 0u64 {
+        i -= 1u64
+        let smp = s.pan_samples[i]
+        if last.t_ns <= smp.t_ns { continue }
+        let age = last.t_ns - smp.t_ns
+        if age > FLING_WINDOW_NS { break }
+        let w = 1.0 - age.to_f32() / FLING_WINDOW_NS.to_f32()
+        if w <= 0.001 { continue }
+        let dt_s = age.to_f32() / 1_000_000_000.0
+        nx += w * (last.x - smp.x)
+        ny += w * (last.y - smp.y)
+        den += w * dt_s
+        oldest_t = smp.t_ns
+    }
+    if den <= 0.0001 || last.t_ns - oldest_t < FLING_MIN_SPAN_NS { return false }
+    let vx = std.num.clamp<f32>(nx / den, -FLING_MAX_SPEED, FLING_MAX_SPEED)
+    let vy = std.num.clamp<f32>(ny / den, -FLING_MAX_SPEED, FLING_MAX_SPEED)
+    let speed = std.f32.sqrt(vx * vx + vy * vy)
+    if speed < FLING_MIN_SPEED { return false }
+    s.fling_active = true
+    s.fling_vx = vx
+    s.fling_vy = vy
+    s.fling_last_ns = last.t_ns
+    s.pan_gesture_active = true
+    s.zoom_gesture_active = false
+    true
+}
+
+/// One inertia integration step: exact exponential decay over `dt`, clamped to the current
+/// layout bounds (hitting an edge zeroes that axis). Called once per frame by the host tick
+/// (Android) or by the self-perpetuating Cmds.after timer (Linux/tests).
+pub fn fling_tick(mut s: State, now_ns: u64) {
+    s.fling_tick_pending = false
+    if !s.fling_active { return }
+    if s.screen != SCREEN_EDITOR {
+        s.fling_active = false
+        s.fling_vx = 0.0
+        s.fling_vy = 0.0
+        s.pan_gesture_active = false
+        return
+    }
+    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
+    if now <= s.fling_last_ns {
+        s.fling_last_ns = now
+        return
+    }
+    let gap = now - s.fling_last_ns
+    if gap > FLING_MAX_GAP_NS {
+        finish_fling(mut s)
+        return
+    }
+    let dt = gap.to_f32() / 1_000_000_000.0
+    s.fling_last_ns = now
+    let f = std.f32.exp(-FLING_DECAY * dt)
+    let k = 1.0 - f
+    let sx = s.fling_vx * k / FLING_DECAY
+    let sy = s.fling_vy * k / FLING_DECAY
+    let want_x = s.pan_x + sx
+    let want_y = s.pan_y + sy
+    s.pan_x = want_x
+    s.pan_y = want_y
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    if std.f32.abs(s.pan_x - want_x) > 0.01 { s.fling_vx = 0.0 }
+    if std.f32.abs(s.pan_y - want_y) > 0.01 { s.fling_vy = 0.0 }
+    s.fling_vx *= f
+    s.fling_vy *= f
+    let speed = std.f32.sqrt(s.fling_vx * s.fling_vx + s.fling_vy * s.fling_vy)
+    if speed < FLING_STOP_SPEED || (s.fling_vx == 0.0 && s.fling_vy == 0.0) {
+        finish_fling(mut s)
+    }
+}
+
+/// Schedules the next self-perpetuating fling timer for hosts that do not drive inertia from
+/// their own frame callback (Linux). Android sets `fling_host_ticks` and steps EV_TICK instead.
+fn schedule_fling_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.fling_active && !s.fling_host_ticks && !s.fling_tick_pending {
+        s.fling_tick_pending = true
+        cmds.after(std.time.millis(8), Msg.FlingTick)
+    }
+}
+
 /// Two-finger pinch zoom around the canvas centre; keeps the zoomed page under the fingers
 /// by scaling pan with the zoom ratio.
 pub fn gesture_zoom(mut s: State, ratio: f32) {
     if s.screen != SCREEN_EDITOR || s.gesture == GESTURE_DRAW { return }
     if !std.f32.is_finite(ratio) || ratio <= 0.0 { return }
+    if s.fling_active {
+        cancel_fling_only(mut s)
+        s.pan_gesture_active = false
+    }
+    s.pan_samples.clear()
     let old = s.zoom
     let z = std.num.clamp<f32>(old * ratio, ZOOM_MIN, ZOOM_MAX)
     let r = z / old
@@ -251,37 +420,84 @@ pub fn gesture_zoom(mut s: State, ratio: f32) {
     }
 }
 
-/// Called when a two-finger gesture finishes: clamps the pan and asks hosts to refresh the
-/// PDF view at full resolution for the settled camera.
+/// Called when a two-finger gesture finishes: clamps the pan, optionally starts inertia from
+/// tracked pan deltas, and otherwise clears flags/settles the active page so hosts refresh the
+/// crisp PDF/tile view.
 pub fn end_gesture(mut s: State) {
+    end_gesture_at(mut s, 0u64)
+}
+
+pub fn end_gesture_at(mut s: State, t_ns: u64) {
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
     if !is_continuous_layout(s) && s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+    let zoom_was = s.zoom_gesture_active
     s.zoom_gesture_active = false
-    s.pan_gesture_active = false
     s.gesture_accum_y = 0.0
+    let started = false
+    if !zoom_was && s.pan_gesture_active && s.gesture == GESTURE_NONE {
+        started = start_fling_from_samples(mut s, t_ns)
+    }
+    if started { return }
+    s.pan_gesture_active = false
+    s.fling_active = false
+    s.fling_vx = 0.0
+    s.fling_vy = 0.0
+    s.pan_samples.clear()
     sync_active_page(mut s)
 }
 
-/// Two-finger drag pans the zoomed page by a screen-point delta.
-pub fn gesture_pan(mut s: State, dx: f32, dy: f32) {
+/// Deterministic settle used by agent/test scripts: cancels inertia and clears all gesture
+/// flags, clamps the camera and refreshes the active page (no fling hand-off).
+pub fn settle_gesture(mut s: State) {
+    cancel_fling_only(mut s)
+    s.pan_samples.clear()
+    s.pan_gesture_active = false
+    s.zoom_gesture_active = false
+    s.gesture_accum_y = 0.0
+    if s.gesture == GESTURE_PAN { s.gesture = GESTURE_NONE }
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    if !is_continuous_layout(s) && s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+    sync_active_page(mut s)
+}
+
+/// Two-finger drag pans by a screen-point delta (timestamped for fling velocity).
+pub fn gesture_pan_at(mut s: State, dx: f32, dy: f32, t_ns: u64) {
     if s.screen != SCREEN_EDITOR || s.gesture == GESTURE_DRAW { return }
     if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
+    if s.fling_active {
+        cancel_fling_only(mut s)
+        s.pan_gesture_active = false
+    }
+    if !s.pan_gesture_active {
+        s.pan_gesture_active = true
+        s.pan_samples.clear()
+    }
     s.pan_x += dx
     s.pan_y += dy
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    pan_record(mut s, t_ns)
+}
+
+/// Legacy/untimestamped two-finger pan wrapper.
+pub fn gesture_pan(mut s: State, dx: f32, dy: f32) {
+    gesture_pan_at(mut s, dx, dy, 0u64)
 }
 
 /// Shared press handling for Msg.Press and Msg.PressAt.
-fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32) {
+fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32, t_ns: u64) {
     s.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
+    stop_fling_for_touch(mut s)
     if mode == GESTURE_PAN {
         s.gesture = GESTURE_PAN
         s.pan_gesture_active = true
         s.pan_last_x = x
         s.pan_last_y = y
         s.gesture_accum_y = 0.0
+        s.pan_samples.clear()
+        pan_record(mut s, t_ns)
         return
     }
+    s.pan_gesture_active = false
     if s.page_slot() is .None { return }
     if mode == GESTURE_DRAW {
         snapshot_page(mut s)
@@ -299,6 +515,33 @@ fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32) {
     }
     let _ = w
     let _ = h
+}
+
+fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
+    if s.gesture == GESTURE_DRAW {
+        finish_stroke(mut s)
+        s.gesture = GESTURE_NONE
+        return false
+    }
+    if s.gesture == GESTURE_ERASE {
+        if s.pending_valid {
+            s.pending_valid = false
+            s.pending_page = Page {}
+        }
+        s.gesture = GESTURE_NONE
+        return false
+    }
+    if s.gesture == GESTURE_PAN {
+        s.gesture = GESTURE_NONE
+        let started = start_fling_from_samples(mut s, t_ns)
+        if started { return true }
+        s.pan_gesture_active = false
+        s.pan_samples.clear()
+        sync_active_page(mut s)
+        return false
+    }
+    s.gesture = GESTURE_NONE
+    false
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -372,6 +615,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .ZoomReset => {
             if s.gesture == GESTURE_NONE {
+                stop_fling_for_touch(mut s)
                 s.zoom = 1.0
                 if is_continuous_layout(s) {
                     let (px, py) = scroll_pan_for_page(s, s.page_ix, canvas_area_w(s), canvas_area_h(s))
@@ -386,6 +630,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .PrevPage => {
             if s.gesture == GESTURE_NONE && s.page_ix > 0u64 {
+                stop_fling_for_touch(mut s)
                 if is_continuous_layout(s) {
                     scroll_to_page(mut s, s.page_ix - 1u64)
                 } else {
@@ -397,6 +642,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .NextPage => {
             if s.gesture == GESTURE_NONE {
+                stop_fling_for_touch(mut s)
                 if s.page_slot() is .Some((ni, _)) {
                     if s.page_ix + 1u64 < s.doc.notebooks[ni].pages.len() {
                         if is_continuous_layout(s) {
@@ -412,6 +658,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .AddPage => {
             if s.gesture == GESTURE_NONE {
+                stop_fling_for_touch(mut s)
                 if s.page_slot() is .Some((ni, pi)) {
                     let at = add_page(mut s.doc.notebooks[ni], pi, std.perf.now_ns())
                     if is_continuous_layout(s) {
@@ -425,12 +672,13 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 }
             }
         }
-        .Press { mode, x, y, p, w, h } => {
-            start_press(mut s, mode, x, y, p, w, h)
+        .Press { mode, x, y, p, w, h, t_ns } => {
+            start_press(mut s, mode, x, y, p, w, h, t_ns)
         }
-        .PressAt { page, mode, x, y, p, w, h } => {
+        .PressAt { page, mode, x, y, p, w, h, t_ns } => {
             // Touch-down on another visible page in continuous layout: make that page active
             // and start drawing/erasing there in the same gesture.
+            stop_fling_for_touch(mut s)
             let n = layout_page_count(s)
             if page < n && page != s.page_ix {
                 if s.gesture == GESTURE_NONE {
@@ -438,9 +686,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     reset_history(mut s)
                 }
             }
-            start_press(mut s, mode, x, y, p, w, h)
+            start_press(mut s, mode, x, y, p, w, h, t_ns)
         }
-        .Move { x, y, p, w, h } => {
+        .Move { x, y, p, w, h, t_ns } => {
             if s.gesture == GESTURE_DRAW {
                 s.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
                 append_point(mut s, x, y, s.pressure)
@@ -452,21 +700,26 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.pan_last_x = x
                 s.pan_last_y = y
                 clamp_pan(mut s, w, h)
+                pan_record(mut s, t_ns)
             }
         }
         .Release => {
-            if s.gesture == GESTURE_DRAW {
-                finish_stroke(mut s)
-            } else if s.gesture == GESTURE_ERASE {
-                if s.pending_valid {
-                    s.pending_valid = false
-                    s.pending_page = Page {}
-                }
-            } else if s.gesture == GESTURE_PAN {
-                s.pan_gesture_active = false
-                sync_active_page(mut s)
+            let started = finish_pointer_release(mut s, 0u64)
+            if started { schedule_fling_tick(mut s, mut cmds) }
+        }
+        .ReleaseAt { t_ns } => {
+            let started = finish_pointer_release(mut s, t_ns)
+            if started { schedule_fling_tick(mut s, mut cmds) }
+        }
+        .FlingTick => {
+            s.fling_tick_pending = false
+            if s.fling_active {
+                fling_tick(mut s, std.perf.now_ns())
+                if s.fling_active { schedule_fling_tick(mut s, mut cmds) }
             }
-            s.gesture = GESTURE_NONE
+        }
+        .TileTick => {
+            s.tile_tick_pending = false
         }
         .Cancel => {
             if s.gesture == GESTURE_DRAW {
@@ -477,6 +730,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.pending_valid = false
                 s.pending_page = Page {}
             } else if s.gesture == GESTURE_PAN {
+                stop_fling_for_touch(mut s)
                 s.pan_gesture_active = false
                 sync_active_page(mut s)
             }
@@ -484,6 +738,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .SetLayout(layout) => {
             if s.gesture == GESTURE_NONE {
+                stop_fling_for_touch(mut s)
                 let l = std.num.min<u64>(layout.to_u64(), 2u64).to_u8()
                 s.page_layout = l
                 s.page_layout_auto = false

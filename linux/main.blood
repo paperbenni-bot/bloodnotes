@@ -474,6 +474,12 @@ fn linux_on(
     prepare_pdf_thumbs(mut s, s.window_host)
     bn.prepare_page_previews(mut s, s.window_host)
     bn.prepare_ink_cache(mut s, s.window_host)
+    // Linux has no per-frame app callback: while preview tiles are upgrading after a pan or
+    // fling, a lightweight self-perpetuating timer keeps producing frames within the budget.
+    if s.tile_pending && !s.fling_active && !s.pan_gesture_active && !s.zoom_gesture_active && !s.tile_tick_pending {
+        s.tile_tick_pending = true
+        out.after(std.time.millis(8), bn.Msg.TileTick)
+    }
     move out
 }
 

@@ -32,6 +32,8 @@ features:
     details: Blank, ruled, grid and dot templates, multiple pages, whole-stroke eraser, 40-step undo/redo, zoom and pan, and an in-app updater copied from the Set game.
   - title: Handles scribble-filled pages
     details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke, indexed spatially and bounded to the visible grid + 8. Panning shows fast 128 px previews upgraded within a per-frame CPU budget; blank tiles are skipped; dense pages up to 100k+ points stay fluid.
+  - title: Flick with real inertia
+    details: Fast finger flicks hand off to a pure-Blood kinetic fling shared by Android and Linux — velocity from the last 100 ms of camera samples, exact exponential decay, edge clamping, touch-to-stop, and page settling. Two-finger pans fling too; reduce-motion disables inertia.
   - title: Built in Blood, agent-friendly
     details: Model, ink state machine, screens, updater UI and a text command language are pure Blood. The Linux build renders states headlessly to PNG for agents and tests.
 ---
@@ -62,7 +64,22 @@ features:
 
 ## Status
 
-v__VERSION__ brings **continuous page layouts** and a **high-zoom panning performance pass**:
+v__VERSION__ adds **pure-Blood kinetic fling (camera inertia)** shared by Android and Linux:
+
+- **Flick to scroll:** releasing after a fast pan hands off to a timestamped velocity tracker
+  in `core/update.blood` (weighted 100 ms secant estimate; holding still before lifting decays
+  to zero). Fling integrates exact exponential decay per frame (`k=4.2/s`, speed clamped
+  110–6000 dp/s, stops below 18 dp/s), clamps at page/strip edges, cancels on any touch, pinch
+  or navigation, and respects `reduce_motion`.
+- **Every pan path:** single-finger drags, two-finger pans, zoomed single-page panning and
+  continuous vertical/horizontal page scrolling. During a fling the cached PDF/tile transform
+  and preview tiles keep frames fluid; when it settles the nearest page becomes active and the
+  crisp render + frame-budgeted tile upgrade run.
+- **No platform physics glue:** Android drives the same core integrator from its `EV_TICK`
+  display link; Linux uses a self-perpetuating `Cmds.after(8 ms, FlingTick)` timer plus
+  `TileTick` for post-pan preview upgrades. No `VelocityTracker`/`OverScroller` JNI shim.
+
+v0.5.0 brought **continuous page layouts** and a **high-zoom panning performance pass**:
 
 - **Continuous pages:** PDF notebooks open as a vertical stack by default; the page-pill layout
   button cycles Single / Vertical / Horizontal and persists per notebook. Scroll naturally
@@ -80,7 +97,8 @@ v__VERSION__ brings **continuous page layouts** and a **high-zoom panning perfor
   35-step continuous scroll through a 3-page PDF **0.39 s**; 10k-stroke flood page 0.71 s; 88-tile
   400% tablet view 1.24 s.
 - **Known limits:** preview tiles and non-active page previews are intentionally soft until the
-  active page/catch-up completes; there is no kinetic fling/inertia yet.
+  active page/catch-up completes; fling uses fixed exponential friction rather than per-device
+  tuning.
 
 v0.4.1 fixed the high-zoom ink issues and the long-pan PDF margin gap:
 
@@ -122,5 +140,5 @@ Limits we are upfront about: highlighter blending is translucent source-over rat
 multiply in-app (PDF export uses Multiply), tessellation is CPU-side into one GPU batch, the
 full-resolution tile cache is per open page, non-active continuous pages use 800 px PDF / 512 px
 ink previews, and during a pinch-zoom-out old ink tiles can briefly show un-cached margins until
-settle. No kinetic fling yet. Next: inertia + velocity prefetch, PDF text search, share sheet,
-lasso, text boxes, notebook rename/delete — see the [guide](/guide).
+settle. Next: velocity-aware prefetch, PDF text search, share sheet, lasso, text boxes,
+notebook rename/delete — see the [guide](/guide).

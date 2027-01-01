@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.5.0"
+pub const APP_VERSION: str = "0.6.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -50,9 +50,13 @@ pub enum Msg {
     PrevPage
     NextPage
     AddPage
-    Press { mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32 }
-    Move { x: f32, y: f32, p: f32, w: f32, h: f32 }
+    Press { mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32, t_ns: u64 = 0u64 }
+    Move { x: f32, y: f32, p: f32, w: f32, h: f32, t_ns: u64 = 0u64 }
     Release
+    ReleaseAt { t_ns: u64 = 0u64 }
+    FlingTick
+    /// Host timer tick used to finish progressive preview-tile upgrades / page previews.
+    TileTick
     Cancel
     DismissUpdate
     InstallUpdate
@@ -68,7 +72,7 @@ pub enum Msg {
     TogglePdfEmbed
     CycleLayout
     SetLayout(u8)
-    PressAt { page: u64, mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32 }
+    PressAt { page: u64, mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32, t_ns: u64 = 0u64 }
 }
 
 /// Full-page low-res PDF preview for a visible non-active page in continuous layout.
@@ -79,6 +83,14 @@ pub struct PdfThumb {
     pub w: u32 = 0u32
     pub h: u32 = 0u32
     pub last_used: u64 = 0u64
+}
+
+/// One timestamped camera position during a pan gesture (used for velocity estimation).
+@derive(Copy)
+pub struct PanSample {
+    pub t_ns: u64 = 0u64
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
 }
 
 /// Low-res full-page ink preview used under/for non-active pages in continuous layout.
@@ -120,6 +132,19 @@ pub struct State {
     pub pending_valid: bool = false
     pub pan_last_x: f32 = 0.0
     pub pan_last_y: f32 = 0.0
+    // --- pure-Blood kinetic fling (camera inertia) ---------------------------
+    /// Recent camera positions while a pan gesture is active (up to 16 samples).
+    pub pan_samples: Vec<PanSample> = []
+    pub fling_active: bool = false
+    pub fling_vx: f32 = 0.0
+    pub fling_vy: f32 = 0.0
+    pub fling_last_ns: u64 = 0u64
+    /// True while a Cmds.after(FlingTick) timer is armed; prevents duplicate tick chains.
+    pub fling_tick_pending: bool = false
+    /// Android drives fling directly from EV_TICK (one per frame); Linux uses Cmds.after timers.
+    pub fling_host_ticks: bool = false
+    /// True while a Linux Cmds.after(TileTick) catch-up timer is armed.
+    pub tile_tick_pending: bool = false
     /// Accumulated vertical two-finger scroll at fit zoom (turns pages past the threshold).
     pub gesture_accum_y: f32 = 0.0
     pub undo: Vec<Page> = []

@@ -121,7 +121,7 @@ fn run_cmd(mut s: State, cmd: str) {
             gesture_pan(mut s, vals[0], vals[1])
         }
     } else if cmd == "gesture-end" {
-        end_gesture(mut s)
+        settle_gesture(mut s)
     } else if cmd == "undo" {
         fire(mut s, Msg.Undo)
     } else if cmd == "redo" {

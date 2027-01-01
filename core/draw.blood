@@ -1192,7 +1192,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                 ui.InputKind.Down { button, clicks: _ } => {
                     if button != ui.Button.Left { return .Pass }
                     if s.tool_kind == TOOLKIND_FINGER {
-                        return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, w: area_w2, h: avail_h2 })
+                        return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, w: area_w2, h: avail_h2, t_ns: ev.time_ns })
                     }
                     let eraser = s.tool == TOOL_ERASER || s.tool_kind == TOOLKIND_ERASER
                     let mode = if eraser { GESTURE_ERASE } else { GESTURE_DRAW }
@@ -1203,9 +1203,9 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                             let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
                             let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
                             if hit != s.page_ix {
-                                return .Send(Msg.PressAt { page: hit, mode, x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2 })
+                                return .Send(Msg.PressAt { page: hit, mode, x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2, t_ns: ev.time_ns })
                             }
-                            return .Send(Msg.Press { mode, x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2 })
+                            return .Send(Msg.Press { mode, x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2, t_ns: ev.time_ns })
                         }
                         return .Pass
                     }
@@ -1219,19 +1219,20 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         p: s.pressure
                         w: area_w2
                         h: avail_h2
+                        t_ns: ev.time_ns
                     })
                 }
                 ui.InputKind.Move => {
                     if s.gesture == GESTURE_PAN {
-                        .Send(Msg.Move { x: ev.x, y: ev.y, p: s.pressure, w: area_w2, h: avail_h2 })
+                        .Send(Msg.Move { x: ev.x, y: ev.y, p: s.pressure, w: area_w2, h: avail_h2, t_ns: ev.time_ns })
                     } else {
                         let (pxp, pyp) = screen_to_page(g2, ev.x, ev.y)
                         let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
                         let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
-                        .Send(Msg.Move { x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2 })
+                        .Send(Msg.Move { x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2, t_ns: ev.time_ns })
                     }
                 }
-                ui.InputKind.Up { button: _ } => .Send(Msg.Release),
+                ui.InputKind.Up { button: _ } => .Send(Msg.ReleaseAt { t_ns: ev.time_ns }),
                 ui.InputKind.Cancel => .Send(Msg.Cancel),
                 _ => .Pass
             }

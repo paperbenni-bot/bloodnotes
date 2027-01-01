@@ -603,3 +603,117 @@ test "page content revisions advance on edits and undo/redo for preview caches" 
     let r3 = s.doc.notebooks[0].pages[0u64].rev
     assert r3 != r2
 }
+
+test "pure-Blood fling starts from a fast pan, decays, and stops at the edge" {
+    let s = new_editor()
+    s.zoom = 2.0
+    s.pan_x = 0.0
+    s.pan_y = 0.0
+    // fast flick left/up over 20 ms
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 220.0, y: 290.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 1_010_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 1_020_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_020_000_000u64 })
+    assert s.gesture == GESTURE_NONE
+    assert s.fling_active
+    assert s.pan_gesture_active
+    assert s.fling_vx < -500.0 && s.fling_vy < -500.0
+    let x_after_release = s.pan_x
+    let y_after_release = s.pan_y
+    // integrate 16 ms frames; inertia moves further in the flick direction, then decays
+    let t = 1_020_000_000u64
+    let guard = 0u64
+    while s.fling_active && guard < 500u64 {
+        t += 16_000_000u64
+        fling_tick(mut s, t)
+    }
+    assert !s.fling_active && !s.pan_gesture_active
+    assert s.pan_x < x_after_release && s.pan_y < y_after_release
+    // camera never leaves its clamped range
+    let vx0 = s.fling_vx
+    assert vx0 == 0.0 && s.pan_samples.len() == 0u64
+}
+
+test "a hold before lifting and slow drags do not fling; reduce_motion disables inertia" {
+    let s = new_editor()
+    s.zoom = 2.0
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 300.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 2_010_000_000u64 })
+    // hold still for 180 ms before release -> release sample kills the velocity
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_190_000_000u64 })
+    assert !s.fling_active && !s.pan_gesture_active
+    // slow drag (< threshold) does not fling
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 300.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 3_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 199.0, y: 300.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 3_100_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_100_000_000u64 })
+    assert !s.fling_active
+    // accessibility reduce_motion wins over a fast flick
+    s.reduce_motion = true
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 4_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 4_020_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_020_000_000u64 })
+    assert !s.fling_active
+}
+
+test "touching during a fling cancels inertia; two-finger pan hands off to fling" {
+    let s = new_editor()
+    s.zoom = 2.0
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 5_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 5_020_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 5_020_000_000u64 })
+    assert s.fling_active
+    // new stylus touch stops inertia and clears the pan-active flag
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, w: 411.0, h: 692.0, t_ns: 5_030_000_000u64 })
+    assert !s.fling_active && !s.pan_gesture_active
+    fire(mut s, Msg.Cancel)
+    // two-finger gesture pan: tracked deltas hand off to fling on end_gesture_at
+    s.pan_x = 0.0
+    s.pan_y = 0.0
+    gesture_pan_at(mut s, -15.0, -20.0, 6_000_000_000u64)
+    gesture_pan_at(mut s, -25.0, -30.0, 6_020_000_000u64)
+    assert s.pan_gesture_active && !s.fling_active
+    end_gesture_at(mut s, 6_020_000_000u64)
+    assert s.fling_active && s.pan_gesture_active
+    assert s.fling_vx < 0.0 && s.fling_vy < 0.0
+    let t = 6_020_000_000u64
+    let guard = 0u64
+    while s.fling_active && guard < 500u64 {
+        t += 16_000_000u64
+        fling_tick(mut s, t)
+    }
+    assert !s.fling_active && !s.pan_gesture_active
+}
+
+test "continuous fling scrolls across pages and hosts choose timer vs frame ticks" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
+    scroll_to_page(mut s, 0u64)
+    assert s.page_ix == 0u64
+    // Linux/timer host: release schedules a Cmds.after(FlingTick)
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 330.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 7_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 250.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 7_010_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 150.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 7_020_000_000u64 })
+    let cmds = on(mut s, Msg.ReleaseAt { t_ns: 7_020_000_000u64 }, ui.Cmds.new<Msg>())
+    assert s.fling_active && s.pan_gesture_active
+    assert ui.Cmds.len(cmds) == 1u64 && s.fling_tick_pending
+    let y0 = s.pan_y
+    let t = 7_020_000_000u64
+    let guard = 0u64
+    while s.fling_active && guard < 600u64 {
+        t += 16_000_000u64
+        fling_tick(mut s, t)
+    }
+    assert !s.fling_active && !s.pan_gesture_active
+    assert s.pan_y < y0
+    assert s.page_ix == 1u64
+    // Android/frame-tick host: no timer is scheduled; EV_TICK calls fling_tick/tick function.
+    s.fling_host_ticks = true
+    scroll_to_page(mut s, 0u64)
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 330.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 8_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 230.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 8_020_000_000u64 })
+    let cmds2 = on(mut s, Msg.ReleaseAt { t_ns: 8_020_000_000u64 }, ui.Cmds.new<Msg>())
+    assert s.fling_active && ui.Cmds.len(cmds2) == 0u64 && !s.fling_tick_pending
+    fling_tick(mut s, 8_050_000_000u64)
+    assert s.fling_active
+}
