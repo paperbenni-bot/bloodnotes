@@ -608,6 +608,10 @@ pub fn blood_android_event(
         if kind == ui.engine.EV_TICK {
             // Android's display link is the frame clock for the pure-Blood fling too: advance
             // inertia first, then load/prepare everything for the settled camera and draw.
+            // Direct state mutation below happens outside route_with, so invalidate the scene
+            // whenever a fling/preview frame changed something; otherwise frame_with sees an
+            // Idle scene and skips drawing (state moves but the screen freezes until touch).
+            let tick_busy = app.state.fling_active || app.state.tile_pending
             bn.fling_tick(mut app.state, now_ns)
             ensure_page_loaded(handle, mut app)
             render_pdf_if_needed(handle, mut app)
@@ -618,6 +622,9 @@ pub fn blood_android_event(
             prepare_pdf_thumbs(handle, mut app.state)
             bn.prepare_page_previews(mut app.state, handle)
             bn.prepare_ink_cache(mut app.state, handle)
+            if tick_busy || app.state.fling_active || app.state.tile_pending {
+                app.surface.inner.window.invalidate()
+            }
             ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
             if app.state.tile_pending || app.state.fling_active { app.dirty = true }
         } else {

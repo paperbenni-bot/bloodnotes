@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.6.0, arm64-v8a, Android 9+)** | [bloodnotes-0.6.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.6.0.apk) |
-| **Linux bundle (v0.6.0, x86_64)** | [bloodnotes-0.6.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.6.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.6.1, arm64-v8a, Android 9+)** | [bloodnotes-0.6.1.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.6.1.apk) |
+| **Linux bundle (v0.6.1, x86_64)** | [bloodnotes-0.6.1-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.6.1-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,23 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.6.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.6.1-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.6.0 — pure-Blood kinetic fling (camera inertia), no platform physics glue.**
+> **Status: v0.6.1 — fix Android fling rendering loop.**
+> - **Kinetic fling now visibly animates on Android:** frame ticks advanced the pure-Blood
+>   inertia state directly after `route_with`, but the UI scene still looked idle, so
+>   `Surface.frame_with` skipped drawing until the next touch (state advanced, screen froze, then
+>   teleported on tap). Tick frames that step a fling or upgrade preview tiles now invalidate the
+>   scene before presenting; the host requests the next frame only while the fling/preview
+>   work is active, so the render loop is never kept busy permanently.
+> - **Screenshots moved out of this repo:** images now live in
+>   [paperbenni-bot/assets](https://github.com/paperbenni-bot/assets) under `bloodnotes/` and are
+>   linked from the README and website; they are refreshed only for major visual releases, not
+>   on every app release.
+>
+> **v0.6.0 — pure-Blood kinetic fling (camera inertia), no platform physics glue.**
 > - **Flick to scroll:** lifting a finger after a fast pan now hands off to a pure-Blood inertia
 >   integrator shared by Android and Linux. A short timestamped ring buffer of camera positions
 >   estimates release velocity (weighted secant estimate over the last 100 ms, newest weighted

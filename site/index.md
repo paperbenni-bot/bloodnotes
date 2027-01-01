@@ -64,7 +64,12 @@ features:
 
 ## Status
 
-v__VERSION__ adds **pure-Blood kinetic fling (camera inertia)** shared by Android and Linux:
+v__VERSION__ fixes the Android fling render loop (frame ticks now invalidate the scene before
+presenting, so inertia animates smoothly while active and the render loop goes idle again when
+the fling/preview work ends). Screenshots are served from the separate
+[paperbenni-bot/assets](https://github.com/paperbenni-bot/assets) repo.
+
+v0.6.0 added **pure-Blood kinetic fling (camera inertia)** shared by Android and Linux:
 
 - **Flick to scroll:** releasing after a fast pan hands off to a timestamped velocity tracker
   in `core/update.blood` (weighted 100 ms secant estimate; holding still before lifting decays
