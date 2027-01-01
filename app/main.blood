@@ -624,7 +624,7 @@ fn handle_wire_event(
     b: i32,
     now_ns: u64,
     text: [u8],
-) -> Option<u32> needs { AndroidStorageHost, ui.WindowHost } {
+) -> Option<u32> needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
     if kind == EV_RAW_POINTER {
         bn.set_pointer_sample(mut app.state, a.to_f32() / 4096.0, bn.pointer_kind_from_android(mods))
         return .Some(0u32)
@@ -703,8 +703,9 @@ fn handle_wire_event(
         bn.end_gesture_at(mut app.state, now_ns)
         ensure_page_loaded(handle, mut app)
         app.surface.inner.window.invalidate()
-        let flags = ui.android.Surface.requests(app.surface, 0u32, true)
-        return .Some(if app.state.input.fling_active { flags | ui.android.REQ_WANTS_FRAME } else { flags })
+        app.dirty = true
+        prepare_android_idle(handle, mut app)
+        return .Some(finish_android_flags(mut app, kind))
     }
     if kind == EV_SCROLL_END {
         bn.fire(mut app.state, bn.Msg.ScrollHostEnd { cancel: a != 0, t_ns: now_ns })
@@ -827,8 +828,10 @@ fn tick_android_frame(
     // deliver several historical events before a single tick. Preview tiles created during
     // panning upgrade within a small per-frame CPU budget; keep scheduling ticks until every
     // visible tile is full resolution.
-    let pdf_thumbs_changed = bnhost.prepare_pdf_thumbs(mut app.state, handle)
+    // Submit/poll full-page scroll-resolution PDF textures before low-res neighbor thumbs so
+    // the worker prioritizes pages already visible during a fling.
     let pdf_hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
+    let pdf_thumbs_changed = bnhost.prepare_pdf_thumbs(mut app.state, handle)
     let previews_changed = bn.prepare_page_previews(mut app.state, handle)
     bn.prepare_ink_cache(mut app.state, handle)
     let home_thumb_changed = if app.state.screen == bn.Screen.Home && bnhost.home_thumbs_pending(app.state) {
@@ -886,12 +889,41 @@ fn tick_android_frame(
 
 /// Non-frame event preparation: load the active page lazily and refresh PDF caches that
 /// affect the next draw.
+fn same_u32_list(a: Vec<u32>, b: Vec<u32>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
 fn prepare_android_idle(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
     ensure_page_loaded(handle, mut app)
     let view_changed = prepare_pdf_view(handle, mut app)
     let hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
     let search_changed = if bn.search_work_pending(app.state) { index_one_search(handle, mut app) } else { false }
-    if view_changed || hi_changed || search_changed {
+    // Keep ink/previews out of high-frequency move/drag events; they run on ticks while a
+    // fling/gesture is busy and once more when the gesture releases (EV_UP / gesture end).
+    let idle_ink = app.state.input.gesture == bn.Gesture.Idle
+        && !app.state.input.zoom_gesture_active && !app.state.input.pan_gesture_active
+        && !app.state.input.fling_active && !app.state.input.scroll_drag_active
+    let previews_changed = if idle_ink { bn.prepare_page_previews(mut app.state, handle) } else { false }
+    let ink_changed = if idle_ink {
+        let prev_imgs = app.state.ink.tile_images.clone()
+        let prev_tile_active = app.state.ink.tile_active
+        let prev_pending = app.state.ink.tile_pending
+        let prev_x0 = app.state.ink.tile_x0
+        let prev_y0 = app.state.ink.tile_y0
+        let prev_page_w = app.state.ink.tile_page_w
+        bn.prepare_ink_cache(mut app.state, handle)
+        prev_tile_active != app.state.ink.tile_active
+            || prev_pending != app.state.ink.tile_pending
+            || prev_x0 != app.state.ink.tile_x0 || prev_y0 != app.state.ink.tile_y0
+            || prev_page_w != app.state.ink.tile_page_w
+            || !same_u32_list(prev_imgs, app.state.ink.tile_images)
+    } else { false }
+    if view_changed || hi_changed || search_changed || previews_changed || ink_changed
+        || (idle_ink && app.state.ink.tile_pending) {
         app.surface.inner.window.invalidate()
         app.dirty = true
     }

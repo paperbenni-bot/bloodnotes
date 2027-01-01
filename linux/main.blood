@@ -694,8 +694,8 @@ fn linux_on(
         }
     }
     prepare_pdf_view(mut s, s.host.window_host)
-    let _ = bnhost.prepare_pdf_thumbs(mut s, s.host.window_host)
     let _ = bnhost.prepare_pdf_hi_pages(mut s, s.host.window_host)
+    let _ = bnhost.prepare_pdf_thumbs(mut s, s.host.window_host)
     let _ = bn.prepare_page_previews(mut s, s.host.window_host)
     bn.prepare_ink_cache(mut s, s.host.window_host)
     // Linux has no per-frame app callback: while preview tiles are upgrading or background
@@ -976,6 +976,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 if no_tiles {
                     state.ink.tile_active = false
                     state.ink.tile_images.clear()
+                    state.ink.cache.view_active = false
+                    state.ink.cache.view_images.clear()
+                    for oi in 0..state.ink.other_caches.len() {
+                        state.ink.other_caches[oi].view_active = false
+                        state.ink.other_caches[oi].view_images.clear()
+                    }
                 }
                 // Agent/visual check hook: leave a gesture active so the cached PDF texture
                 // is transformed by the UI (as during a real pan/pinch) instead of re-rendered.

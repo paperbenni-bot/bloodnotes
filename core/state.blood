@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.14.0"
+pub const APP_VERSION: str = "0.15.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 @derive(Copy, Eq, Show)
@@ -47,6 +47,22 @@ pub enum SelectionAction {
     Move
     Scale
     Rotate
+}
+
+/// Which selection handle is under the pointer: rotate knob, 4 corners and 4 side midpoints
+/// (8 scaling handles; opposite edge/corner is the fixed anchor during scaling).
+@derive(Copy, Eq, Show)
+pub enum SelectionHandle {
+    Miss
+    Rotate
+    ScaleTopLeft
+    ScaleTop
+    ScaleTopRight
+    ScaleRight
+    ScaleBottomRight
+    ScaleBottom
+    ScaleBottomLeft
+    ScaleLeft
 }
 
 /// Host-reported pointer kind, mapped from Android `MotionEvent.TOOL_TYPE_*` at the boundary.
@@ -114,10 +130,10 @@ pub enum Msg {
     TogglePdfEmbed
     CycleLayout
     SetLayout(PageLayout)
-    ToggleFingerDraw
-    FingerModePress
-    FingerModeRelease { moved: bool }
-    FingerModeCancel
+    ToggleHandTool
+    HandToolPress
+    HandToolRelease { moved: bool }
+    HandToolCancel
     ScrollDrag { ratio: f32 }
     ScrollDragEnd
     ZoomHintTick
@@ -165,6 +181,7 @@ pub enum Msg {
     ScrollBy { area: ScrollArea, dy: f32, t_ns: u64 = 0u64 }
     ScrollHostEnd { cancel: bool, t_ns: u64 = 0u64 }
     ScrollTick { area: ScrollArea }
+    ToggleSelAspect
     DeleteSelection
 }
 
@@ -301,15 +318,19 @@ pub struct InputState {
     pub last_y: f32 = 0.0
     /// True when a move-selection drag actually changed the page.
     pub move_changed: bool = false
-    // --- live selection transform (move / corner scale / rotate handle) ------
+    // --- live selection transform (move / 8-handle scale / rotate knob) -----
     pub sel_action: SelectionAction = .Idle
+    pub sel_handle: SelectionHandle = .Miss
     pub sel_bbox: InkBBox = InkBBox {}
     pub sel_dx: f32 = 0.0
     pub sel_dy: f32 = 0.0
-    pub sel_scale: f32 = 1.0
+    /// Per-axis scale factors anchored at `sel_anchor_x/y` (opposite handle/edge).
+    pub sel_scale_x: f32 = 1.0
+    pub sel_scale_y: f32 = 1.0
+    pub sel_anchor_x: f32 = 0.0
+    pub sel_anchor_y: f32 = 0.0
     pub sel_rot: f32 = 0.0
     pub sel_start_angle: f32 = 0.0
-    pub sel_start_dist: f32 = 1.0
     /// Pre-tessellated selected strokes in selection-local page coordinates (relative to
     /// `sel_bbox` top-left), reused across every transform frame.
     pub sel_preview: Vec<InkTri> = []
@@ -390,6 +411,9 @@ pub struct PdfState {
     pub hi_file: str = ""
     pub hi_epoch: u64 = 0u64
     pub hi_tick: u64 = 0u64
+    /// Large PDF textures uploaded during the current host prepare cycle (budget: at most one
+    /// per frame so background page results never stack into a frame drop).
+    pub uploads_this_frame: u64 = 0u64
 }
 
 /// Dry-ink runtime: revisions, incremental append metadata, tile grid and ink previews.
@@ -403,8 +427,10 @@ pub struct InkState {
     pub append_y0: f32 = 0.0
     pub append_x1: f32 = 0.0
     pub append_y1: f32 = 0.0
-    /// Dry-ink tile cache (rasterized committed strokes) and the visible tile grid.
+    /// Dry-ink tile cache (rasterized committed strokes) for the active page.
     pub cache: InkCache = InkCache {}
+    /// Tile caches for the other visible pages in continuous layouts.
+    pub other_caches: Vec<InkCache> = []
     pub tile_active: bool = false
     pub tile_images: Vec<u32> = []
     pub tile_x0: u64 = 0u64
@@ -548,6 +574,9 @@ pub struct State {
     pub tool: u8 = TOOL_PEN
     pub last_shape_tool: u8 = TOOL_LINE
     pub last_select_tool: u8 = TOOL_LASSO
+    /// Selection transform option: lock aspect ratio during corner scaling. Freed scaling
+    /// (default) snaps back to uniform when the drag stays near the selection diagonal.
+    pub sel_keep_aspect: bool = false
     pub pen_color: u32 = 0x23262D
     pub hl_color: u32 = 0xFFE066
     pub size_ix: u8 = 1u8
@@ -557,8 +586,9 @@ pub struct State {
     // --- editor chrome / input mode -----------------------------------------
     /// All editor UI (bars, pills, banners, scroll handle) hidden by a middle tap.
     pub chrome_hidden: bool = false
-    /// When true a single finger draws/erases instead of panning (two fingers still pan/zoom).
-    pub finger_draw: bool = false
+    /// Hand tool: drag with any pointer (stylus, finger, mouse) to scroll/pan; tapping again
+    /// returns to the previously active drawing/selection tool (which stays in `tool`).
+    pub hand_active: bool = false
     /// Transient zoom-level pill visibility after scroll/zoom activity.
     pub zoom_hint_visible: bool = false
     pub zoom_hint_until_ns: u64 = 0u64
@@ -566,8 +596,8 @@ pub struct State {
     /// Transient right-edge scroll scrubber visibility after scroll/zoom activity.
     pub side_hint_visible: bool = false
     pub side_hint_until_ns: u64 = 0u64
-    /// True while the finger-mode icon is held down (shows its descriptive tooltip).
-    pub finger_tip_visible: bool = false
+    /// True while the hand-tool button is held down (shows its anchored tooltip).
+    pub hand_tip_visible: bool = false
     // --- home/library UI state ----------------------------------------------
     pub home_folder: u64 = 0u64
     pub search_text: str = ""
@@ -705,7 +735,8 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.zoom_hint_until_ns = 0u64
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
-    s.finger_tip_visible = false
+    s.hand_active = false
+    s.hand_tip_visible = false
     s.home_folder = 0u64
     s.search_text = ""
     s.search = SearchState {}

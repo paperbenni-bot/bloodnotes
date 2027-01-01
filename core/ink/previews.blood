@@ -39,9 +39,6 @@ fn build_ink_preview(
         }
     }
     tile_rgba8_into(px.view_of(), lw, lh, mut rgba)
-    if page.texts.len() > 0u64 && lsc > 0.0001 {
-        draw_page_text_bitmap(mut rgba, lw, lh, page, lw.to_f32() / lsc, lh.to_f32() / lsc)
-    }
     ui.WindowHost.image(host, old_image.to_u64(), rgba.view_of(), lw, lh).to_u32()
 }
 
@@ -75,18 +72,6 @@ fn remove_preview_entry(mut s: State, host: u64, p: u64) -> bool needs { ui.Wind
     false
 }
 
-/// Active pages need a full-page low-res ink sheet as a smooth underlay while crisp tiles
-/// are still being built (continuous layout, page switches, pan/zoom, or catch-up frames).
-fn active_preview_needed(s: State, nb: Notebook, pi: u64) -> bool {
-    if is_continuous_layout(s) { return true }
-    if s.ink.tile_pending || s.ink.cache.catchup || s.ink.tile_active == false { return true }
-    if s.ink.cache.page_ix != pi || s.ink.cache.nb_id != nb.id || !s.ink.cache.valid { return true }
-    if s.ink.cache.applied_rev != s.ink.rev { return true }
-    if s.input.gesture == Gesture.MoveSelection { return true }
-    s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == Gesture.Pan
-        || s.input.scroll_drag_active || s.input.fling_active
-}
-
 /// True when a visible non-active loaded page with ink still lacks a fresh low-res preview.
 /// Hosts keep ticking while this is true (one preview is built per call to stay in budget).
 pub fn page_previews_pending(s: State) -> bool {
@@ -96,11 +81,10 @@ pub fn page_previews_pending(s: State) -> bool {
     let continuous = is_continuous_layout(s)
     let (lo, hi) = if continuous { visible_page_range(s, s.view.width, s.view.height) } else { (pi, pi) }
     let total = nb.pages.len()
-    let active_need = active_preview_needed(s, nb, pi)
     let p = lo
     while p <= hi && p < total {
         let page = nb.pages[p]
-        if (p != pi || active_need) && page.loaded && page_has_content(page) {
+        if p != pi && page.loaded && page_has_content(page) {
             let found = for k in 0..s.ink.previews.len() {
                 let e = s.ink.previews[k]
                 if e.page_ix == p && e.rev == page.rev && e.image != 0u32 {
@@ -139,15 +123,14 @@ pub fn prepare_page_previews(mut s: State, host: u64) -> bool needs { ui.WindowH
     let continuous = is_continuous_layout(s)
     let (lo, hi) = if continuous { visible_page_range(s, s.view.width, s.view.height) } else { (pi, pi) }
     let total = nb.pages.len()
-    let active_need = active_preview_needed(s, nb, pi)
     let changed = false
     let target = total
-    // Touch/screen all visible entries first (LRU protection), release stale blank-page
-    // previews, and choose the active page as highest-priority build target.
+    // Touch/screen all visible non-active entries first (LRU protection), release stale
+    // blank-page previews, and choose the first missing visible page as build target.
     let p = lo
     while p <= hi && p < total {
         let page = s.doc.notebooks[ni].pages[p]
-        if p == pi && !active_need { p += 1u64; continue }
+        if p == pi { p += 1u64; continue }
         if page.loaded {
             if !page_has_content(page) {
                 if remove_preview_entry(mut s, host, p) { changed = true }
@@ -162,8 +145,8 @@ pub fn prepare_page_previews(mut s: State, host: u64) -> bool needs { ui.WindowH
                     let idx = found - 1u64
                     s.ink.previews[idx].last_used = tick
                     let need = s.ink.previews[idx].rev != page.rev || s.ink.previews[idx].image == 0u32
-                    if need && (target == total || (p == pi && target != pi)) { target = p }
-                } else if target == total || (p == pi && target != pi) {
+                    if need && target == total { target = p }
+                } else if target == total {
                     target = p
                 }
             }

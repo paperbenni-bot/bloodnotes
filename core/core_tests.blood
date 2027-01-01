@@ -683,10 +683,10 @@ test "zoom pill shows after scroll/zoom activity and hides at its deadline" {
     assert s.zoom_hint_visible
 }
 
-test "finger tap toggles editor chrome; finger draw mode draws and two fingers pan" {
+test "finger drags pan while taps toggle chrome; two-finger pans still work" {
     let s = new_editor()
     set_pointer_sample(mut s, 0.5, PointerKind.Finger)
-    // Scroll mode: a still finger tap toggles chrome instead of flinging/panning.
+    // A still finger tap in scroll mode toggles chrome instead of flinging/panning.
     fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 320.0, p: 0.55, t_ns: 1_000_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 1_100_000_000u64 })
     assert s.chrome_hidden
@@ -701,57 +701,60 @@ test "finger tap toggles editor chrome; finger draw mode draws and two fingers p
     fire(mut s, Msg.Move { x: 180.0, y: 300.0, p: 0.55, t_ns: 2_020_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 2_020_000_000u64 })
     assert !s.chrome_hidden && s.input.gesture_moved
-    // Drawing mode: one finger draws; a still finger tap toggles chrome without a dot.
-    fire(mut s, Msg.ToggleFingerDraw)
-    assert s.finger_draw
-    let before = page_of(s).strokes.len()
-    fire(mut s, Msg.Press { mode: Gesture.Draw, x: 100.0, y: 100.0, p: 0.5, t_ns: 3_000_000_000u64 })
-    fire(mut s, Msg.Move { x: 160.0, y: 140.0, p: 0.7, t_ns: 3_020_000_000u64 })
-    fire(mut s, Msg.ReleaseAt { t_ns: 3_040_000_000u64 })
-    assert page_of(s).strokes.len() == before + 1u64
-    fire(mut s, Msg.Press { mode: Gesture.Draw, x: 120.0, y: 120.0, p: 0.5, t_ns: 4_000_000_000u64 })
-    fire(mut s, Msg.ReleaseAt { t_ns: 4_050_000_000u64 })
-    assert s.chrome_hidden && page_of(s).strokes.len() == before + 1u64
-    // Host blur cancels the finger stroke, then two-finger pan works while in drawing mode.
+    // Two-finger pan works independently of the active tool.
     let s2 = new_editor()
     set_pointer_sample(mut s2, 0.5, PointerKind.Finger)
-    fire(mut s2, Msg.ToggleFingerDraw)
-    fire(mut s2, Msg.Press { mode: Gesture.Draw, x: 100.0, y: 100.0, p: 0.5, t_ns: 5_000_000_000u64 })
-    fire(mut s2, Msg.Move { x: 110.0, y: 110.0, p: 0.5, t_ns: 5_010_000_000u64 })
-    fire(mut s2, Msg.Cancel)
+    fire(mut s2, Msg.SetTool(TOOL_PEN))
     gesture_pan_at(mut s2, -20.0, -30.0, 5_020_000_000u64)
     assert s2.input.pan_gesture_active
     assert page_of(s2).strokes.len() == 0u64
-    // A still finger tap with the eraser selected also toggles chrome and deletes nothing.
-    let s3 = new_editor()
-    draw_line(mut s3, 100.0, 100.0, 160.0, 100.0)
-    fire(mut s3, Msg.SetTool(TOOL_ERASER))
-    set_pointer_sample(mut s3, 0.5, PointerKind.Finger)
-    fire(mut s3, Msg.ToggleFingerDraw)
-    fire(mut s3, Msg.Press { mode: Gesture.Erase, x: 100.0, y: 100.0, p: 0.5, t_ns: 6_000_000_000u64 })
-    fire(mut s3, Msg.ReleaseAt { t_ns: 6_050_000_000u64 })
-    assert s3.chrome_hidden && page_of(s3).strokes.len() == 1u64
 }
 
-test "finger mode icon shows a tooltip while held and toggles on release" {
+test "hand tool pans with any pointer, shows an anchored tooltip and restores the last tool" {
     let s = new_editor()
-    assert !s.finger_draw && !s.finger_tip_visible
-    fire(mut s, Msg.FingerModePress)
-    assert s.finger_tip_visible
-    // A drag away from the icon cancels the toggle.
-    fire(mut s, Msg.FingerModeRelease { moved: true })
-    assert !s.finger_tip_visible && !s.finger_draw
-    fire(mut s, Msg.FingerModePress)
-    fire(mut s, Msg.FingerModeRelease { moved: false })
-    assert !s.finger_tip_visible && s.finger_draw
-    fire(mut s, Msg.FingerModePress)
-    fire(mut s, Msg.FingerModeCancel)
-    assert !s.finger_tip_visible && s.finger_draw
+    set_pointer_sample(mut s, 0.5, PointerKind.Unknown)
+    assert !s.hand_active && !s.hand_tip_visible && s.tool == TOOL_PEN
+    // Stylus/mouse and finger panning: hand tool enables any-pointer pan; fingers already pan
+    // for non-text tools.
+    assert !hand_or_finger_pan(s)
+    set_pointer_sample(mut s, 0.5, PointerKind.Finger)
+    assert hand_or_finger_pan(s)
+    set_pointer_sample(mut s, 0.5, PointerKind.Unknown)
+    // Hold shows the tooltip; dragging away cancels the toggle.
+    fire(mut s, Msg.HandToolPress)
+    assert s.hand_tip_visible
+    fire(mut s, Msg.HandToolRelease { moved: true })
+    assert !s.hand_tip_visible && !s.hand_active
+    // A tap toggles hand on; hand pans stylus/mouse; tapping again returns to the same tool.
+    fire(mut s, Msg.HandToolPress)
+    fire(mut s, Msg.HandToolRelease { moved: false })
+    assert !s.hand_tip_visible && s.hand_active && s.tool == TOOL_PEN
+    assert hand_or_finger_pan(s)
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    assert !s.hand_active && s.tool == TOOL_ERASER
+    fire(mut s, Msg.ToggleHandTool)
+    assert s.hand_active && s.tool == TOOL_ERASER
+    fire(mut s, Msg.HandToolPress)
+    fire(mut s, Msg.HandToolRelease { moved: false })
+    assert !s.hand_active && s.tool == TOOL_ERASER
+    fire(mut s, Msg.SetTool(TOOL_LASSO))
+    fire(mut s, Msg.ToggleHandTool)
+    assert s.hand_active && s.tool == TOOL_LASSO
+    fire(mut s, Msg.ToggleHandTool)
+    assert !s.hand_active && s.tool == TOOL_LASSO
+    // Picking another tool while hand is active exits hand mode.
+    fire(mut s, Msg.ToggleHandTool)
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    assert !s.hand_active && s.tool == TOOL_PEN
+    // Cancel clears the tooltip; hiding chrome suppresses it.
+    fire(mut s, Msg.HandToolPress)
+    fire(mut s, Msg.HandToolCancel)
+    assert !s.hand_tip_visible
     toggle_chrome(mut s)
     assert s.chrome_hidden
-    fire(mut s, Msg.FingerModePress)
+    fire(mut s, Msg.HandToolPress)
+    assert !s.hand_tip_visible
     toggle_chrome(mut s)
-    assert !s.finger_tip_visible
 }
 
 test "PDF viewport texture is crisp only for its exact notebook, page and camera" {
@@ -1548,6 +1551,31 @@ test "home and editor search results share bounded kinetic scrolling and flings"
     assert ed.search.editor_scroll.offset == 0.0
 }
 
+test "side handles scale a selected text box on one axis from the opposite edge" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 120.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Side scale this text box"))
+    fire(mut s, Msg.CommitText)
+    let orig = page_of(s).texts[0]
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 30.0, y: 80.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 420.0, y: 260.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.text_selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let cy = (b.y0 + b.y1) * 0.5
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: b.x1, y: cy, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.sel_action == .Scale && s.input.sel_handle == .ScaleRight
+    fire(mut s, Msg.Move { x: b.x0 + (b.x1 - b.x0) * 1.5, y: cy, p: 0.55, t_ns: 4_100_000u64 })
+    assert std.f32.abs(s.input.sel_scale_x - 1.5) < 0.01 && s.input.sel_scale_y == 1.0
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    let scaled = page_of(s).texts[0]
+    assert std.f32.abs(scaled.x - orig.x) < 0.05
+    assert std.f32.abs(scaled.w - orig.w * 1.5) < 0.05
+    assert std.f32.abs(scaled.size - orig.size) < 0.01
+}
+
 test "folders move between parents safely and breadcrumbs expose their chain" {
     let s = new_editor()
     let school = add_folder_at(mut s.doc, "School", 0u32, 0u64)
@@ -1605,18 +1633,22 @@ test "selection transform moves, scales and rotates strokes without per-frame pa
     assert std.f32.abs(page_of(s).strokes[0].points[0].x - orig.strokes[0].points[0].x) < 0.01
     fire(mut s, Msg.Redo)
     assert std.f32.abs(page_of(s).strokes[0].points[0].x - (orig.strokes[0].points[0].x + 25.0)) < 0.01
-    // Scale from a corner handle to double the selection around its centre.
+    // Scale from the bottom-right corner along the diagonal: the top-left corner stays fixed
+    // and the free-scale diagonal snap preserves the aspect ratio (uniform 1.5x factor).
     let b1 = selection_bbox(s) ?? return
-    let c1x = (b1.x0 + b1.x1) * 0.5
-    let c1y = (b1.y0 + b1.y1) * 0.5
     let press_x = b1.x1
     let press_y = b1.y1
     fire(mut s, Msg.Press { mode: Gesture.Select, x: press_x, y: press_y, p: 0.55, t_ns: 4_000_000u64 })
-    assert s.input.sel_action == .Scale
-    fire(mut s, Msg.Move { x: c1x + (press_x - c1x) * 2.0, y: c1y + (press_y - c1y) * 2.0, p: 0.55, t_ns: 4_100_000u64 })
+    assert s.input.sel_action == .Scale && s.input.sel_handle == .ScaleBottomRight
+    fire(mut s, Msg.Move { x: b1.x0 + (b1.x1 - b1.x0) * 1.5, y: b1.y0 + (b1.y1 - b1.y0) * 1.5, p: 0.55, t_ns: 4_100_000u64 })
+    assert std.f32.abs(s.input.sel_scale_x - s.input.sel_scale_y) < 0.01
     fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
     let scaled = page_of(s)
-    assert std.f32.abs(scaled.strokes[0].size - orig.strokes[0].size * 2.0) < 0.01
+    assert std.f32.abs(scaled.strokes[0].size - orig.strokes[0].size * 1.5) < 0.01
+    let b1s = selection_bbox(s) ?? return
+    assert std.f32.abs(b1s.x0 - b1.x0) < 0.05 && std.f32.abs(b1s.y0 - b1.y0) < 0.05
+    assert std.f32.abs((b1s.x1 - b1s.x0) - (b1.x1 - b1.x0) * 1.5) < 0.5
+    assert std.f32.abs((b1s.y1 - b1s.y0) - (b1.y1 - b1.y0) * 1.5) < 0.5
     // Rotate from the knob above the box by 90 degrees clockwise.
     let b2 = selection_bbox(s) ?? return
     let c2x = (b2.x0 + b2.x1) * 0.5
@@ -1646,6 +1678,84 @@ test "selection transform moves, scales and rotates strokes without per-frame pa
     let _ = rotated
 }
 
+test "selection exposes 8 resize handles plus rotate and supports free, snapped and locked scaling" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 260.0, 140.0)
+    draw_line(mut s, 120.0, 200.0, 240.0, 220.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 80.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: 320.0, y: 280.0, p: 0.55, t_ns: 1_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    let b = selection_bbox(s) ?? return
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    // All eight scaling positions and the rotate knob hit their own handle.
+    assert selection_handle_hit(s, b.x0, b.y0, pg.scale) == .ScaleTopLeft
+    assert selection_handle_hit(s, cx, b.y0, pg.scale) == .ScaleTop
+    assert selection_handle_hit(s, b.x1, b.y0, pg.scale) == .ScaleTopRight
+    assert selection_handle_hit(s, b.x1, cy, pg.scale) == .ScaleRight
+    assert selection_handle_hit(s, b.x1, b.y1, pg.scale) == .ScaleBottomRight
+    assert selection_handle_hit(s, cx, b.y1, pg.scale) == .ScaleBottom
+    assert selection_handle_hit(s, b.x0, b.y1, pg.scale) == .ScaleBottomLeft
+    assert selection_handle_hit(s, b.x0, cy, pg.scale) == .ScaleLeft
+    let knob_y = b.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
+    assert selection_handle_hit(s, cx, knob_y, pg.scale) == .Rotate
+    // Visual handles are compact.
+    assert SEL_CORNER_SIZE <= 15.0 && SEL_KNOB_SIZE <= 26.0
+    let orig = page_of(s)
+    let bw = b.x1 - b.x0
+    let bh = b.y1 - b.y0
+    // Free corner scaling far from the diagonal scales both axes independently and anchors
+    // the opposite (top-left) corner.
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: b.x1, y: b.y1, p: 0.55, t_ns: 3_000_000u64 })
+    assert s.input.sel_action == .Scale && s.input.sel_anchor_x == b.x0 && s.input.sel_anchor_y == b.y0
+    fire(mut s, Msg.Move { x: b.x0 + bw * 2.0, y: b.y0 + bh * 0.5, p: 0.55, t_ns: 3_100_000u64 })
+    assert std.f32.abs(s.input.sel_scale_x - 2.0) < 0.01
+    assert std.f32.abs(s.input.sel_scale_y - 0.5) < 0.01
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_200_000u64 })
+    let fo = orig.strokes[0].points[0]
+    let fp = page_of(s).strokes[0].points[0]
+    assert std.f32.abs(fp.x - (b.x0 + (fo.x - b.x0) * 2.0)) < 0.02
+    assert std.f32.abs(fp.y - (b.y0 + (fo.y - b.y0) * 0.5)) < 0.02
+    // The geometric-mean stroke size is unchanged for 2x * 0.5x scaling.
+    assert std.f32.abs(page_of(s).strokes[0].size - orig.strokes[0].size) < 0.02
+    fire(mut s, Msg.Undo)
+    // A corner drag slightly off the diagonal snaps back to the original aspect ratio.
+    let bs = selection_bbox(s) ?? return
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: bs.x1, y: bs.y1, p: 0.55, t_ns: 4_000_000u64 })
+    fire(mut s, Msg.Move { x: bs.x0 + bw * 1.5, y: bs.y0 + bh * 1.5 + bh * 0.015, p: 0.55, t_ns: 4_100_000u64 })
+    assert std.f32.abs(s.input.sel_scale_x - s.input.sel_scale_y) < 0.01
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    fire(mut s, Msg.Undo)
+    // Side handles scale only their own axis, anchored at the opposite edge midpoint.
+    let bside = selection_bbox(s) ?? return
+    let side_cy = (bside.y0 + bside.y1) * 0.5
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: bside.x1, y: side_cy, p: 0.55, t_ns: 5_000_000u64 })
+    assert s.input.sel_action == .Scale && s.input.sel_handle == .ScaleRight
+    assert s.input.sel_anchor_x == bside.x0 && std.f32.abs(s.input.sel_anchor_y - side_cy) < 0.01
+    fire(mut s, Msg.Move { x: bside.x0 + bw * 1.5, y: side_cy, p: 0.55, t_ns: 5_100_000u64 })
+    assert std.f32.abs(s.input.sel_scale_x - 1.5) < 0.01 && s.input.sel_scale_y == 1.0
+    fire(mut s, Msg.ReleaseAt { t_ns: 5_200_000u64 })
+    let so = orig.strokes[0].points[0]
+    let sp = page_of(s).strokes[0].points[0]
+    assert std.f32.abs(sp.x - (bside.x0 + (so.x - bside.x0) * 1.5)) < 0.02
+    assert std.f32.abs(sp.y - so.y) < 0.02
+    fire(mut s, Msg.Undo)
+    // Aspect lock forces uniform scaling even for a far-off-diagonal corner drag.
+    fire(mut s, Msg.ToggleSelAspect)
+    assert s.sel_keep_aspect
+    let bl = selection_bbox(s) ?? return
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: bl.x1, y: bl.y1, p: 0.55, t_ns: 6_000_000u64 })
+    fire(mut s, Msg.Move { x: bl.x0 + bw * 2.0, y: bl.y0 + bh * 0.5, p: 0.55, t_ns: 6_100_000u64 })
+    assert std.f32.abs(s.input.sel_scale_x - s.input.sel_scale_y) < 0.01
+    assert std.f32.abs(s.input.sel_scale_x - s.input.sel_scale_y) < 0.01
+    fire(mut s, Msg.ReleaseAt { t_ns: 6_200_000u64 })
+    fire(mut s, Msg.ToggleSelAspect)
+    assert !s.sel_keep_aspect
+}
+
 test "text boxes are selectable, movable, scaled, rotated and deleted by the selection tool" {
     let s = new_editor()
     fire(mut s, Msg.SetTool(TOOL_TEXT))
@@ -1669,13 +1779,12 @@ test "text boxes are selectable, movable, scaled, rotated and deleted by the sel
     assert std.f32.abs(moved.x - (orig.x + 25.0)) < 0.01
     assert std.f32.abs(moved.y - (orig.y + 15.0)) < 0.01
     assert s.input.text_selection.len() == 1u64
-    // Scale around the selection centre.
+    // Scale from the bottom-right corner: top-left stays anchored and the diagonal snap
+    // keeps the aspect ratio (uniform 1.5x text size and width).
     let b1 = selection_bbox(s) ?? return
-    let c1x = (b1.x0 + b1.x1) * 0.5
-    let c1y = (b1.y0 + b1.y1) * 0.5
     fire(mut s, Msg.Press { mode: Gesture.Select, x: b1.x1, y: b1.y1, p: 0.55, t_ns: 5_000_000u64 })
     assert s.input.sel_action == .Scale
-    fire(mut s, Msg.Move { x: c1x + (b1.x1 - c1x) * 1.5, y: c1y + (b1.y1 - c1y) * 1.5, p: 0.55, t_ns: 5_100_000u64 })
+    fire(mut s, Msg.Move { x: b1.x0 + (b1.x1 - b1.x0) * 1.5, y: b1.y0 + (b1.y1 - b1.y0) * 1.5, p: 0.55, t_ns: 5_100_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 5_200_000u64 })
     let scaled = page_of(s).texts[0]
     assert std.f32.abs(scaled.size - orig.size * 1.5) < 0.01

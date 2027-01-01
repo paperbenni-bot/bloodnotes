@@ -89,7 +89,7 @@ pub fn toggle_chrome(mut s: State) {
         s.zoom_hint_until_ns = 0u64
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
-        s.finger_tip_visible = false
+        s.hand_tip_visible = false
     } else {
         show_side_hint(mut s)
     }
@@ -258,7 +258,8 @@ pub fn create_notebook(mut s: State, template: u8) {
     s.zoom_hint_until_ns = 0u64
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
-    s.finger_tip_visible = false
+    s.hand_active = false
+    s.hand_tip_visible = false
     s.screen = Screen.Editor
     if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(ni_f) {
         let _ = ni_f
@@ -290,7 +291,8 @@ pub fn open_notebook(mut s: State, id: u64) {
         s.zoom_hint_until_ns = 0u64
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
-        s.finger_tip_visible = false
+        s.hand_active = false
+        s.hand_tip_visible = false
         s.pages_open = false
         s.overlay = Overlay.Closed
         s.search.open = false
@@ -359,7 +361,8 @@ pub fn go_back(mut s: State) {
         s.zoom_hint_until_ns = 0u64
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
-        s.finger_tip_visible = false
+        s.hand_active = false
+        s.hand_tip_visible = false
         s.pages_open = false
         s.overlay = Overlay.Closed
         s.input.scroll_drag_active = false
@@ -498,6 +501,27 @@ pub fn set_stylus_button(mut s: State, down: bool) {
     }
 }
 
+/// Toggles the hand (pan/scroll) tool. The active drawing/selection tool stays in `tool`, so
+/// tapping the hand button again restores exactly what was active before (pen, eraser, text,
+/// shape, selection, ...).
+fn toggle_hand_tool(mut s: State) {
+    if s.input.gesture != Gesture.Idle { return }
+    if !s.hand_active {
+        if s.text.active { finish_text_edit(mut s, true) }
+        s.hand_active = true
+    } else {
+        s.hand_active = false
+    }
+}
+
+/// True when a pointer-down on the page should start a pan/scroll gesture instead of the
+/// active tool: the hand tool always pans (stylus, mouse and finger), and fingers pan by
+/// default for non-text tools.
+pub fn hand_or_finger_pan(s: State) -> bool {
+    if s.hand_active { return true }
+    s.input.tool_kind == PointerKind.Finger && s.tool != TOOL_TEXT
+}
+
 /// Shared press handling for Msg.Press and Msg.PressAt.
 fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -> bool {
     s.input.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
@@ -556,11 +580,11 @@ fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -
                 if handle == .Rotate {
                     // Rotation applies to ink selections; text boxes support move/scale.
                     if s.input.text_selection.len() == 0u64
-                        && start_selection_transform(mut s, .Rotate, x, y) { return false }
-                } else if handle == .Scale {
-                    if start_selection_transform(mut s, .Scale, x, y) { return false }
+                        && start_selection_transform(mut s, .Rotate, handle, x, y) { return false }
+                } else if selection_handle_is_scale(handle) {
+                    if start_selection_transform(mut s, .Scale, handle, x, y) { return false }
                 } else if selection_contains_point(s, x, y) {
-                    if start_selection_transform(mut s, .Move, x, y) { return false }
+                    if start_selection_transform(mut s, .Move, .Miss, x, y) { return false }
                 }
             }
             clear_selection(mut s)
@@ -693,6 +717,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .SetTool(tool) => {
             if tool <= TOOL_MAX && s.input.gesture == Gesture.Idle {
+                s.hand_active = false
+                s.hand_tip_visible = false
                 if s.text.active && tool != TOOL_TEXT { finish_text_edit(mut s, true) }
                 if tool != s.tool {
                     if !(is_select_tool(tool) && is_select_tool(s.tool)) {
@@ -704,21 +730,19 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.tool = tool
             }
         }
-        .ToggleFingerDraw => {
-            s.finger_tip_visible = false
-            if s.input.gesture == Gesture.Idle { s.finger_draw = !s.finger_draw }
+        .ToggleHandTool => {
+            s.hand_tip_visible = false
+            toggle_hand_tool(mut s)
         }
-        .FingerModePress => {
-            if !s.chrome_hidden { s.finger_tip_visible = true }
+        .HandToolPress => {
+            if !s.chrome_hidden { s.hand_tip_visible = true }
         }
-        .FingerModeRelease { moved } => {
-            s.finger_tip_visible = false
-            if !moved && s.input.gesture == Gesture.Idle {
-                s.finger_draw = !s.finger_draw
-            }
+        .HandToolRelease { moved } => {
+            s.hand_tip_visible = false
+            if !moved { toggle_hand_tool(mut s) }
         }
-        .FingerModeCancel => {
-            s.finger_tip_visible = false
+        .HandToolCancel => {
+            s.hand_tip_visible = false
         }
         .SetColor(ix) => {
             if s.tool == TOOL_HIGHLIGHT {
@@ -732,6 +756,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.input.gesture == Gesture.Idle {
                 s.size_ix = std.num.min<u64>(ix.to_u64(), 2u64).to_u8()
                 if s.text.active { s.text.size = text_size_for_ix(s.size_ix) }
+            }
+        }
+        .ToggleSelAspect => {
+            if s.input.gesture == Gesture.Idle {
+                s.sel_keep_aspect = !s.sel_keep_aspect
             }
         }
         .SetTextDraft(text) => {

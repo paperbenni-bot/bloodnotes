@@ -57,24 +57,99 @@ pub struct InkCache {
     pub entry_next: Vec<i32> = []
     pub seen: Vec<u32> = []
     pub seen_stamp: u32 = 0u32
+    // --- visible tile-grid metadata for this page (one cache per visible page) ---
+    pub view_active: bool = false
+    pub view_images: Vec<u32> = []
+    pub view_x0: u64 = 0u64
+    pub view_y0: u64 = 0u64
+    pub view_cols: u64 = 0u64
+    pub view_rows: u64 = 0u64
+    pub view_page_w: f32 = 100.0
+    /// Previous-resolution display grid kept on screen while a new zoom-resolution grid builds
+    /// (one layer only: new tiles replace it atomically once all visible cells are full).
+    pub fallback_active: bool = false
+    pub fallback_images: Vec<u32> = []
+    pub fallback_x0: u64 = 0u64
+    pub fallback_y0: u64 = 0u64
+    pub fallback_cols: u64 = 0u64
+    pub fallback_rows: u64 = 0u64
+    pub fallback_page_w: f32 = 100.0
+    /// True while the cache is building the replacement full-res grid behind `fallback_*`.
+    pub building_full: bool = false
 }
 
-fn release_all(mut c: InkCache, host: u64) needs { ui.WindowHost } {
+fn release_fallback(mut c: InkCache, host: u64) needs { ui.WindowHost } {
+    for i in 0..c.fallback_images.len() {
+        let img = c.fallback_images[i]
+        if img != 0u32 { let _ = ui.WindowHost.release_image(host, img.to_u64()) }
+    }
+    c.fallback_images.clear()
+    c.fallback_active = false
+    c.fallback_cols = 0u64
+    c.fallback_rows = 0u64
+    c.building_full = false
+}
+
+fn release_tiles_only(mut c: InkCache, host: u64) needs { ui.WindowHost } {
     while c.tiles.len() > 0u64 {
         let t = c.tiles.pop() ?? InkTile {}
         if t.image != 0u32 { let _ = ui.WindowHost.release_image(host, t.image.to_u64()) }
     }
     c.tiles.clear()
+    c.view_active = false
+    c.view_images.clear()
+}
+
+/// Keeps the current visible image grid as a full-page fallback (without its CPU pixel
+/// buffers) while releasing offscreen tiles and any older fallback.
+fn stash_view_fallback(mut c: InkCache, host: u64) needs { ui.WindowHost } {
+    let keep = c.view_images.clone()
+    for i in 0..c.tiles.len() {
+        let img = c.tiles[i].image
+        if img != 0u32 {
+            let used = for k in 0..keep.len() {
+                if keep[k] == img { break true }
+            } else { false }
+            if !used { let _ = ui.WindowHost.release_image(host, img.to_u64()) }
+        }
+    }
+    c.tiles.clear()
+    release_fallback(mut c, host)
+    c.fallback_images = move keep
+    c.fallback_active = true
+    c.fallback_x0 = c.view_x0
+    c.fallback_y0 = c.view_y0
+    c.fallback_cols = c.view_cols
+    c.fallback_rows = c.view_rows
+    c.fallback_page_w = c.view_page_w
+    c.view_active = false
+    c.view_images.clear()
+    c.view_cols = 0u64
+    c.view_rows = 0u64
+}
+
+fn release_all(mut c: InkCache, host: u64) needs { ui.WindowHost } {
+    release_tiles_only(mut c, host)
+    release_fallback(mut c, host)
     c.valid = false
     c.applied_rev = 0u64
     c.applied_count = 0u64
     c.catchup = false
+    c.view_cols = 0u64
+    c.view_rows = 0u64
 }
 
 /// Invalidates the cache without needing a GPU host (e.g. folder reload paths); the next
 /// `prepare_ink_cache` releases old image slots and rebuilds.
 pub fn invalidate_ink_cache(mut s: State) {
     s.ink.cache.valid = false
+    s.ink.cache.view_active = false
+    s.ink.cache.view_images.clear()
+    for i in 0..s.ink.other_caches.len() {
+        s.ink.other_caches[i].valid = false
+        s.ink.other_caches[i].view_active = false
+        s.ink.other_caches[i].view_images.clear()
+    }
     s.ink.rev += 1u64
     s.ink.append = 0u8
     s.ink.append_rev = 0u64
@@ -213,37 +288,32 @@ fn visible_tile_range(s: State, nb: Notebook, g: PageGeom, tile_page: f32) -> Op
     .Some(TileRange { tx0, ty0, cols: tx1 - tx0 + 1u64, rows: ty1 - ty0 + 1u64 })
 }
 
-/// Updates the image list/tile cache so the editor can blit visible tiles in O(1) time
-/// relative to stroke count. Called by both hosts after state changes and before drawing.
-pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
-    if s.screen != Screen.Editor {
-        if s.ink.cache.tiles.len() > 0u64 || s.ink.cache.valid { release_all(mut s.ink.cache, host) }
-        if s.ink.cache.index_valid || s.ink.cache.cell_head.len() > 0u64 { clear_index(mut s.ink.cache) }
-        s.ink.tile_active = false
-        s.ink.tile_images.clear()
-        s.ink.tile_pending = false
-        return
-    }
-    let .Some((ni, pi)) = s.page_slot() else {
-        s.ink.tile_active = false
-        return
-    }
-    let nb = s.doc.notebooks[ni]
-    let page = nb.pages[pi]
+/// Updates one page's tile cache so the editor can blit its visible tiles in O(1) time relative
+/// to stroke count. `g` is that page's geometry in the current camera.
+fn prepare_page_cache(
+    mut c: InkCache,
+    s: State,
+    nb: Notebook,
+    pi: u64,
+    page: Page,
+    g: PageGeom,
+    host: u64,
+) needs { ui.WindowHost } {
     if !page.loaded {
-        s.ink.tile_active = false
+        c.view_active = false
+        c.view_images.clear()
         return
     }
-    let area_w = std.num.max<f32>(1.0, s.view.width)
-    let area_h = std.num.max<f32>(1.0, s.view.height)
-    let g = editor_page_geom(s, area_w, area_h)
 
     // During a pinch-zoom or erase gesture the host keeps the existing grid untouched: zoom
     // scales it with the camera, erase rebuilds on release. Pure pan gestures at unchanged
     // zoom can build newly exposed tiles incrementally, so ink never leaves blank rectangles.
     if s.input.zoom_gesture_active || s.input.gesture == Gesture.Erase {
-        let cache_ok = s.ink.cache.valid && s.ink.cache.nb_id == nb.id && s.ink.cache.page_ix == pi
-        if !cache_ok { s.ink.tile_active = false }
+        let cache_ok = c.valid && c.nb_id == nb.id && c.page_ix == pi
+        if !cache_ok {
+            c.view_active = false
+            c.view_images.clear()
+        }
         return
     }
 
@@ -252,36 +322,38 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     // fractional layout cannot introduce seams. Zoom changes rebuild the visible tiles (the
     // gesture itself reuses the old grid scaled, then the host refreshes on settle).
     if page.strokes.len() == 0u64 {
-        if s.ink.cache.valid || s.ink.cache.tiles.len() > 0u64 { release_all(mut s.ink.cache, host) }
-        if s.ink.cache.index_valid || s.ink.cache.cell_head.len() > 0u64 { clear_index(mut s.ink.cache) }
-        s.ink.tile_active = false
-        s.ink.tile_images.clear()
-        s.ink.tile_pending = false
+        if c.valid || c.tiles.len() > 0u64 { release_all(mut c, host) }
+        if c.index_valid || c.cell_head.len() > 0u64 { clear_index(mut c) }
+        c.view_active = false
+        c.view_images.clear()
+        c.catchup = false
         return
     }
     let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
     let px_per_pt = std.num.max<f32>(0.02, g.scale * dpr)
     let tscale = std.num.min<f32>(px_per_pt, 256.0)
     let tile_page = TILE_PX.to_f32() / tscale
+    // Per-page content revision (nonzero; 0 is the stale-tile sentinel). Using page.rev keeps
+    // other visible pages cached when the active page is edited.
+    let rev = page.rev + 1u64
     // While a wet stroke is active the camera and dry grid cannot change. Skip the grid
     // bookkeeping entirely on those high-frequency pointer events (critical at high zoom
     // where a tablet can show 80+ tiles).
-    if s.input.gesture == Gesture.Draw && s.ink.tile_active && s.ink.cache.valid
-        && s.ink.cache.nb_id == nb.id && s.ink.cache.page_ix == pi && s.ink.cache.tscale == tscale
-        && s.ink.cache.applied_rev == s.ink.rev && s.ink.cache.applied_count == page.strokes.len() {
+    if s.input.gesture == Gesture.Draw && c.view_active && c.valid
+        && c.nb_id == nb.id && c.page_ix == pi && c.tscale == tscale
+        && c.applied_rev == rev && c.applied_count == page.strokes.len() {
         return
     }
 
     let .Some(range) = visible_tile_range(s, nb, g, tile_page) else {
-        s.ink.tile_active = false
-        s.ink.tile_images.clear()
+        c.view_active = false
+        c.view_images.clear()
         return
     }
     let tx0 = range.tx0
     let ty0 = range.ty0
     let cols = range.cols
     let rows = range.rows
-    let c = s.ink.cache
     c.tick += 1u64
     let tick = c.tick
     let tile_cap = cols * rows + TILE_EXTRA
@@ -289,24 +361,49 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     // Cache identity: page or pixel scale changed -> drop old tiles, start fresh. The spatial
     // stroke index is page data: keep it across zoom changes, clear it on page change.
     let page_changed = !c.valid || c.nb_id != nb.id || c.page_ix != pi
-    let scale_changed = c.tscale != tscale
-    let content_changed = c.applied_rev != s.ink.rev || c.applied_count != page.strokes.len()
-    // First open, page/scale switches and recoveries all start with budgeted preview tiles
-    // under the low-res page underlay instead of pausing the UI thread on dense pages.
-    let force_soft = page_changed || scale_changed
-    if page_changed || scale_changed {
-        if page_changed && (c.index_valid || c.cell_head.len() > 0u64) { clear_index(mut c) }
+    let scale_changed = !page_changed && c.tscale != tscale
+    let content_changed = c.applied_rev != rev || c.applied_count != page.strokes.len()
+    // First open/page switches start with budgeted preview tiles under the low-res preview
+    // fallback. A zoom-scale settle instead keeps the previous resolution grid on screen and
+    // builds the replacement grid at full resolution behind it, then swaps atomically (no
+    // low-res flash and never two ink layers overlaid).
+    let force_soft = page_changed
+    if page_changed {
+        if c.index_valid || c.cell_head.len() > 0u64 { clear_index(mut c) }
         release_all(mut c, host)
         c.valid = true
         c.nb_id = nb.id
         c.page_ix = pi
         c.tscale = tscale
         c.tile_page = tile_page
-        c.applied_rev = s.ink.rev
+        c.applied_rev = rev
         c.applied_count = page.strokes.len()
+        c.building_full = false
+    } else if scale_changed {
+        // Keep the old-resolution grid drawn (scaled with the page) while the replacement
+        // full-resolution grid builds behind it; once every visible cell is full-res the new
+        // grid swaps in atomically and the old images are released. This avoids both low-res
+        // flashes after zoom and preview+tile double compositing.
+        if c.view_active {
+            stash_view_fallback(mut c, host)
+        } else if c.fallback_active {
+            release_tiles_only(mut c, host)
+        } else {
+            release_tiles_only(mut c, host)
+        }
+        c.valid = true
+        c.nb_id = nb.id
+        c.page_ix = pi
+        c.tscale = tscale
+        c.tile_page = tile_page
+        c.applied_rev = rev
+        c.applied_count = page.strokes.len()
+        c.building_full = c.fallback_active
+        force_soft = !c.building_full
+        if c.building_full { c.catchup = true }
     } else if content_changed {
         let n = page.strokes.len()
-        let append_ok = c.applied_count + 1u64 == n && s.ink.append_rev == s.ink.rev && c.applied_rev + 1u64 == s.ink.rev
+        let append_ok = c.applied_count + 1u64 == n && s.ink.append_rev == s.ink.rev && c.applied_rev + 1u64 == rev
         if append_ok && s.ink.append == 1u8 && n > 0u64 {
             // Pen appended: rasterize only the new stroke into tiles it touches; every other
             // tile is untouched and keeps its pixels. O(affected pixels), not O(page).
@@ -324,8 +421,6 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                     let t2 = tile
                     if bbox_hits(ab, rx0, ry0, rx1, ry1) {
                         if t2.empty {
-                            // Previously blank cell now touched by the new stroke: force a
-                            // full (or preview, depending on mode) bake in the visible pass.
                             t2.empty = false
                             t2.rev = 0u64
                         } else if t2.hi_ready {
@@ -338,26 +433,23 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                     }
                     if t2.rev != 0u64 {
                         t2.stroke_count = n
-                        t2.rev = s.ink.rev
+                        t2.rev = rev
                     }
                     t2.last_used = tick
                     c.tiles.push(t2)
                 } else {
-                    // Stale tile from an earlier edit: keep it for a full rebuild when visible.
                     c.tiles.push(tile)
                 }
             }
             if c.index_valid && c.index_nb == nb.id && c.index_page == pi
                 && c.index_rev == c.applied_rev && c.index_count == c.applied_count {
                 index_add_stroke(mut c, n - 1u64, stroke_page_bbox(st))
-                c.index_rev = s.ink.rev
+                c.index_rev = rev
                 c.index_count = n
             }
-            c.applied_rev = s.ink.rev
+            c.applied_rev = rev
             c.applied_count = n
         } else if append_ok && s.ink.append == 2u8 && n > 0u64 {
-            // Highlighter appended: it belongs under existing pen ink, so only tiles touched
-            // by the new highlighter are re-baked from scratch; the rest stay cached.
             let ab = InkBBox { x0: s.ink.append_x0, y0: s.ink.append_y0, x1: s.ink.append_x1, y1: s.ink.append_y1 }
             for k in 0..c.tiles.len() {
                 let tile = c.tiles[k]
@@ -367,36 +459,28 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                 if bbox_hits(ab, rx0, ry0, rx0 + tile_page, ry0 + tile_page) {
                     c.tiles[k].rev = 0u64
                 } else {
-                    c.tiles[k].rev = s.ink.rev
+                    c.tiles[k].rev = rev
                     c.tiles[k].stroke_count = n
                 }
             }
             if c.index_valid && c.index_nb == nb.id && c.index_page == pi
                 && c.index_rev == c.applied_rev && c.index_count == c.applied_count {
                 index_add_stroke(mut c, n - 1u64, stroke_page_bbox(page.strokes[n - 1u64]))
-                c.index_rev = s.ink.rev
+                c.index_rev = rev
                 c.index_count = n
             }
-            c.applied_rev = s.ink.rev
+            c.applied_rev = rev
             c.applied_count = n
         } else {
-            // Structural change (erase/undo/redo/transform commit/etc.): mark everything
-            // stale; visible tiles re-bake lazily, offscreen stale tiles wait until they scroll
-            // into view. The spatial index is rebuilt once on the next bake.
             if c.index_valid || c.cell_head.len() > 0u64 { clear_index(mut c) }
             for k in 0..c.tiles.len() {
                 if c.tiles[k].rev != 0u64 { c.tiles[k].rev = 0u64 }
             }
-            c.applied_rev = s.ink.rev
+            c.applied_rev = rev
             c.applied_count = n
         }
     }
 
-    // Rebuild missing/stale visible tiles, then assemble the row-major image grid. Cheap
-    // current-revision tiles are reused. Soft rebuilds (gesture, page/scale switch, catch-up)
-    // bake 128px preview tiles under a shared per-frame CPU budget; the full-page low-res ink
-    // underlay keeps uncovered cells readable until the next tick fills them. Full-resolution
-    // upgrades wait until every visible cell has at least a preview.
     let panning = s.input.pan_gesture_active || s.input.gesture == Gesture.Pan
     let has_stale = false
     for row in 0..rows {
@@ -406,17 +490,18 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
             if !has_stale {
                 if find_tile(c, tx, ty) is .Some(ix) {
                     let t = c.tiles[ix]
-                    if t.rev != s.ink.rev || (!t.empty && t.image == 0u32) { has_stale = true }
+                    if t.rev != rev || (!t.empty && t.image == 0u32) { has_stale = true }
                 } else {
                     has_stale = true
                 }
             }
         }
     }
-    if has_stale { ensure_index(mut c, nb, pi, page, s.ink.rev) }
+    if has_stale { ensure_index(mut c, nb, pi, page, rev) }
     let structural_soft = content_changed && !(s.ink.append == 1u8 || s.ink.append == 2u8)
-    let soft_mode = panning || c.catchup || force_soft || structural_soft
-        || s.input.gesture == Gesture.MoveSelection
+    let building_full = c.building_full
+    let soft_mode = !building_full && (panning || c.catchup || force_soft || structural_soft
+        || s.input.gesture == Gesture.MoveSelection)
     let bake_start = std.perf.now_ns()
     let baked = 0u64
     let upgrade_start = std.perf.now_ns()
@@ -440,12 +525,11 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
             }
             tile.tx = tx
             tile.ty = ty
-            let stale = tile.rev != s.ink.rev || (!tile.empty && tile.image == 0u32)
+            let stale = tile.rev != rev || (!tile.empty && tile.image == 0u32)
             if stale {
-                let over_budget = soft_mode && baked > 0u64
+                let over_budget = (soft_mode || building_full) && baked > 0u64
                     && std.perf.now_ns() - bake_start >= TILE_UPGRADE_BUDGET_NS
                 if over_budget {
-                    // Defer to the next frame; drop any stale bitmap so old ink never lingers.
                     if tile.image != 0u32 {
                         let _ = ui.WindowHost.release_image(host, tile.image.to_u64())
                         tile.image = 0u32
@@ -464,8 +548,6 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                 let py0 = ty.to_f32() * tile_page
                 let hits = query_tile_strokes(mut c, px0, py0, px0 + tile_page, py0 + tile_page)
                 if hits.len() == 0u64 {
-                    // Blank cell: no stroke touches it. Free any old bitmap and draw nothing
-                    // (the paper/PDF/template beneath already fills the cell).
                     if tile.image != 0u32 {
                         let _ = ui.WindowHost.release_image(host, tile.image.to_u64())
                         tile.image = 0u32
@@ -473,15 +555,13 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                     tile.pixels.clear()
                     tile.empty = true
                     tile.hi_ready = true
-                    tile.rev = s.ink.rev
+                    tile.rev = rev
                     tile.stroke_count = page.strokes.len()
                 } else if soft_mode {
-                    // Panning/deferred mode: bake a small preview within the frame budget; the
-                    // full tile is upgraded after all visible cells have previews.
                     tile.empty = false
                     raster_tile_full(mut tile, page, hits.view_of(), tx, ty, tile_page, tscale, TILE_PREV)
                     tile.hi_ready = false
-                    tile.rev = s.ink.rev
+                    tile.rev = rev
                     if !upload_tile(mut tile, host, TILE_PREV, mut c.upload_scratch) {
                         ok = false
                         tile.image = 0u32
@@ -491,7 +571,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                     tile.empty = false
                     raster_tile_full(mut tile, page, hits.view_of(), tx, ty, tile_page, tscale, TILE_PX)
                     tile.hi_ready = true
-                    tile.rev = s.ink.rev
+                    tile.rev = rev
                     if !upload_tile(mut tile, host, TILE_PX, mut c.upload_scratch) {
                         ok = false
                         tile.image = 0u32
@@ -521,21 +601,201 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
         }
     }
 
-    c.catchup = ok && (any_preview || remaining_stale)
-    let pending = c.catchup
-    s.ink.cache = move c
     if !ok {
+        release_fallback(mut c, host)
+        c.view_active = false
+        c.view_images.clear()
+        c.catchup = false
+        return
+    }
+    if building_full {
+        if remaining_stale {
+            c.catchup = true
+            c.view_active = false
+            c.view_images.clear()
+            return
+        }
+        // All visible replacement tiles are full resolution: swap atomically and release the
+        // previous-resolution grid.
+        release_fallback(mut c, host)
+        c.view_active = true
+        c.view_images = move view_images
+        c.view_x0 = tx0
+        c.view_y0 = ty0
+        c.view_cols = cols
+        c.view_rows = rows
+        c.view_page_w = tile_page
+        c.catchup = false
+        return
+    }
+    c.catchup = ok && (any_preview || remaining_stale)
+    c.view_active = true
+    c.view_images = move view_images
+    c.view_x0 = tx0
+    c.view_y0 = ty0
+    c.view_cols = cols
+    c.view_rows = rows
+    c.view_page_w = tile_page
+    return
+}
+
+fn find_other_cache(s: State, page_ix: u64) -> Option<u64> {
+    for i in 0..s.ink.other_caches.len() {
+        if s.ink.other_caches[i].page_ix == page_ix { return .Some(i) }
+    }
+    .None
+}
+
+fn release_cache_fully(mut c: InkCache, host: u64) needs { ui.WindowHost } {
+    release_all(mut c, host)
+    if c.index_valid || c.cell_head.len() > 0u64 { clear_index(mut c) }
+    c.valid = false
+    c.nb_id = 0u64
+    c.page_ix = 0u64
+}
+
+/// Updates the tile caches for every visible page (active page first, then the other visible
+/// continuous-layout pages once the active page is settled). The active page's display grid is
+/// mirrored into `s.ink.tile_*` for compatibility; each page cache keeps its own grid so pages
+/// become crisp at the current zoom DPI without rebuilding when they become active.
+pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
+    if s.screen != Screen.Editor {
+        release_cache_fully(mut s.ink.cache, host)
+        let k = 0u64
+        while k < s.ink.other_caches.len() {
+            let victim = s.ink.other_caches.swap_remove(k) ?? InkCache {}
+            release_cache_fully(mut victim, host)
+        }
+        s.ink.other_caches.clear()
         s.ink.tile_active = false
         s.ink.tile_images.clear()
         s.ink.tile_pending = false
         return
     }
+    let .Some((ni, pi)) = s.page_slot() else {
+        release_cache_fully(mut s.ink.cache, host)
+        for i in 0..s.ink.other_caches.len() {
+            let victim = s.ink.other_caches[i]
+            release_cache_fully(mut victim, host)
+        }
+        s.ink.other_caches.clear()
+        s.ink.tile_active = false
+        s.ink.tile_images.clear()
+        s.ink.tile_pending = false
+        return
+    }
+    let nb = s.doc.notebooks[ni]
+    let area_w = std.num.max<f32>(1.0, s.view.width)
+    let area_h = std.num.max<f32>(1.0, s.view.height)
+    let continuous = is_continuous_layout(s)
+    let (lo, hi) = if continuous { visible_page_range(s, area_w, area_h) } else { (pi, pi) }
+    let total = nb.pages.len()
+    let hi_ix = std.num.min<u64>(hi, total - 1u64)
+
+    // Retire/reuse the active cache when the active page/notebook changes: if the old active
+    // page is still visible, keep its crisp tiles as a non-active page cache instead of
+    // discarding them; pull an already-built cache for the new active page if one exists.
+    if !s.ink.cache.valid || s.ink.cache.nb_id != nb.id || s.ink.cache.page_ix != pi {
+        let old_page = s.ink.cache.page_ix
+        let has_old = s.ink.cache.valid || s.ink.cache.tiles.len() > 0u64 || s.ink.cache.view_active
+        if has_old && s.ink.cache.valid && s.ink.cache.nb_id == nb.id
+            && old_page >= lo && old_page <= hi_ix && old_page != pi
+            && find_other_cache(s, old_page) is .None {
+            let retired = std.mem.replace(mut s.ink.cache, InkCache {})
+            if retired.fallback_active { release_fallback(mut retired, host) }
+            s.ink.other_caches.push(move retired)
+        } else {
+            release_cache_fully(mut s.ink.cache, host)
+            s.ink.cache = InkCache {}
+        }
+        if find_other_cache(s, pi) is .Some(ix) {
+            s.ink.cache = s.ink.other_caches.swap_remove(ix) ?? InkCache {}
+        }
+    }
+
+    // Drop non-visible, duplicate and invalid non-active caches.
+    let k = 0u64
+    while k < s.ink.other_caches.len() {
+        let oc = s.ink.other_caches[k]
+        let drop = oc.nb_id != nb.id || oc.page_ix < lo || oc.page_ix > hi_ix
+            || oc.page_ix == pi || !oc.valid
+        if drop {
+            let victim = s.ink.other_caches.swap_remove(k) ?? InkCache {}
+            release_cache_fully(mut victim, host)
+        } else {
+            k += 1u64
+        }
+    }
+
+    let page = s.doc.notebooks[ni].pages[pi]
+    let g = editor_page_geom(s, area_w, area_h)
+    let active_busy_before = s.ink.cache.catchup || s.ink.cache.building_full
+    let active_in = std.mem.replace(mut s.ink.cache, InkCache {})
+    prepare_page_cache(mut active_in, s, nb, pi, page, g, host)
+    s.ink.cache = move active_in
+    s.ink.tile_active = s.ink.cache.view_active
+    s.ink.tile_images = s.ink.cache.view_images.clone()
+    s.ink.tile_x0 = s.ink.cache.view_x0
+    s.ink.tile_y0 = s.ink.cache.view_y0
+    s.ink.tile_cols = s.ink.cache.view_cols
+    s.ink.tile_rows = s.ink.cache.view_rows
+    s.ink.tile_page_w = s.ink.cache.view_page_w
+    let pending = s.ink.cache.catchup
+
+    // Other visible pages: only while the active page is not settling and the camera is at
+    // rest (pan/zoom/fling frames stay single-layer and fast). Once settled, every visible
+    // page gets full-resolution tiles at the current zoom/DPI.
+    let motion = s.input.zoom_gesture_active || s.input.pan_gesture_active
+        || s.input.gesture == Gesture.Pan || s.input.scroll_drag_active || s.input.fling_active
+    let settled = !motion && !s.pages_open
+    if settled && continuous && hi_ix > lo {
+        if active_busy_before || s.ink.cache.catchup {
+            // Active page was settling this frame; process the other visible pages on the next
+            // tick so total per-frame ink work stays within one page budget.
+            pending = true
+        } else {
+            let p = lo
+            while p <= hi_ix {
+                if p != pi {
+                    let pp = s.doc.notebooks[ni].pages[p]
+                    if pp.loaded {
+                        let old = if find_other_cache(s, p) is .Some(ix) {
+                            s.ink.other_caches.swap_remove(ix) ?? InkCache {}
+                        } else { InkCache {} }
+                        let pg_p = continuous_page_geom(s, p, area_w, area_h)
+                        prepare_page_cache(mut old, s, nb, p, pp, pg_p, host)
+                        if old.catchup { pending = true }
+                        s.ink.other_caches.push(move old)
+                    }
+                }
+                p += 1u64
+            }
+        }
+    }
     s.ink.tile_pending = pending
-    s.ink.tile_active = true
-    s.ink.tile_images = move view_images
-    s.ink.tile_x0 = tx0
-    s.ink.tile_y0 = ty0
-    s.ink.tile_cols = cols
-    s.ink.tile_rows = rows
-    s.ink.tile_page_w = tile_page
+}
+
+/// Identifies the display tile grid for a visible page: `-1` = none, `0` = active cache,
+/// `1 + i` = `s.ink.other_caches[i]`.
+pub fn ink_page_view_index(s: State, nb_id: u64, pi: u64) -> i64 {
+    if s.ink.cache.valid && s.ink.cache.nb_id == nb_id && s.ink.cache.page_ix == pi {
+        let view_ok = s.ink.tile_active && s.ink.cache.view_active
+            && s.ink.cache.view_rows > 0u64 && s.ink.cache.view_cols > 0u64
+            && s.ink.cache.view_images.len() == s.ink.cache.view_rows * s.ink.cache.view_cols
+        if view_ok { return 0i64 }
+        if s.ink.cache.fallback_active && s.ink.cache.fallback_rows > 0u64
+            && s.ink.cache.fallback_cols > 0u64
+            && s.ink.cache.fallback_images.len() == s.ink.cache.fallback_rows * s.ink.cache.fallback_cols {
+            return 0i64
+        }
+    }
+    for i in 0..s.ink.other_caches.len() {
+        let c = s.ink.other_caches[i]
+        if c.valid && c.nb_id == nb_id && c.page_ix == pi && c.view_active
+            && c.view_rows > 0u64 && c.view_cols > 0u64
+            && c.view_images.len() == c.view_rows * c.view_cols {
+            return (i + 1u64).to_i64()
+        }
+    }
+    -1i64
 }

@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.14.0, arm64-v8a, Android 9+)** | [bloodnotes-0.14.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.14.0.apk) |
-| **Linux bundle (v0.14.0, x86_64)** | [bloodnotes-0.14.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.14.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.15.0, arm64-v8a, Android 9+)** | [bloodnotes-0.15.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.0.apk) |
+| **Linux bundle (v0.15.0, x86_64)** | [bloodnotes-0.15.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,42 +28,43 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.14.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.15.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.14.0 — inline text editing, selection scale/rotate transforms, text selection, quieter page manager, 100% hidden-chrome fit, save-as export and shared kinetic search scrolling.**
-> - **Inline text editing.** The text tool now edits directly on the page: the wrapped draft and
->   accent caret render in place at the page position, with Done and Delete in the options pill
->   and the same hidden IME/desktop keyboard bridge. No floating text field.
-> - **Selection scale/rotate and smoother moves.** Selected strokes and text boxes get scale
->   corner handles and a rotate knob; moving many objects previews from a cached local mesh with
->   container transform/CPU-rotated preview triangles instead of mutating points or rebuilding
->   tiles on every pointer move, and commits as one undo step. Rotation UI stays hidden for
->   text-only selections.
-> - **Text boxes are first-class selections.** Rect/lasso selection, click/hit testing, bounding
->   boxes and handles include text boxes; selected text can be moved, scaled and deleted like ink.
-> - **Search placement and scrolling.** The editor search button moved to the far left before
->   Back, aligned with the search panel. Home and editor search results now share pure-Blood
->   kinetic scroll/fling state with the page manager (`core/scroll.blood`), touch-drag on Android
->   scrolls editor results instead of drawing, and result lists clip smoothly at both ends.
-> - **Page-manager scrolling performance.** Visible PDF previews render asynchronously on the
->   background worker with placeholders; completed textures upload and cache at most one per tick,
->   fresh paper renders and uploads/cache writes defer while the grid is actively scrolling, and
->   cache hits are capped per frame.
-> - **100% zoom and hidden chrome.** 100% fit uses the available content area: hiding chrome
->   frees the top/bottom editor bars (safe insets still apply) so the page fills the newly
->   available space, and showing chrome shrinks 100% back. Ink/camera geometry uses the same
->   layout throughout the transition.
-> - **Export moved and asks where to save.** Export is a top-right editor action (disabled for
->   paper-only notebooks) instead of a bottom toolbar share icon. Android opens the system
->   `ACTION_CREATE_DOCUMENT` save picker; interactive Linux asks with a zenity save dialog.
->   `--export-pdf` keeps automatic folder output for headless/CI use.
-> - **Tech-debt cleanup.** Shared one-axis scroll state/metrics in `core/scroll.blood` and the
->   reusable clipped kinetic viewport helper in `core/ui/scroll_view.blood` replace the
->   page-manager-only scroll copy; `EV_SCROLL_END` routing is generic across lists.
-> - 66 pure-Blood tests, lint/dead-code clean, 34 Lucide icons bundled, signed APK and Linux
->   build.
+> **Status: v0.15.0 — hand tool, compact 8-handle anchored scaling with free/aspect modes, Android inline text keyboard fix, anchored tooltips, full-resolution ink on every visible page and PDF page rendering during kinetic scrolling.**
+> - **Inline text keyboard fix.** The hidden inline input node now stays focusable (tiny
+>   non-zero-alpha transparent field) so the Android IME opens immediately when starting or
+>   editing text on the page, matching the other text fields.
+> - **Selection handles and scaling.** Resize handles are smaller (14 dp squares, 24 dp rotate
+>   knob) and there are eight scaling handles (four corners + four side midpoints) plus the
+>   rotate knob. Scaling anchors the opposite corner/edge instead of the centre; corner handles
+>   scale freely by default with a diagonal snap to the original aspect ratio (within 12°),
+>   side handles scale one axis, and an `Aspect` chip in the selection options pill locks aspect
+>   ratio when wanted. Live preview transforms the cached mesh/text on the CPU.
+> - **Hand tool.** The bottom toolbar replaces the old finger/pencil toggle with a hand tool
+>   that pans/scrolls with stylus, finger or left mouse drag; tapping it again returns to the
+>   previous drawing/selection tool (pen, eraser, select, text, ...), and selecting another
+>   tool exits hand mode automatically.
+> - **Anchored tooltips.** The hand-tool hold tooltip is positioned directly above (or below,
+>   near the top edge) its button at the button's true x-position instead of the screen edge,
+>   and may overlay pills/toolbars while held.
+> - **Full-resolution ink on every visible page.** Ink tile caches are per visible page with
+>   per-page content revisions; continuous layouts keep top/bottom visible pages crisp at the
+>   current zoom/DPI after scrolling settles, and editors no longer discard other pages' tiles
+>   on active-page edits.
+> - **Cleaner ink settling.** Exactly one ink layer is drawn per page (never a full-page
+>   preview underneath tiles), previews contain only ink (text is always the crisp UI layer),
+>   and a zoom settle keeps the previous grid as a single scaled fallback while the replacement
+>   full-resolution grid builds behind it and swaps atomically. This removes resolution
+>   flashing and mixed-resolution ghosting during zoom settling.
+> - **PDF during kinetic scrolling.** Full-page PDF renders at the current zoom DPI are
+>   prefetched for the active and all visible pages while panning/flinging (active page first,
+>   ahead of low-res neighbor thumbnails), upload under a shared one-texture-per-frame budget
+>   and are displayed page-anchored as soon as ready even before the fling settles. The exact
+>   crisp viewport texture still takes over after settling.
+> - **Quality.** 68 pure-Blood tests, lint/dead-code clean, 34 Lucide icons bundled, signed
+>   APK and Linux build.
 >
 > **v0.12.0 — virtualized, cached and kinetic page manager; line/ellipse/rectangle drawing tools; lasso and rectangle stroke selection.**
 > - **Virtualized, cached page manager.** The Pages sheet now builds only the rows intersecting its
@@ -376,7 +377,7 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.14.0
+## What works in v0.15.0
 
 - **Library, folders and thumbnails.** A Notewise-inspired home with search, one mixed grid of
   nested folders and notes, cover-cropped first-page thumbnails on fixed-height cards (text above,
@@ -393,10 +394,12 @@ refreshed only for major visual releases, not for every app release.
   pressure; eraser removes whole strokes; 40-step undo/redo per page; zoom (50–3200%), pan
   (finger/mouse drag), fit reset. **Shapes:** Line, Ellipse and Rectangle tools render a live
   drag preview and commit sampled pen strokes with pen colour/size. **Selection:** Lasso and
-  Rectangle select tools tint selected strokes and text boxes with a bounding box and scale
-  corner handles plus a rotate knob; drag inside to move, drag a corner to scale, drag the knob
-  to rotate (strokes), all committed as one undo step and clamped to the page; use Delete in the
-  options pill to remove the selection.
+  Rectangle select tools tint selected strokes and text boxes with a bounding box, eight
+  compact scale handles (corners + side midpoints) and a rotate knob. Scaling anchors the
+  opposite corner/edge; corner handles scale freely with a 12° diagonal aspect snap, side
+  handles scale one axis, and the `Aspect` chip locks the ratio. Drag inside to move, drag a
+  handle to scale, drag the knob to rotate (strokes), all committed as one undo step and
+  clamped to the page; use Delete in the options pill to remove the selection.
   Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
   The zoom pill is transient: it appears above the bottom bar after scroll/zoom activity and
@@ -412,25 +415,25 @@ refreshed only for major visual releases, not for every app release.
   bridge with selection and caret sync.
 - **Text tool.** The **T** toolbar button places editable text boxes on any page: tap empty
   space to create, tap a box to edit it; the wrapped draft and caret appear inline on the page
-  (Android IME and desktop keyboard), with colour/size in the options pill and Done/Delete
-  beside them. Text boxes are selectable, movable, scalable and deletable with the selection
-  tools. Text wraps to the box width, draws crisp with the real UI font at every zoom, appears
-  in page thumbnails and page-manager previews through the shared bitmap preview rasterizer,
-  and is written into annotated PDF exports as real selectable text.
+  (Android IME opens immediately on focus, or desktop keyboard), with colour/size in the
+  options pill and Done/Delete beside them. Text boxes are selectable, movable, scalable and
+  deletable with the selection tools. Text wraps to the box width, draws crisp with the real UI
+  font at every zoom, appears in page thumbnails and page-manager previews through the shared
+  bitmap preview rasterizer, and is written into annotated PDF exports as real selectable text.
 - **Search.** The home top bar searches the whole library and the editor search button (far
   left of the top bar, before Back) searches the open notebook. Matches cover notebook/page
   titles, typed text boxes, archived page text and PDF text extracted via PDFium; matching
   pages list a snippet and tapping one jumps to that page. Home and editor result lists share
   pure-Blood kinetic scrolling with the page manager, so touch drags/flings coast smoothly.
   Extraction is incremental on host ticks with per-notebook caches keyed by revision.
-- **Touch modes and chrome.** The hand/pencil icon at the right of the bottom toolbar toggles
-  finger scrolling (default) and finger drawing/erasing; holding it shows a tooltip. In draw
-  mode two fingers still pan and zoom. A single finger tap toggles all editor chrome; on Android
-  hiding chrome also enters immersive fullscreen (status and navigation bars hidden); 100% fit
-  uses the newly available content area while chrome is hidden and shrinks back when it returns,
-  with ink/camera staying aligned to the same geometry. A finger
-  tap in draw mode cancels the pending stroke instead of leaving a dot. Continuous layouts get
-  a full-height right-edge page scrubber (top = first page, bottom = last) that fades out 2.5 s
+- **Touch modes and chrome.** The bottom toolbar has a hand tool: dragging with a stylus, finger
+  or left mouse button scrolls/pans the page; tapping it again restores the previous tool.
+  Holding the hand button shows a tooltip anchored at the button itself. Fingers otherwise pan
+  by default for non-text tools; two-finger pan/zoom always works. A single finger tap toggles
+  all editor chrome; on Android hiding chrome also enters immersive fullscreen (status and
+  navigation bars hidden); 100% fit uses the newly available content area while chrome is
+  hidden and shrinks back when it returns, with ink/camera staying aligned to the same
+  geometry. Continuous layouts get a full-height right-edge page scrubber (top = first page, bottom = last) that fades out 2.5 s
   after activity. The page indicator opens a **Pages** sheet for jumping to, renaming and
   deleting pages (paper or PDF, with stable PDF page mapping) and grows for 100+ pages instead
   of truncating.
@@ -439,9 +442,9 @@ refreshed only for major visual releases, not for every app release.
   stylus eraser button erases, and a stylus landing while a finger/palm is down cancels the
   finger stroke. Holding the stylus barrel button (primary or secondary) temporarily turns the
   pen into an eraser (even mid-stroke) and releasing it returns to the selected pen/highlighter.
-  Palm touches reported as `TOOL_TYPE_PALM` are ignored. A finger pans or draws
-  according to the bottom-bar mode toggle; stylus input always draws/erases. Desktop uses a
-  constant 0.55 pressure.
+  Palm touches reported as `TOOL_TYPE_PALM` are ignored. Fingers pan by default; the hand
+  tool makes stylus, finger and left mouse drags pan, while stylus input always draws/erases
+  when the hand tool is off. Desktop uses a constant 0.55 pressure.
 - **Plain-file storage v2 and Syncthing.** One `.bnote` ZIP archive per notebook in the chosen
   folder: `notebook.json` metadata, one DEFLATE-compressed `pages/NNNNN.ink` per page (including
   optional page title), optional `embedded.pdf`, plus a shared `library.json` for folder
@@ -465,10 +468,11 @@ refreshed only for major visual releases, not for every app release.
   resolution. Because rendering is asynchronous, only the current page's viewport texture is
   drawn (transformed while its camera is older than the view) and a previous page's texture is
   never stretched across the stage, so zooming or scrolling does not flash the wrong page.
-  Cached PDFium document/page handles are reused. When the active view and background worker
-  are idle, up to two adjacent/visible PDF pages are prefetched as full-page high-resolution
-  textures (max 2048 px, LRU 2) so neighbouring pages stay crisp while scrolling without
-  blocking interactive work. **Export** (top-right editor button, disabled for paper-only notes)
+  Cached PDFium document/page handles are reused. Full-page PDF renders at the current zoom
+  DPI are prefetched for the active and all visible pages (plus adjacent neighbors when capacity
+  allows, up to 2048 px) while scrolling/flinging, active page first and ahead of low-res
+  neighbor thumbnails, uploaded at most one texture per frame and shown immediately as
+  page-anchored images until the settled crisp viewport render arrives. **Export** (top-right editor button, disabled for paper-only notes)
   asks where to save: Android opens the system `ACTION_CREATE_DOCUMENT` save picker and desktop
   uses a zenity save dialog; `--export-pdf` remains the automatic CLI path. The exported
   `<name>-annotated.pdf` contains the original PDF plus every stroke as real PDF path objects
@@ -519,7 +523,10 @@ WILL and Android stylus guidance point at the same set of techniques):
    The cache is sized to `visible_grid + 8` (never evicting tiles claimed by the current frame);
    the spatial index for a page is kept across zoom changes and updated incrementally; blank
    tiles skip raster/upload entirely.
-   A **kinetic fling** layer lives in the same pure-Blood core and mirrors Android's native
+   In continuous layouts every visible page keeps its own tile cache; once scrolling settles,
+   each visible page upgrades to full-resolution tiles at the current zoom/DPI, and zooms swap
+   from the previous grid to the new full grid atomically (one layer, no preview-under-tile
+   ghosting). A **kinetic fling** layer lives in the same pure-Blood core and mirrors Android's native
    scrolling physics: release velocity comes from Android's LSQ2 velocity tracker (100 ms
    horizon, 40 ms pointer-stop detection, 50–8000 dp/s clamp) and motion follows
    `OverScroller`'s cubic deceleration spline with `SPLINE_TIME` edge-duration adjustment. It
@@ -532,18 +539,19 @@ WILL and Android stylus guidance point at the same set of techniques):
    128 px previews immediately (16× fewer pixels than a full tile, uploaded in the same image
    slot) and upgrades them to 256 px within a 4 ms per-frame CPU budget; the host keeps ticking
    while previews remain (`tile_pending`). Android runs tile preparation once per rendered frame,
-   not per historical pointer sample. Pinch zoom keeps the old grid scaled for the gesture and
-   refreshes on settle, while the cached full-page PDF sheet and any available ink preview cover
-   exposed margins.
+   not per historical pointer sample. Pinch zoom keeps the old grid scaled for the gesture; on
+   settle the old grid becomes a single fallback layer while the replacement full-resolution
+   grid builds behind it (one-frame CPU budget) and swaps atomically.
 6. **Frames cost O(visible tiles), not O(vectors).** The editor draws a grid of tile images inside
    a page-clipped box (positioning uses non-negative padding plus Start/End alignment, so zoomed/
-   panned pages can sit at negative offsets). In continuous layouts, non-active visible pages
-   are drawn from LRU-bounded low-res previews (PDF thumbs 800 px, ink 512 px) so scrolling shows
-   readable pages with annotations while the active page gets the crisp viewport texture and
-   full-resolution tiles.
+   panned pages can sit at negative offsets). Ink caches are per visible page: continuous layouts
+   show previews/thumbnails while moving, then render full-resolution ink tiles at the current
+   zoom/DPI for every visible page after settle, with exactly one ink layer per page (never a
+   preview under tiles).
 7. **Lazy pages and PDFs.** `.bnote` v2 pages are independently compressed and inflated on
    demand for all visible pages; PDFium document/page handles are cached; the active page renders
-   only the viewport and only when the camera signature (including layout) changes.
+   its exact viewport on settle, while full-page PDF textures for visible pages are prefetched
+   in the background during kinetic scrolling and shown as soon as ready.
 
 **Measured on this Linux headless machine (lavapipe software Vulkan, 411×860@2x, cold process
 including start-up):**
@@ -563,13 +571,14 @@ including start-up):**
 **Honest limits:** the ribbon tessellation runs on the CPU (one GPU triangle batch, not a
 geometry shader); highlighters use translucent source-over blending rather than true multiply
 blending because `pkg/ui` exposes no multiply blend mode (the exported PDF does use Multiply);
-preview tiles are deliberately soft while panning and sharpen within a few frames after you
-stop; non-active pages in continuous layout show PDF at ≤800 px and ink at ≤512 px (the active
-page is always full-resolution tiles + physical-pixel PDF); the full-resolution tile cache is
-per open page (page switches start with previews and upgrade in the frame budget, revisiting a
-page rebuilds its tiles); during pinch zoom-out old ink tiles may still show un-cached margins
-in single-page layout if no valid ink preview exists; Android motion prediction is our own kinematic extrapolation rather than the AndroidX/system
-predictor; and the eraser is whole-stroke (stale tiles rebuild on release, not per-finger-move).
+preview tiles are deliberately soft while panning and sharpen after you stop; non-active pages
+in continuous layout show previews/thumbnails while scrolling and upgrade to full-resolution
+ink tiles (and background full-page PDF renders) after settle; full-resolution tile caches are
+kept per visible page and reused when pages become active at the same zoom; during pinch
+zoom-out old ink tiles may still show un-cached margins in single-page layout until new
+full-resolution tiles swap in; Android motion prediction is our own kinematic extrapolation
+rather than the AndroidX/system predictor; and the eraser is whole-stroke (stale tiles rebuild
+on release, not per-finger-move).
 
 ## Notes folder and Syncthing
 
@@ -633,8 +642,7 @@ gesture (preview tiles + catch-up) without a touch screen.
 ## Roadmap
 
 - **Next** — velocity-aware tile prefetch; share sheet on Android; partial-stroke eraser; PDF
-  outlines/bookmarks; per-page tile cache reuse across page switches; higher-resolution
-  previews for non-active pages on demand; text box resize handles and richer fonts.
+  outlines/bookmarks; richer text fonts; moving ink tile rasterization off the UI thread.
 - **Later** — true multiply-blended highlighter rendering; images; handwriting OCR; tape;
   audio; optional infinite canvas; hand-drawn scribble-to-fill shapes.
 

@@ -29,14 +29,17 @@
    sizes. The shapes button shares the pen colour/size palette and offers **Line**, **Ellipse**
    and **Rectangle** tools with a live drag preview; shapes are saved as ordinary pen strokes.
    The select button offers **Lasso** and **Rectangle** selection: loop or box around strokes
-   and text boxes (selected objects are tinted with a bounding box, corner scale handles and a
-   rotate knob; text-only selections hide the rotate knob). Drag inside the selection to move
-   it, drag a corner to scale uniformly, or drag the knob to rotate (page-clamped, previewed
-   cheaply and committed as one undo step); press Delete in the options pill to remove the
-   selection. Tap empty space, switch tools or press Back to clear. The **T** text tool places
-   editable text boxes: tap empty page space to create one or tap an existing box to edit it
-   inline on the page — the wrapped draft and caret render in place while the Android keyboard
-   opens through the IME bridge or desktop keys type. Pick a pen colour and text size in the
+   and text boxes (selected objects are tinted with a bounding box, three compact scale handles
+   per corner/axis and a rotate knob; text-only selections hide the rotate knob). Drag inside
+   to move; drag a corner to scale freely from the opposite corner (it snaps to the original
+   aspect ratio when dragged near the diagonal); drag a side midpoint to scale only that axis;
+   tap **Aspect** in the options pill to lock the aspect ratio for uniform scaling from the
+   opposite corner/edge; or drag the knob to rotate (strokes only). Everything is page-clamped,
+   previewed cheaply, and committed as one undo step; press Delete to remove the selection. Tap
+   empty space, switch tools or press Back to clear. The **T** text tool places editable text
+   boxes: tap empty page space to create one or tap an existing box to edit it inline on the
+   page — the wrapped draft and caret render in place and the Android keyboard opens as soon as
+   the box starts editing (or desktop keys type). Pick a pen colour and text size in the
    options pill, press Done/check or Back to commit (one undo step), or Delete to remove the
    box. Text wraps to its box width, appears in thumbnails/page previews, and is exported to
    PDF as real selectable text. If you use a stylus, holding its barrel button
@@ -52,8 +55,9 @@
    original PDF file is untouched) or add a page; the indicator grows for 100+ page notebooks. The zoom pill (50–3200%; tap the percentage to fit) is
    transient: it sits above the bottom colour bar on the right, appears after an actual scroll
    or zoom (drag, fling, pinch, page jump or scrubber), and fades out 1.2 s after activity stops.
-   On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit. Drag with a finger on Android, or a mouse on desktop, to pan
-   when zoomed; with a stylus, drag on paper to write. Committed ink is cached in tiles, so pages
+   On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit. Drag with a finger to pan by default, or enable the
+   hand tool to pan with a stylus, finger or mouse when zoomed; with a stylus and the hand tool
+   off, drag on paper to write. Committed ink is cached in tiles, so pages
    packed with handwriting and scribble fills stay responsive.
    In continuous layouts just scroll to the next page; the page nearest the centre becomes active
    and crisp, neighbours show low-res previews, and pressing a stylus on any visible page writes
@@ -63,19 +67,20 @@
    with inertia — single-finger and two-finger pans both coast, stop at the strip edges, and
    cancel as soon as you touch again. Holding still before lifting does not fling; reduce-motion
    disables inertia.
-   The hand/pencil icon at the right of the bottom toolbar switches one-finger behaviour between
-   **finger scroll** (default) and **finger draw/erase**. Press and hold the icon to see a
-   tooltip describing the current mode. In draw mode one finger draws or erases while two
-   fingers pan and zoom simultaneously (pinch deadzone filtering keeps two-finger scrolling from
-   jittering the zoom). A single finger tap in the editor hides or shows all UI chrome; in
-   draw mode a still finger tap cancels the pending stroke and toggles chrome without leaving a
-   dot. On Android hiding chrome also enters immersive fullscreen and hides the status and
-   navigation bars; hiding chrome frees the top/bottom editor bars so 100% fit fills the newly
-   available content area and showing chrome shrinks it back, with ink and camera kept aligned
-   to the same geometry. Stylus taps always draw or erase. The search button at the far left of
-   the top bar (before Back) opens an in-notebook search panel: matches in page titles, typed
-   text boxes and PDF text show snippets, tapping a result jumps to that page, and dragging the
-   result list scrolls it with kinetic fling instead of drawing on the page.
+   The **hand tool** at the right of the bottom toolbar turns dragging with a stylus, finger or
+   left mouse button into scrolling/panning; tap it again to return to whichever tool you were
+   using before (pen, eraser, selection, text, shapes). Press and hold the hand button to see a
+   tooltip anchored directly above (or below) the button itself. Fingers otherwise pan by
+   default while a stylus draws, and two fingers always pan and zoom simultaneously (pinch
+   deadzone filtering keeps two-finger scrolling from jittering the zoom). A single finger tap
+   in the editor hides or shows all UI chrome. On Android hiding chrome also enters immersive
+   fullscreen and hides the status and navigation bars; hiding chrome frees the top/bottom
+   editor bars so 100% fit fills the newly available content area and showing chrome shrinks it
+   back, with ink and camera kept aligned to the same geometry. Stylus taps always draw or erase
+   when the hand tool is off. The search button at the far left of the top bar
+   (before Back) opens an in-notebook search panel: matches in page titles, typed text boxes
+   and PDF text show snippets, tapping a result jumps to that page, and dragging the result
+   list scrolls it with kinetic fling instead of drawing on the page.
 4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
    zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
@@ -86,12 +91,15 @@
    On settle everything refreshes at full physical resolution. Rendering runs asynchronously on
    a background worker; only the current page's viewport texture is drawn (transformed while its
    camera is older than the view), so a previous page's texture never flashes across the stage
-   during zoom or scroll. Continuous layouts draw non-active visible pages from cached 800 px PDF
-   thumbnails and 512 px ink previews (LRU bounded) so pages remain readable while scrolling; the
-   active page gets the crisp viewport texture and full-resolution tiles. When the active page
-  has settled and the background worker is idle, up to two adjacent/visible PDF pages are
-  prefetched as full-page high-resolution textures (max 2048 px, LRU 2) so scrolling reveals
-  crisp neighbours instead of only low-res previews.
+   during zoom or scroll. While scrolling or flinging, full-page PDF renders for the active and
+   visible pages are queued in the background at the current zoom DPI (active page first,
+   ahead of low-res neighbor thumbnails), uploaded at most one texture per frame, and drawn
+   page-anchored as soon as ready before the fling settles; the crisp viewport texture still
+   takes over once settled. Continuous layouts keep a per-page ink tile cache for every visible
+   page: non-active pages start from previews/thumbnails while moving and upgrade to
+   full-resolution ink tiles at the current zoom DPI after settle, while zoom settles keep the
+   old grid visible until the new full grid swaps in atomically. Adjacent/visible PDF pages
+   also stay cached as full-page high-resolution textures (up to 2048 px, bounded cache).
    Adding a page with **+** in a PDF notebook appends a ruled paper page after the PDF pages
    (PDF pages keep their exact PDF page indices); write on it like any paper page. Tap the share
    icon in the top-right of the editor to export a copy of the annotated PDF: Android opens the
@@ -149,19 +157,25 @@ notebooks.
   crisp. The per-page spatial index persists across zoom changes and is updated incrementally by
   new strokes; opaque pen-core triangles overwrite pixels directly; Android runs tile
   preparation once per frame instead of once per historical pointer sample.
-- **Kinetic fling.** A pure-Blood implementation matching Android's native scrolling: release
-  velocity comes from Android's LSQ2 velocity tracker (unweighted quadratic fit over a 100 ms
-  horizon, 20 samples, 40 ms stop-gap clearing, 50 dp/s minimum, 8000 dp/s maximum) and position
-  follows `SplineOverScroller`'s cubic deceleration spline (`friction 0.015`, `INFLEXION 0.35`,
-  `DECELERATION_RATE = ln(0.78)/ln(0.9)`) with `SPLINE_TIME` edge-duration clamping. It respects
-  `reduce_motion`, cancels on touch/pinch/navigation, and settles on the nearest page for
-  continuous layouts.
-- **Background PDF rendering.** PDFium viewport renders, full-page low-res gesture sheets and
-  continuous-page PDF thumbnails run on a dedicated worker thread in the `bnpdf` C shim (all
-  PDFium calls share a global mutex); the UI thread only submits requests, polls results and
-  uploads finished textures. Viewport textures carry their notebook/page/camera signature, so
-  the UI draws only the active page's texture (with a stale same-page texture transformed under
-  the fallback sheet until the crisp render arrives).
+- **Kinetic fling and multi-page ink.** A pure-Blood implementation matching Android's native
+  scrolling: release velocity comes from Android's LSQ2 velocity tracker (unweighted quadratic
+  fit over a 100 ms horizon, 20 samples, 40 ms stop-gap clearing, 50 dp/s minimum, 8000 dp/s
+  maximum) and position follows `SplineOverScroller`'s cubic deceleration spline (`friction
+  0.015`, `INFLEXION 0.35`, `DECELERATION_RATE = ln(0.78)/ln(0.9)`) with `SPLINE_TIME`
+  edge-duration clamping. It respects `reduce_motion`, cancels on touch/pinch/navigation, and
+  settles on the nearest page for continuous layouts. Ink is cached per visible page; after the
+  camera settles every visible page upgrades to full-resolution tiles at the current zoom/DPI,
+  and zoom changes build the replacement grid behind a single scaled fallback grid before
+  swapping atomically (no low-res flash or preview/tile overlay).
+- **Background PDF rendering.** PDFium viewport renders, full-page low-res gesture sheets,
+  continuous-page thumbnails and full-page high-resolution scroll renders run on a dedicated
+  worker thread in the `bnpdf` C shim (all PDFium calls share a global mutex); the UI thread
+  only submits requests, polls results and uploads finished textures, with a shared budget of
+  at most one large PDF texture upload per frame. Viewport textures carry their
+  notebook/page/camera signature, so the UI draws only the active page's texture (with a stale
+  same-page texture transformed under the fallback sheet until the crisp render arrives).
+  Full-page renders for visible pages are prefetched during panning/flinging (active first)
+  and appear page-anchored as soon as ready, even before the kinetic scroll settles.
 - **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
   time order with its pressure. Capture distance adapts to zoom and pressure gets a
   distance-adaptive low-pass filter.
@@ -175,12 +189,13 @@ notebooks.
   1024 px) drawn under the transformed viewport texture while panning/zooming, so long pans
   never expose blank PDF margins.
 - **Limits:** in-app highlighter compositing is translucent source-over (no multiply blend mode
-  in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch,
-  preview/non-active pages are intentionally lower resolution until they settle/become active,
-  the full tile cache is per open page, ink preview/tile rasterization still runs on the UI
-  thread (budgeted), PDF/text search indexing extracts one notebook per host tick, and a
-  pinch-zoom-out in single-page layout can show un-cached ink margins until settle (PDFs show
-  the low-res full-page sheet underneath).
+  in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch, ink
+  preview/tile rasterization still runs on the UI thread (budgeted per frame; PDF rasterization
+  runs on its background worker), non-active pages show previews/thumbnails while scrolling and
+  upgrade to full-resolution ink tiles after settle, the full tile cache is per visible page,
+  PDF/text search indexing extracts one notebook per host tick, and a pinch-zoom-out in
+  single-page layout can show un-cached ink margins until settle (PDFs show the low-res
+  full-page sheet underneath).
 
 ## Agent control (Linux)
 
@@ -203,7 +218,8 @@ Commands: `demo <name>` (`home`, `editor`, `highlight`, `eraser`, `zoom`, `page2
 `size <i>`, `zoom <f>`, `pan <x> <y>`, `layout <single|vertical|horizontal>`,
 `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`, `stroke x,y,p ...` (normalized page
 coordinates), `erase x,y`, `text <nx> <ny> <content...>` (places a committed text box),
-`search <query>`, `search-open` (editor search panel), `text-edit <nx> <ny> <content...>` (edit
+`search <query>`, `search-open` (editor search panel), `hand` (toggle hand tool),
+`hand-hold` (show the anchored hand tooltip), `text-edit <nx> <ny> <content...>` (edit
 inline), `select-rect <nx0> <ny0> <nx1> <ny1>`, `selection-move <dx> <dy>`,
 `selection-move-preview <dx> <dy>`, `selection-scale <k>`, `selection-rotate <deg>`,
 `selection-cancel`, `scroll <pages|home-search|editor-search> <dy>`, `folder-inside <name>`,
@@ -221,8 +237,7 @@ vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
 ## Roadmap
 
 - **Next** — velocity-aware tile prefetch; share sheet on Android; partial-stroke eraser; PDF
-  outlines; per-page tile reuse across page switches; higher-res previews for non-active pages
-  on demand; richer text fonts.
+  outlines; richer text fonts; per-page tile cache persistence across long jumps.
 - **Later** — true multiply-blended highlighters in-app; images, handwriting OCR, shapes, tape,
   audio, optional infinite canvas, scribble-to-fill shapes.
 

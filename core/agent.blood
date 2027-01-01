@@ -282,6 +282,10 @@ fn run_cmd(mut s: State, cmd: str) {
                 else { ScrollArea.EditorSearch }
             fire(mut s, Msg.ScrollBy { area, dy, t_ns: std.perf.now_ns() })
         }
+    } else if cmd == "hand" {
+        fire(mut s, Msg.ToggleHandTool)
+    } else if cmd == "hand-hold" {
+        fire(mut s, Msg.HandToolPress)
     } else if cmd == "settings" {
         s.overlay = Overlay.Settings
     } else if cmd == "chrome" {

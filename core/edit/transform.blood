@@ -1,22 +1,21 @@
-/// Selection transform gestures (move, uniform corner scale, rotate handle) and preview mesh.
-/// The selected strokes are removed from the rendered page for the duration of the gesture and
-/// drawn from a pre-baked local triangle mesh transformed by presentation style, so dragging
-/// many objects touches only a few floats per frame instead of rewriting every point and
-/// rebuilding tiles. The transformed geometry is committed once on release as one undo step.
+/// Selection transform gestures (move, 8-handle anchored scaling, rotation knob) and preview
+/// mesh. Selected objects are temporarily removed from the rendered page and drawn from a
+/// pre-tessellated local mesh transformed per frame, so dragging many objects never rewrites
+/// every point or rebuilds tiles until the single commit on release.
 namespace bn
 
 /// Screen-space sizes of the transform handles (logical dp).
-pub const SEL_CORNER_SIZE: f32 = 22.0
-pub const SEL_KNOB_SIZE: f32 = 28.0
+pub const SEL_CORNER_SIZE: f32 = 14.0
+pub const SEL_KNOB_SIZE: f32 = 24.0
 /// Distance from the selection top edge to the rotation knob centre (logical dp).
-pub const SEL_KNOB_GAP: f32 = 36.0
-
-@derive(Copy, Eq, Show)
-pub enum SelectionHandle {
-    Miss
-    Scale
-    Rotate
-}
+pub const SEL_KNOB_GAP: f32 = 32.0
+/// Touch hit radius of resize handles and rotate knob (logical dp); larger than the drawn
+/// handles so they stay easy to grab without looking oversized.
+pub const SEL_HANDLE_HIT: f32 = 12.0
+pub const SEL_KNOB_HIT: f32 = 16.0
+/// Free corner scaling snaps to the original aspect ratio when the drag direction stays
+/// within this angle of the selection diagonal.
+pub const SEL_ASPECT_SNAP_DEG: f32 = 12.0
 
 fn sel_text_selected(s: State, idx: u64) -> bool {
     for k in 0..s.input.text_selection.len() {
@@ -32,48 +31,175 @@ fn sel_stroke_selected(s: State, idx: u64) -> bool {
     false
 }
 
+pub fn selection_handle_is_scale(h: SelectionHandle) -> bool {
+    match h {
+        .Miss | .Rotate => false,
+        _ => true,
+    }
+}
+
+fn selection_handle_is_corner(h: SelectionHandle) -> bool {
+    h == .ScaleTopLeft || h == .ScaleTopRight || h == .ScaleBottomRight || h == .ScaleBottomLeft
+}
+
+/// Position of a scaling handle in page coordinates.
+pub fn selection_handle_point(b: InkBBox, h: SelectionHandle) -> (f32, f32) {
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    match h {
+        .ScaleTopLeft => (b.x0, b.y0),
+        .ScaleTop => (cx, b.y0),
+        .ScaleTopRight => (b.x1, b.y0),
+        .ScaleRight => (b.x1, cy),
+        .ScaleBottomRight => (b.x1, b.y1),
+        .ScaleBottom => (cx, b.y1),
+        .ScaleBottomLeft => (b.x0, b.y1),
+        .ScaleLeft => (b.x0, cy),
+        _ => (cx, cy),
+    }
+}
+
+/// Fixed anchor point (opposite handle / opposite edge midpoint) for a scaling handle.
+pub fn selection_handle_anchor(b: InkBBox, h: SelectionHandle) -> (f32, f32) {
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    match h {
+        .ScaleTopLeft => (b.x1, b.y1),
+        .ScaleTop => (cx, b.y1),
+        .ScaleTopRight => (b.x0, b.y1),
+        .ScaleRight => (b.x0, cy),
+        .ScaleBottomRight => (b.x0, b.y0),
+        .ScaleBottom => (cx, b.y0),
+        .ScaleBottomLeft => (b.x1, b.y0),
+        .ScaleLeft => (b.x1, cy),
+        _ => (cx, cy),
+    }
+}
+
 /// Hit-tests the transform handles in page coordinates using screen-sized hit targets.
 pub fn selection_handle_hit(s: State, x: f32, y: f32, scale: f32) -> SelectionHandle {
-    let .Some(b) = selection_bbox(s) else { return SelectionHandle.Miss }
+    let .Some(b) = selection_bbox(s) else { return .Miss }
     let sc = std.num.max<f32>(scale, 0.05)
     let cx = (b.x0 + b.x1) * 0.5
     let knot_x = cx
     let knot_y = b.y0 - SEL_KNOB_GAP / sc
-    let kr = (SEL_KNOB_SIZE * 0.65) / sc
+    let kr = SEL_KNOB_HIT / sc
     let dx = x - knot_x
     let dy = y - knot_y
     if dx * dx + dy * dy <= kr * kr { return .Rotate }
-    let cr = (SEL_CORNER_SIZE * 0.85) / sc
-    let c2 = cr * cr
-    let d00 = (x - b.x0) * (x - b.x0) + (y - b.y0) * (y - b.y0)
-    if d00 <= c2 { return .Scale }
-    let d10 = (x - b.x1) * (x - b.x1) + (y - b.y0) * (y - b.y0)
-    if d10 <= c2 { return .Scale }
-    let d01 = (x - b.x0) * (x - b.x0) + (y - b.y1) * (y - b.y1)
-    if d01 <= c2 { return .Scale }
-    let d11 = (x - b.x1) * (x - b.x1) + (y - b.y1) * (y - b.y1)
-    if d11 <= c2 { return .Scale }
-    .Miss
+    // Shrink the hit radius for very thin selections so midpoint handles on opposite edges
+    // never swallow taps/drags in the move area between them.
+    let min_dim = std.num.min<f32>(b.x1 - b.x0, b.y1 - b.y0)
+    let r = std.num.min<f32>(SEL_HANDLE_HIT / sc, std.num.max<f32>(3.0 / sc, min_dim * 0.3))
+    let best_d = r * r
+    let best = SelectionHandle.Miss
+    let (hx, hy) = selection_handle_point(b, .ScaleTopLeft)
+    let d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+    if d <= best_d { best_d = d; best = .ScaleTopLeft }
+    let (hx, hy) = selection_handle_point(b, .ScaleTop)
+    let d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+    if d <= best_d { best_d = d; best = .ScaleTop }
+    let (hx, hy) = selection_handle_point(b, .ScaleTopRight)
+    let d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+    if d <= best_d { best_d = d; best = .ScaleTopRight }
+    let (hx, hy) = selection_handle_point(b, .ScaleRight)
+    let d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+    if d <= best_d { best_d = d; best = .ScaleRight }
+    let (hx, hy) = selection_handle_point(b, .ScaleBottomRight)
+    let d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+    if d <= best_d { best_d = d; best = .ScaleBottomRight }
+    let (hx, hy) = selection_handle_point(b, .ScaleBottom)
+    let d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+    if d <= best_d { best_d = d; best = .ScaleBottom }
+    let (hx, hy) = selection_handle_point(b, .ScaleBottomLeft)
+    let d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+    if d <= best_d { best_d = d; best = .ScaleBottomLeft }
+    let (hx, hy) = selection_handle_point(b, .ScaleLeft)
+    let d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+    if d <= best_d { best_d = d; best = .ScaleLeft }
+    best
+}
+
+/// Maps an original page point through the current live selection transform: anchor scale
+/// first, then rotation around the scaled selection centre, then translation.
+pub fn selection_map_point(s: State, b: InkBBox, x: f32, y: f32) -> (f32, f32) {
+    let ax = s.input.sel_anchor_x
+    let ay = s.input.sel_anchor_y
+    let sx = s.input.sel_scale_x
+    let sy = s.input.sel_scale_y
+    let qx = ax + (x - ax) * sx
+    let qy = ay + (y - ay) * sy
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let c1x = ax + (cx - ax) * sx
+    let c1y = ay + (cy - ay) * sy
+    let theta = s.input.sel_rot * 3.14159265 / 180.0
+    let co = std.f32.cos(theta)
+    let si = std.f32.sin(theta)
+    let dx = qx - c1x
+    let dy = qy - c1y
+    let rx = c1x + dx * co - dy * si + s.input.sel_dx
+    let ry = c1y + dx * si + dy * co + s.input.sel_dy
+    (rx, ry)
+}
+
+/// Transforms one cached selection-local preview triangle into live bbox local coordinates.
+pub fn selection_preview_tri(s: State, b: InkBBox, lb: InkBBox, t: InkTri) -> InkTri {
+    let (ax, ay) = selection_map_point(s, b, b.x0 + t.ax, b.y0 + t.ay)
+    let (bx, by) = selection_map_point(s, b, b.x0 + t.bx, b.y0 + t.by)
+    let (cx, cy) = selection_map_point(s, b, b.x0 + t.cx, b.y0 + t.cy)
+    InkTri {
+        ax: ax - lb.x0, ay: ay - lb.y0,
+        bx: bx - lb.x0, by: by - lb.y0,
+        cx: cx - lb.x0, cy: cy - lb.y0,
+        c0: t.c0, c1: t.c1, c2: t.c2,
+    }
 }
 
 /// Selection bbox as currently displayed (live transform box while a gesture is active).
 pub fn selection_live_bbox(s: State) -> Option<InkBBox> {
     if s.input.sel_action == .Idle { return selection_bbox(s) }
     let b = s.input.sel_bbox
-    let k = s.input.sel_scale
-    let theta = s.input.sel_rot * 3.14159265 / 180.0
-    let c = std.f32.abs(std.f32.cos(theta))
-    let sn = std.f32.abs(std.f32.sin(theta))
-    let cx = (b.x0 + b.x1) * 0.5 + s.input.sel_dx
-    let cy = (b.y0 + b.y1) * 0.5 + s.input.sel_dy
-    let hw = ((b.x1 - b.x0) * c + (b.y1 - b.y0) * sn) * 0.5 * k
-    let hh = ((b.x1 - b.x0) * sn + (b.y1 - b.y0) * c) * 0.5 * k
-    .Some(InkBBox { x0: cx - hw, y0: cy - hh, x1: cx + hw, y1: cy + hh })
+    match s.input.sel_action {
+        .Move => .Some(InkBBox {
+            x0: b.x0 + s.input.sel_dx, y0: b.y0 + s.input.sel_dy,
+            x1: b.x1 + s.input.sel_dx, y1: b.y1 + s.input.sel_dy,
+        }),
+        .Scale => {
+            let ax = s.input.sel_anchor_x
+            let ay = s.input.sel_anchor_y
+            let xa = ax + (b.x0 - ax) * s.input.sel_scale_x
+            let xb = ax + (b.x1 - ax) * s.input.sel_scale_x
+            let ya = ay + (b.y0 - ay) * s.input.sel_scale_y
+            let yb = ay + (b.y1 - ay) * s.input.sel_scale_y
+            .Some(InkBBox {
+                x0: std.num.min<f32>(xa, xb), y0: std.num.min<f32>(ya, yb),
+                x1: std.num.max<f32>(xa, xb), y1: std.num.max<f32>(ya, yb),
+            })
+        }
+        .Rotate => {
+            let theta = s.input.sel_rot * 3.14159265 / 180.0
+            let c = std.f32.abs(std.f32.cos(theta))
+            let sn = std.f32.abs(std.f32.sin(theta))
+            let cx = (b.x0 + b.x1) * 0.5 + s.input.sel_dx
+            let cy = (b.y0 + b.y1) * 0.5 + s.input.sel_dy
+            let hw = ((b.x1 - b.x0) * c + (b.y1 - b.y0) * sn) * 0.5
+            let hh = ((b.x1 - b.x0) * sn + (b.y1 - b.y0) * c) * 0.5
+            .Some(InkBBox { x0: cx - hw, y0: cy - hh, x1: cx + hw, y1: cy + hh })
+        }
+        .Idle => selection_bbox(s),
+    }
 }
 
 /// Starts a transform gesture from the pre-gesture page snapshot. The selection indices stay
 /// valid against `pending_page` throughout the drag.
-pub fn start_selection_transform(mut s: State, action: SelectionAction, press_x: f32, press_y: f32) -> bool {
+pub fn start_selection_transform(
+    mut s: State,
+    action: SelectionAction,
+    handle: SelectionHandle,
+    press_x: f32,
+    press_y: f32,
+) -> bool {
     if action == .Idle || selection_count(s) == 0u64 { return false }
     let .Some((ni, pi)) = s.page_slot() else { return false }
     let page = s.doc.notebooks[ni].pages[pi].clone()
@@ -94,8 +220,8 @@ pub fn start_selection_transform(mut s: State, action: SelectionAction, press_x:
     s.doc.notebooks[ni].pages[pi].loaded = true
     note_ink_structural(mut s)
     s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
-    // Bake the selected strokes once into a selection-local mesh (page coordinates relative to
-    // the selection bbox), including selected text boxes as UI text nodes drawn in the preview.
+    // Bake selected strokes once into a selection-local mesh (page coordinates relative to
+    // the selection bbox), including selected text boxes drawn in the live preview.
     let g = editor_page_geom(s, s.view.width, s.view.height)
     let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
     let local_scale = std.num.max<f32>(g.scale, 0.05)
@@ -121,17 +247,26 @@ pub fn start_selection_transform(mut s: State, action: SelectionAction, press_x:
         }
     }
     s.input.sel_preview = move tris
-    s.input.sel_bbox = b
-    s.input.sel_action = action
-    s.input.sel_dx = 0.0
-    s.input.sel_dy = 0.0
-    s.input.sel_scale = 1.0
-    s.input.sel_rot = 0.0
     let cx = (b.x0 + b.x1) * 0.5
     let cy = (b.y0 + b.y1) * 0.5
+    s.input.sel_bbox = b
+    s.input.sel_action = action
+    s.input.sel_handle = handle
+    s.input.sel_dx = 0.0
+    s.input.sel_dy = 0.0
+    s.input.sel_scale_x = 1.0
+    s.input.sel_scale_y = 1.0
+    s.input.sel_rot = 0.0
+    if action == .Scale {
+        let (ax, ay) = selection_handle_anchor(b, handle)
+        s.input.sel_anchor_x = ax
+        s.input.sel_anchor_y = ay
+    } else {
+        s.input.sel_anchor_x = cx
+        s.input.sel_anchor_y = cy
+    }
     let ddx = press_x - cx
     let ddy = press_y - cy
-    s.input.sel_start_dist = std.num.max<f32>(std.f32.sqrt(ddx * ddx + ddy * ddy), 1.0)
     s.input.sel_start_angle = std.f32.atan2(ddy, ddx)
     s.input.move_changed = false
     s.input.last_x = press_x
@@ -139,6 +274,94 @@ pub fn start_selection_transform(mut s: State, action: SelectionAction, press_x:
     s.input.gesture = Gesture.MoveSelection
     s.content_rev += 1u64
     true
+}
+
+fn update_selection_scale(mut s: State, x: f32, y: f32) {
+    let b = s.input.sel_bbox
+    let (pw, ph) = s.page_size()
+    let ax = s.input.sel_anchor_x
+    let ay = s.input.sel_anchor_y
+    let h = s.input.sel_handle
+    let (hx, hy) = selection_handle_point(b, h)
+    let odx = hx - ax
+    let ody = hy - ay
+    let bw = std.num.max<f32>(b.x1 - b.x0, 0.001)
+    let bh = std.num.max<f32>(b.y1 - b.y0, 0.001)
+    let min_k: f32 = 0.05
+    let max_k: f32 = 20.0
+    let corner = selection_handle_is_corner(h)
+    let axis_x = corner || h == .ScaleLeft || h == .ScaleRight
+    let axis_y = corner || h == .ScaleTop || h == .ScaleBottom
+    let cap_x = if axis_x && std.f32.abs(odx) > 0.001 {
+        let avail = if odx > 0.0 { pw - ax } else { ax }
+        std.num.clamp<f32>(avail / std.f32.abs(odx), min_k, max_k)
+    } else { max_k }
+    let cap_y = if axis_y && std.f32.abs(ody) > 0.001 {
+        let avail = if ody > 0.0 { ph - ay } else { ay }
+        std.num.clamp<f32>(avail / std.f32.abs(ody), min_k, max_k)
+    } else { max_k }
+    let sx = 1.0
+    let sy = 1.0
+    if corner {
+        let vx = x - ax
+        let vy = y - ay
+        let lv = std.f32.sqrt(vx * vx + vy * vy)
+        let ld = std.f32.sqrt(odx * odx + ody * ody)
+        let uniform = s.sel_keep_aspect
+        if !uniform && lv > 0.0001 && ld > 0.0001 {
+            let dot = vx * odx + vy * ody
+            if dot > 0.0 {
+                let cross = vx * ody - vy * odx
+                let sin_a = std.f32.abs(cross) / (lv * ld)
+                let snap = std.f32.sin(SEL_ASPECT_SNAP_DEG * 3.14159265 / 180.0)
+                if sin_a <= snap { uniform = true }
+            }
+        }
+        if uniform {
+            let k = if ld > 0.0001 { (vx * odx + vy * ody) / (ld * ld) } else { 1.0 }
+            let lim = std.num.max<f32>(min_k, std.num.min<f32>(max_k, std.num.min<f32>(cap_x, cap_y)))
+            let kk = std.num.clamp<f32>(k, min_k, lim)
+            sx = kk
+            sy = kk
+        } else {
+            let rx = if std.f32.abs(odx) > 0.001 { vx / odx } else { 1.0 }
+            let ry = if std.f32.abs(ody) > 0.001 { vy / ody } else { 1.0 }
+            sx = std.num.clamp<f32>(rx, min_k, std.num.min<f32>(max_k, cap_x))
+            sy = std.num.clamp<f32>(ry, min_k, std.num.min<f32>(max_k, cap_y))
+        }
+    } else if axis_x {
+        let raw = if std.f32.abs(odx) > 0.001 { (x - ax) / odx } else { 1.0 }
+        if s.sel_keep_aspect {
+            let avail_y = std.num.min<f32>(ay, ph - ay)
+            let cap_perp = if bh * 0.5 > 0.001 {
+                std.num.clamp<f32>(avail_y / (bh * 0.5), min_k, max_k)
+            } else { max_k }
+            let lim = std.num.max<f32>(min_k, std.num.min<f32>(max_k, std.num.min<f32>(cap_x, cap_perp)))
+            let k = std.num.clamp<f32>(raw, min_k, lim)
+            sx = k
+            sy = k
+        } else {
+            sx = std.num.clamp<f32>(raw, min_k, std.num.min<f32>(max_k, cap_x))
+            sy = 1.0
+        }
+    } else if axis_y {
+        let raw = if std.f32.abs(ody) > 0.001 { (y - ay) / ody } else { 1.0 }
+        if s.sel_keep_aspect {
+            let avail_x = std.num.min<f32>(ax, pw - ax)
+            let cap_perp = if bw * 0.5 > 0.001 {
+                std.num.clamp<f32>(avail_x / (bw * 0.5), min_k, max_k)
+            } else { max_k }
+            let lim = std.num.max<f32>(min_k, std.num.min<f32>(max_k, std.num.min<f32>(cap_y, cap_perp)))
+            let k = std.num.clamp<f32>(raw, min_k, lim)
+            sx = k
+            sy = k
+        } else {
+            sx = 1.0
+            sy = std.num.clamp<f32>(raw, min_k, std.num.min<f32>(max_k, cap_y))
+        }
+    }
+    s.input.sel_scale_x = sx
+    s.input.sel_scale_y = sy
 }
 
 /// Updates the live transform from the pointer's page coordinates. No page data or tiles are
@@ -151,7 +374,8 @@ pub fn update_selection_transform(mut s: State, x: f32, y: f32) {
     let (pw, ph) = s.page_size()
     let old_dx = s.input.sel_dx
     let old_dy = s.input.sel_dy
-    let old_scale = s.input.sel_scale
+    let old_sx = s.input.sel_scale_x
+    let old_sy = s.input.sel_scale_y
     let old_rot = s.input.sel_rot
     match s.input.sel_action {
         .Move => {
@@ -160,19 +384,7 @@ pub fn update_selection_transform(mut s: State, x: f32, y: f32) {
             s.input.sel_dx = std.num.clamp<f32>(x - s.input.press_x, -b.x0, max_dx)
             s.input.sel_dy = std.num.clamp<f32>(y - s.input.press_y, -b.y0, max_dy)
         }
-        .Scale => {
-            let dx = x - cx
-            let dy = y - cy
-            let dist = std.f32.sqrt(dx * dx + dy * dy)
-            let k = dist / std.num.max<f32>(s.input.sel_start_dist, 1.0)
-            // Keep the scaled selection inside the page bounds around its centre when possible.
-            let half_w = (b.x1 - b.x0) * 0.5
-            let half_h = (b.y1 - b.y0) * 0.5
-            let max_k_x = if half_w > 0.01 { std.num.min<f32>(cx, pw - cx) / half_w } else { 100.0 }
-            let max_k_y = if half_h > 0.01 { std.num.min<f32>(cy, ph - cy) / half_h } else { 100.0 }
-            let cap = std.num.max<f32>(0.05, std.num.min<f32>(max_k_x, max_k_y))
-            s.input.sel_scale = std.num.clamp<f32>(k, 0.05, std.num.min<f32>(20.0, cap))
-        }
+        .Scale => update_selection_scale(mut s, x, y),
         .Rotate => {
             let dx = x - cx
             let dy = y - cy
@@ -185,7 +397,8 @@ pub fn update_selection_transform(mut s: State, x: f32, y: f32) {
         .Idle => ()
     }
     let changed = s.input.sel_dx != old_dx || s.input.sel_dy != old_dy
-        || s.input.sel_scale != old_scale || s.input.sel_rot != old_rot
+        || s.input.sel_scale_x != old_sx || s.input.sel_scale_y != old_sy
+        || s.input.sel_rot != old_rot
     if changed {
         s.input.move_changed = true
         s.content_rev += 1u64
@@ -194,69 +407,96 @@ pub fn update_selection_transform(mut s: State, x: f32, y: f32) {
 
 fn reset_selection_transform(mut s: State) {
     s.input.sel_action = .Idle
+    s.input.sel_handle = .Miss
     s.input.sel_dx = 0.0
     s.input.sel_dy = 0.0
-    s.input.sel_scale = 1.0
+    s.input.sel_scale_x = 1.0
+    s.input.sel_scale_y = 1.0
+    s.input.sel_anchor_x = 0.0
+    s.input.sel_anchor_y = 0.0
     s.input.sel_rot = 0.0
     s.input.sel_preview.clear()
     s.input.move_changed = false
 }
 
+/// Transforms one text box preview/commit geometry under the live selection transform.
+pub fn selection_transform_text(s: State, old: TextBox) -> TextBox {
+    let b = s.input.sel_bbox
+    match s.input.sel_action {
+        .Move => TextBox {
+            x: old.x + s.input.sel_dx, y: old.y + s.input.sel_dy, w: old.w,
+            text: old.text.clone(), size: old.size, color: old.color, rot: old.rot,
+        },
+        .Rotate => {
+            let h = text_box_height(old)
+            let cx = (b.x0 + b.x1) * 0.5
+            let cy = (b.y0 + b.y1) * 0.5
+            let ocx = old.x + old.w * 0.5
+            let ocy = old.y + h * 0.5
+            let theta = s.input.sel_rot * 3.14159265 / 180.0
+            let co = std.f32.cos(theta)
+            let si = std.f32.sin(theta)
+            let lx = ocx - cx
+            let ly = ocy - cy
+            let ncx = cx + s.input.sel_dx + lx * co - ly * si
+            let ncy = cy + s.input.sel_dy + lx * si + ly * co
+            TextBox {
+                x: ncx - old.w * 0.5, y: ncy - h * 0.5, w: old.w,
+                text: old.text.clone(), size: old.size, color: old.color, rot: old.rot,
+            }
+        }
+        .Scale => {
+            let ax = s.input.sel_anchor_x
+            let ay = s.input.sel_anchor_y
+            let sx = s.input.sel_scale_x
+            let sy = s.input.sel_scale_y
+            let old_h = text_box_height(old)
+            let nx0 = ax + (old.x - ax) * sx
+            let nx1 = ax + (old.x + old.w - ax) * sx
+            let ny0 = ay + (old.y - ay) * sy
+            let ny1 = ay + (old.y + old_h - ay) * sy
+            let nw = std.num.max<f32>(12.0, nx1 - nx0)
+            let nsz = std.num.max<f32>(4.0, old.size * sy)
+            let probe = TextBox {
+                x: 0.0, y: 0.0, w: nw, text: old.text.clone(), size: nsz, color: old.color, rot: old.rot
+            }
+            let nh = text_box_height(probe)
+            let sel_cy = (b.y0 + b.y1) * 0.5
+            let ny = if ay < sel_cy - 0.01 { ny0 }
+                else if ay > sel_cy + 0.01 { ny1 - nh }
+                else { (ny0 + ny1) * 0.5 - nh * 0.5 }
+            TextBox {
+                x: nx0, y: ny, w: nw, text: old.text.clone(), size: nsz, color: old.color, rot: old.rot
+            }
+        }
+        .Idle => old.clone(),
+    }
+}
+
 /// Returns a copy of `src` with the selected strokes/text boxes transformed by the current
-/// live move/scale/rotate values (rotation/scaling about the original selection centre).
+/// live move/scale/rotate values.
 pub fn transform_selection_page(s: State, src: Page) -> Page {
     let out = src.clone()
     let b = s.input.sel_bbox
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
-    let k = s.input.sel_scale
-    let theta = s.input.sel_rot * 3.14159265 / 180.0
-    let co = std.f32.cos(theta)
-    let si = std.f32.sin(theta)
-    let tx = cx + s.input.sel_dx
-    let ty = cy + s.input.sel_dy
+    let k = std.f32.sqrt(std.num.max<f32>(s.input.sel_scale_x * s.input.sel_scale_y, 0.0001))
     for kk in 0..s.input.selection.len() {
         let idx = s.input.selection[kk]
         if idx >= out.strokes.len() { continue }
         let st = out.strokes[idx].clone()
         for j in 0..st.points.len() {
             let p = st.points[j]
-            let lx = (p.x - cx) * k
-            let ly = (p.y - cy) * k
-            st.points[j].x = tx + lx * co - ly * si
-            st.points[j].y = ty + lx * si + ly * co
+            let (nx, ny) = selection_map_point(s, b, p.x, p.y)
+            st.points[j].x = nx
+            st.points[j].y = ny
         }
         st.size = std.num.max<f32>(0.2, st.size * k)
         out.strokes[idx] = move st
     }
-    // Text boxes (selected by the selection tool): scale size/width, rotate, keep centre.
     for kk in 0..s.input.text_selection.len() {
         let idx = s.input.text_selection[kk]
         if idx >= out.texts.len() { continue }
-        let old = out.texts[idx].clone()
-        let h = text_box_height(old)
-        let ocx = old.x + old.w * 0.5
-        let ocy = old.y + h * 0.5
-        let lx = (ocx - cx) * k
-        let ly = (ocy - cy) * k
-        let ncx = tx + lx * co - ly * si
-        let ncy = ty + lx * si + ly * co
-        let nw = std.num.max<f32>(12.0, old.w * k)
-        let nsz = std.num.max<f32>(4.0, old.size * k)
-        let probe = TextBox {
-            x: 0.0, y: 0.0, w: nw, text: old.text.clone(), size: nsz, color: old.color, rot: old.rot
-        }
-        let nh = text_box_height(probe)
-        let tb = TextBox {
-            x: ncx - nw * 0.5
-            y: ncy - nh * 0.5
-            w: nw
-            text: old.text.clone()
-            size: nsz
-            color: old.color
-            rot: old.rot
-        }
-        out.texts[idx] = move tb
+        let old = out.texts[idx]
+        out.texts[idx] = selection_transform_text(s, old)
     }
     move out
 }
@@ -302,15 +542,16 @@ pub fn agent_selection_move(mut s: State, dx: f32, dy: f32, preview_only: bool) 
     if !preview_only { fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 }) }
 }
 
-/// Agent helper: drag a corner handle to scale the current selection around its centre.
+/// Agent helper: drag the bottom-right corner handle to scale the selection from the fixed
+/// top-left corner (exactly along the diagonal so aspect snapping keeps it uniform).
 pub fn agent_selection_scale(mut s: State, factor: f32) {
     let .Some(b) = selection_bbox(s) else { return }
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
     let px = b.x1
     let py = b.y1
+    let tx = b.x0 + (b.x1 - b.x0) * factor
+    let ty = b.y0 + (b.y1 - b.y0) * factor
     fire(mut s, Msg.Press { mode: Gesture.Select, x: px, y: py, p: 0.55, t_ns: 1_000_000u64 })
-    fire(mut s, Msg.Move { x: cx + (px - cx) * factor, y: cy + (py - cy) * factor, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: tx, y: ty, p: 0.55, t_ns: 2_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
 }
 

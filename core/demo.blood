@@ -188,8 +188,8 @@ pub fn reset_doc_state(mut s: State) {
     s.view.page_layout = PageLayout.Single
     s.view.page_layout_auto = true
     s.chrome_hidden = false
-    s.finger_draw = false
-    s.finger_tip_visible = false
+    s.hand_active = false
+    s.hand_tip_visible = false
     s.zoom_hint_visible = false
     s.zoom_hint_until_ns = 0u64
     s.zoom_hint_tick_pending = false
@@ -287,6 +287,9 @@ pub fn reset_doc_state(mut s: State) {
     s.ink.append = 0u8
     s.ink.append_rev = 0u64
     s.ink.cache.valid = false
+    s.ink.cache.view_active = false
+    s.ink.cache.view_images.clear()
+    s.ink.other_caches.clear()
     s.ink.tile_active = false
     s.ink.tile_images.clear()
 }
