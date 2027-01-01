@@ -2,8 +2,9 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.16.0"
+pub const APP_VERSION: str = "0.17.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
+pub const WAYLAND_ISSUE_URL: str = "https://github.com/anomalyco/blood/issues/14968"
 
 // Press-and-hold tooltip identifiers (UI-only, not persisted).
 pub const TIP_NONE: u8 = 0u8
@@ -146,6 +147,8 @@ pub enum Msg {
     InstallUpdate
     CheckUpdate
     OpenWebsite
+    OpenUpstreamIssue
+    ToggleNativeWayland
     ChooseFolder
     RefreshFolder
     ImportPdf
@@ -162,7 +165,8 @@ pub enum Msg {
     /// dismisses it. Every other message clears the tip, so stale tips cannot survive actions.
     HoldTipStart { tip: u8, x: f32, y: f32, w: f32, h: f32 }
     HoldTipCancel
-    EditorWheel { dy: f32 }
+    EditorWheel { dx: f32 = 0.0, dy: f32 = 0.0 }
+    ZoomBy { factor: f32 }
     ScrollDrag { ratio: f32 }
     ScrollDragEnd
     ZoomHintTick
@@ -554,6 +558,16 @@ pub struct HostState {
     pub updater_dir: str = ""
     pub updater_api: str = ""
     pub open_url_requested: bool = false
+    /// Optional URL for the pending open request (empty = `APP_URL`).
+    pub open_url_value: str = ""
+    /// True on the Linux desktop host; gates the Wayland backend switch (Android leaves it false).
+    pub linux_desktop: bool = false
+    /// Persisted Linux preference: false = X11/XWayland (default), true = native Wayland.
+    pub native_wayland: bool = false
+    /// Value used when this process opened its window (to show "restart to apply").
+    pub native_wayland_launch: bool = false
+    /// UI changed a persisted setting; host should write its settings file.
+    pub save_settings_requested: bool = false
     /// UI mutated folder metadata (`library.json`); host should persist it.
     pub library_dirty: bool = false
     /// UI asked the host to delete `delete_file` (a `.bnote` archive) from the notes folder.

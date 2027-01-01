@@ -19,6 +19,37 @@ fn default_folder() -> str needs { std.sys.Env, std.sys.Fs } {
     if has_fresh || !has_legacy { fresh } else { legacy }
 }
 
+
+/// Persisted desktop settings (`$XDG_CONFIG_HOME/bloodnotes/settings.conf`).
+fn settings_dir() -> str needs { std.sys.Env } {
+    let base = std.sys.config_dir() ?? "/tmp"
+    std.path.join(base, "bloodnotes")
+}
+
+fn load_native_wayland() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = std.path.join(settings_dir(), "settings.conf")
+    let raw = try { std.sys.Fs.read_regular_bounded(path, 4096u64)? } catch { std.sys.IoError { .. } => return false }
+    let text = try { raw.into_str()? } catch { std.Malformed { .. } => return false }
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        let line = std.text.trim(lines[i])
+        if line.starts_with("native_wayland=") {
+            let v = std.text.trim(line[15u64..line.len()])
+            return v == "1" || v == "true"
+        }
+    }
+    false
+}
+
+fn save_native_wayland(on: bool) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dir = settings_dir()
+    ensure_dir(dir)
+    let path = std.path.join(dir, "settings.conf")
+    let value = if on { "1" } else { "0" }
+    let text = "native_wayland=${value}\n"
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+}
+
 fn ensure_dir(dir: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
 }
@@ -384,7 +415,15 @@ fn linux_on(
     if s.host.notes_path.len() > 0u64 { ensure_page_loaded(mut s, s.host.notes_path) }
     if s.host.open_url_requested {
         s.host.open_url_requested = false
-        let _ = open_url(bn.APP_URL)
+        let url = if s.host.open_url_value.len() > 0u64 { s.host.open_url_value.clone() } else { bn.APP_URL }
+        s.host.open_url_value = ""
+        let _ = open_url(url)
+    }
+    if s.host.save_settings_requested {
+        s.host.save_settings_requested = false
+        if !save_native_wayland(s.host.native_wayland) {
+            bn.set_notice(mut s, "Could not save the window setting.")
+        }
     }
     if s.host.save_requested {
         if save_notebook(mut s, s.host.notes_path) {
@@ -490,6 +529,7 @@ struct CliOptions {
     save_flag: bool = false
     win_w: f32 = 411.0
     win_h: f32 = 860.0
+    size_given: bool = false
 }
 
 fn parse_two_f32(text: str) -> (f32, f32) {
@@ -542,7 +582,9 @@ fn parse_cli(args: Vec<str>) -> CliOptions {
             let (px, py) = parse_two_f32(args[i + 1u64])
             o.preview_pan_x = px; o.preview_pan_y = py; i += 1u64
         } else if arg == "--size" && has_next {
-            if parse_size(args[i + 1u64]) is .Some((w, h)) { o.win_w = w; o.win_h = h }
+            if parse_size(args[i + 1u64]) is .Some((w, h)) {
+                o.win_w = w; o.win_h = h; o.size_given = true
+            }
             i += 1u64
         } else if arg == "--no-tiles" {
             o.no_tiles = true
@@ -579,14 +621,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     let preview_pan_y = opts.preview_pan_y
     let dump = opts.dump
     let save_flag = opts.save_flag
-    let win_w = opts.win_w
-    let win_h = opts.win_h
     let exe_path = match bnupd.launcher_path() {
         .Some(p) => p,
         .None => std.os.self_path()?,
     }
     let interactive = !headless && !dump
+    // Interactive desktop windows default to a 16:9 laptop-friendly size; headless renders
+    // keep the phone-shaped 411x860 default unless --size overrides it.
+    let win_w = if interactive && !opts.size_given { 1280.0 } else { opts.win_w }
+    let win_h = if interactive && !opts.size_given { 720.0 } else { opts.win_h }
+    // Prefer X11/XWayland on desktop sessions: pkg/ui's Wayland shell has no CSD, touch,
+    // tablet or gesture support; X11 gives window-manager decorations and standard pointer
+    // events, while LinuxHost's XInput2/evdev bridge supplies pressure, touch and pinch.
+    // The Settings toggle can opt into native Wayland for the next launch.
+    let native_wayland = load_native_wayland()
+    if interactive {
+        provide { LinuxHost } {
+            let _ = LinuxHost.prefer_x11(if native_wayland { 1i32 } else { 0i32 })
+        }
+    }
     let state = bn.State.new()
+    state.host.linux_desktop = true
+    state.host.native_wayland = native_wayland
+    state.host.native_wayland_launch = native_wayland
     state.view.width = win_w
     state.view.height = win_h
     provide { bnpdf.Pdfium } { bnpdf.init() }
@@ -687,7 +744,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                     scope {
                         let task = fork { bnupd.worker(updater_dir, api) }
                         provide { LinuxHost } {
-                            LinuxHost.tablet_start()
+                            LinuxHost.tablet_start(state.host.window_host)
                             sh.run_with(mut scene, mut state, 16u64, linux_draw, linux_on)
                         }
                         std.tasks.Task.cancel(move task)

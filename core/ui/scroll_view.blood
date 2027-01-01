@@ -16,14 +16,16 @@ fn kinetic_scroll_view(
     let wrap_h = std.num.max<f32>(1.0, content_h - offset)
     let clip_st = v.style(ui.Style { clip_children: true })
     v.stack(key, ui.Box { w: .Fill, h: view_h, style: clip_st }) { mut v =>
-        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
-            match ev.kind {
-                .Wheel { dy, .. } => .Send(Msg.ScrollBy { area, dy, t_ns: ev.time_ns })
-                _ => .Pass
-            }
-        }
         v.col("ks_wrap", ui.Box { w: .Fill, h: .Fixed(wrap_h), justify: .End, align: .Start }) { mut v =>
             body(mut v)
+        }
+    }
+    // Attach to the just-closed scroll viewport (on_input inside an open container before a
+    // child closes is a no-op), so wheel events anywhere over the list scroll it.
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(Msg.ScrollBy { area, dy, t_ns: ev.time_ns })
+            _ => .Pass
         }
     }
 }

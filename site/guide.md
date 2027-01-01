@@ -47,13 +47,20 @@
    the box starts editing (or desktop keys type). Pick a pen colour and text size in the
    options pill, press Done/check or Back to commit (one undo step), or Delete to remove the
    box. Text wraps to its box width, appears in thumbnails/page previews, and is exported to
-   PDF as real selectable text. If you use a stylus, holding its barrel button
+   PDF as real selectable text. Inline page text editing currently uses a custom hidden input
+   with app-drawn wrapping/caret rather than `pkg/ui`'s standard multiline field, so standard
+   field selection shortcuts and caret/bbox metric parity are deferred to a future migration. If you use a stylus, holding its barrel button
    temporarily turns the pen into an eraser (including mid-stroke) and releasing returns to the
-   selected pen/highlighter. On Linux graphics tablets, pressure, eraser tip and barrel button
-   come from readable evdev tablet devices (`/dev/input/event*`, normally granted to the active
-   desktop session by udev/logind ACLs or the `input` group); X11/XWayland forwards the
-   stylus as pointer events, while native Wayland tablet-v2 events need support in `pkg/ui`'s
-   Linux shell. A mouse uses 0.55 pressure.
+   selected pen/highlighter. On Linux desktop, X11/XWayland is the default: the app uses XInput
+   2.4 on a second XCB connection for tablet pressure, eraser tip and barrel button without
+   needing raw input permissions (readable evdev tablet devices remain a fallback for native
+   Wayland/older X servers), and the window manager draws minimize/maximize/close decorations.
+   A mouse uses 0.55 pressure. Settings has a **Native Wayland window** toggle on Linux (grayed
+   out on Android): it is experimental because `pkg/ui`'s Wayland shell has no touchscreen,
+   pen/tablet or touchpad-pinch input yet — tracked upstream in
+   [anomalyco/blood#14968](https://github.com/anomalyco/blood/issues/14968) — and GNOME draws no
+   window controls on native Wayland. Toggling saves the preference and asks you to restart
+   Bloodnotes.
    Undo/redo keeps 40 steps per page. Pen width follows stylus pressure and each stroke is
    drawn as a smooth filled ribbon; settled highlighter curves render as one clean alpha layer.
    The top page pill changes pages,
@@ -70,10 +77,13 @@
    Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z undo/redo, Esc goes back and Delete/Backspace removes the
    selection. Drag with a finger to pan by default, or enable the
    hand tool to pan with a stylus, finger or mouse when zoomed; with a stylus and the hand tool
-   off, drag on paper to write. The current `pkg/ui` Linux shell does not provide touch or
-   two-finger pinch events, so Linux desktop touchscreens are not supported; touchscreen
-   tablets with a stylus work through the evdev pressure/eraser/barrel bridge under the same
-   mouse/pointer events. Committed ink is cached in tiles, so pages
+   off, drag on paper to write. On Linux X11/XWayland, touchscreens pan with one finger (X11
+   pointer emulation) and pan/pinch with two fingers, trackpad two-finger pinch zooms, and
+   two-finger horizontal swipes pan horizontally; desktop mouse wheel scrolls home/template
+   scroll views, home/editor search results, the page manager and the editor canvas. Native
+   Wayland touch/tablet/pinch support is still pending in `pkg/ui` (upstream
+   [#14968](https://github.com/anomalyco/blood/issues/14968)), which the Settings toggle warns
+   about. Committed ink is cached in tiles, so pages
    packed with handwriting and scribble fills stay responsive.
    In continuous layouts just scroll to the next page; the page nearest the centre becomes active
    and crisp, neighbours show low-res previews, and pressing a stylus on any visible page writes
@@ -198,11 +208,15 @@ notebooks.
 - **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
   time order with its pressure. Capture distance adapts to zoom and pressure gets a
   distance-adaptive low-pass filter.
-- **Input on Linux.** `linux/host_linux.c` watches readable evdev graphics tablets for
-  pressure, pen/eraser tool type and barrel buttons, and reports the live window viewport so
-  resizing updates the shared camera; wheel scrolling, Ctrl/Cmd+wheel zoom, keyboard zoom/
-  undo/redo, Esc and Delete/Backspace cover desktop navigation. Touchscreen/two-finger gesture
-  events are not exposed by the current `pkg/ui` Linux shell.
+- **Input on Linux.** Desktop sessions default to X11/XWayland for window-manager decorations;
+  `linux/host_linux.c` adds an XInput 2.4 bridge (tablet pressure/eraser/barrel, touchscreen
+  pan/pinch, touchpad pinch and horizontal scroll, live window viewport) with readable evdev
+  devices as fallback. Settings can opt into native Wayland for the next launch (grayed out on
+  Android, with a warning linking upstream
+  [#14968](https://github.com/anomalyco/blood/issues/14968) because native Wayland has no
+  touch/tablet/pinch yet). Wheel scrolling, Ctrl/Cmd+wheel smooth zoom, keyboard tool shortcuts
+  (P/H/E/T/S/V/G, L/O/R/Y, Q/W, Shift+E), hover shortcut tooltips, Ctrl/Cmd+Z /
+  Ctrl/Cmd+Shift+Z, Esc and Delete/Backspace cover desktop navigation.
 - **Shared Android/Linux host flows.** `hostkit/runtime.blood` implements archive/page byte
   loading via host callbacks, folder load/save, PDF open/export, search indexing, home/page
   thumbnails and lazy-page followups once for both hosts; platform packages supply only
@@ -266,8 +280,8 @@ vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
 ## Roadmap
 
 - **Next** — velocity-aware tile prefetch; share sheet on Android; PDF outlines; richer text
-  fonts; per-page tile cache persistence across long jumps; Linux touch/two-finger input when
-  `pkg/ui`'s Linux shell supports it.
+  fonts; per-page tile cache persistence across long jumps; native Wayland touch/tablet/pinch
+  once `pkg/ui` resolves [anomalyco/blood#14968](https://github.com/anomalyco/blood/issues/14968).
 - **Later** — true multiply-blended wet highlighters in-app; images, handwriting OCR, tape,
   audio, optional infinite canvas, scribble-to-fill shapes.
 

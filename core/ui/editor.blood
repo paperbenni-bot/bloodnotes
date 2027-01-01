@@ -424,9 +424,9 @@ fn zoom_hint_overlay(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// Human-readable label for the active press-and-hold tooltip.
-fn hold_tip_label(s: State) -> str {
-    match s.hold_tip {
+/// Human-readable label for a tooltip id.
+fn tip_label(s: State, tip: u8) -> str {
+    match tip {
         TIP_BACK => "Back"
         TIP_SEARCH => "Search this notebook"
         TIP_EXPORT => "Export annotated PDF"
@@ -448,18 +448,49 @@ fn hold_tip_label(s: State) -> str {
         TIP_DELETE_SELECTION => "Delete selection"
         TIP_DELETE_TEXT => "Delete text"
         TIP_DONE_TEXT => "Done editing text"
-        TIP_ERASER_WHOLE => "Eraser: erase whole strokes (previews targets)"
+        TIP_ERASER_WHOLE => "Eraser: erase whole strokes"
         TIP_ERASER_PARTIAL => "Eraser: erase parts of strokes"
         _ => ""
     }
 }
 
-/// Tooltip shown while any tool button is held down. It overlays other UI because it only
-/// exists while held, and is anchored directly above (or below, if the button sits near the
-/// top edge) using the pressed button's own screen rect.
-fn hold_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
-    if s.hold_tip == TIP_NONE { return }
-    let text = hold_tip_label(s)
+/// Keyboard shortcut hint shown in tooltips; empty when the action has no shortcut.
+fn tip_shortcut(tip: u8) -> str {
+    match tip {
+        TIP_BACK => "Esc"
+        TIP_SEARCH => "Ctrl+F"
+        TIP_PEN => "P"
+        TIP_HIGHLIGHTER => "H"
+        TIP_ERASER => "E"
+        TIP_TEXT_TOOL => "T"
+        TIP_SHAPES => "S"
+        TIP_SELECT => "V"
+        TIP_UNDO => "Ctrl+Z"
+        TIP_REDO => "Ctrl+Shift+Z"
+        TIP_HAND => "G"
+        TIP_LINE => "L"
+        TIP_ELLIPSE => "O"
+        TIP_RECT => "R"
+        TIP_TRIANGLE => "Y"
+        TIP_LASSO => "Q"
+        TIP_SELECT_RECT => "W"
+        TIP_DELETE_SELECTION => "Del"
+        TIP_DELETE_TEXT => "Del"
+        TIP_ERASER_WHOLE => "Shift+E"
+        TIP_ERASER_PARTIAL => "Shift+E"
+        _ => ""
+    }
+}
+
+fn tip_text(s: State, tip: u8) -> str {
+    let label = tip_label(s, tip)
+    let sc = tip_shortcut(tip)
+    if label.len() == 0u64 { return "" }
+    if sc.len() == 0u64 { return label }
+    "${label} · $sc"
+}
+
+fn tooltip_at(mut v: ui.View<Msg>, s: State, text: str, center_x: f32, anchor_top: f32, anchor_bottom: f32) {
     if text.len() == 0u64 { return }
     let vp = v.vp()
     let wrap_st = v.style(ui.Style { fade_enter: true, fade_exit: true, animate: true })
@@ -472,20 +503,17 @@ fn hold_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
         pad: ui.Insets.xy(10.0, 6.0)
     })
     let lbl = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_WHITE))
-    let center_x = s.hold_tip_x + s.hold_tip_w * 0.5
-    let box_w = std.num.min<f32>(280.0, std.num.max<f32>(120.0, vp.w - 16.0))
+    let box_w = std.num.min<f32>(320.0, std.num.max<f32>(120.0, vp.w - 16.0))
     let box_left = std.num.clamp<f32>(center_x - box_w * 0.5, 8.0, std.num.max<f32>(8.0, vp.w - box_w - 8.0))
-    let anchor_top = s.hold_tip_y
-    let anchor_bottom = s.hold_tip_y + s.hold_tip_h
     let above = anchor_top >= 72.0
     if above {
         let bottom_pad = std.num.max<f32>(0.0, vp.h - (anchor_top - 8.0))
-        v.col("hold_tip_wrap", ui.Box {
+        v.col("tip_wrap", ui.Box {
             w: .Fill, h: .Fill, align: .Start, justify: .End, style: wrap_st,
             pad: ui.Insets { left: box_left, top: 0.0, right: 0.0, bottom: bottom_pad }
         }) { mut v =>
-            v.col("hold_tip_center", ui.Box { w: .Fixed(box_w), h: .Hug, align: .Center }) { mut v =>
-                v.row("hold_tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
+            v.col("tip_center", ui.Box { w: .Fixed(box_w), h: .Hug, align: .Center }) { mut v =>
+                v.row("tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
                     v.decorative()
                     v.text("t", text, lbl)
                 }
@@ -493,18 +521,134 @@ fn hold_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
         }
     } else {
         let top_pad = std.num.clamp<f32>(anchor_bottom + 8.0, 0.0, std.num.max<f32>(0.0, vp.h - 1.0))
-        v.col("hold_tip_wrap", ui.Box {
+        v.col("tip_wrap", ui.Box {
             w: .Fill, h: .Fill, align: .Start, justify: .Start, style: wrap_st,
             pad: ui.Insets { left: box_left, top: top_pad, right: 0.0, bottom: 0.0 }
         }) { mut v =>
-            v.col("hold_tip_center", ui.Box { w: .Fixed(box_w), h: .Hug, align: .Center }) { mut v =>
-                v.row("hold_tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
+            v.col("tip_center", ui.Box { w: .Fixed(box_w), h: .Hug, align: .Center }) { mut v =>
+                v.row("tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
                     v.decorative()
                     v.text("t", text, lbl)
                 }
             }
         }
     }
+}
+
+/// Tooltip shown while any tool button is held down, anchored to the pressed button's rect.
+fn hold_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
+    if s.hold_tip == TIP_NONE { return }
+    let text = tip_text(s, s.hold_tip)
+    tooltip_at(mut v, s, text, s.hold_tip_x + s.hold_tip_w * 0.5, s.hold_tip_y, s.hold_tip_y + s.hold_tip_h)
+}
+
+/// Hover tooltip (desktop pointer) with the tool name and keyboard shortcut. Button positions
+/// for the fixed top bar and centred toolbar are derived from the same layout constants;
+/// option-pill chips anchor above the centred options pill.
+fn hover_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
+    if s.hold_tip != TIP_NONE { return }
+    let vp = v.vp()
+    let h = v.hovered()
+    if h.is_none() { return }
+    let root = ui.key("editor_root")
+    let topbar = root.child("top_wrap").child("topbar")
+    let bottombar = root.child("bottom_wrap").child("bottombar")
+    let toolbar = bottombar.child("toolbar")
+    let opts = bottombar.child("opts")
+    let tip: u8 = TIP_NONE
+    let center_x: f32 = vp.w * 0.5
+    let anchor_top: f32 = 0.0
+    let anchor_bottom: f32 = 0.0
+    let pill_left = (vp.w - 358.0) * 0.5
+    let toolbar_top = vp.h - s.view.safe_bottom - 8.0 - 50.0
+    let btn_y = toolbar_top + 7.0
+    if h == topbar.child("back") {
+        tip = TIP_BACK
+        center_x = 12.0 + 21.0
+        anchor_top = s.view.safe_top + 9.0
+        anchor_bottom = anchor_top + 42.0
+    } else if h == topbar.child("search") {
+        tip = TIP_SEARCH
+        center_x = 12.0 + 42.0 + 6.0 + 21.0
+        anchor_top = s.view.safe_top + 9.0
+        anchor_bottom = anchor_top + 42.0
+    } else if h == topbar.child("export") && s.pdf_active() {
+        tip = TIP_EXPORT
+        center_x = vp.w - 12.0 - 21.0
+        anchor_top = s.view.safe_top + 9.0
+        anchor_bottom = anchor_top + 42.0
+    } else if h == toolbar.child("hand_tool") {
+        tip = TIP_HAND
+        center_x = pill_left + 5.0 + 312.0 + 18.0
+        anchor_top = btn_y
+        anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("pen") {
+        tip = TIP_PEN; center_x = pill_left + 5.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("hl") {
+        tip = TIP_HIGHLIGHTER; center_x = pill_left + 5.0 + 37.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("er") {
+        tip = TIP_ERASER; center_x = pill_left + 5.0 + 74.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("text") {
+        tip = TIP_TEXT_TOOL; center_x = pill_left + 5.0 + 111.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("shapes") {
+        tip = TIP_SHAPES; center_x = pill_left + 5.0 + 148.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("select") {
+        tip = TIP_SELECT; center_x = pill_left + 5.0 + 185.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("undo") {
+        tip = TIP_UNDO; center_x = pill_left + 5.0 + 230.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("redo") {
+        tip = TIP_REDO; center_x = pill_left + 5.0 + 267.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else {
+        let compact_opt = is_shape_tool(s.tool) || s.tool == TOOL_TEXT
+        let pill_h = if compact_opt { 38.0 } else { 40.0 }
+        let opt_top = toolbar_top - 6.0 - pill_h
+        if h == opts.child("t_line") { tip = TIP_LINE }
+        else if h == opts.child("t_ellipse") { tip = TIP_ELLIPSE }
+        else if h == opts.child("t_rect") { tip = TIP_RECT }
+        else if h == opts.child("t_tri") { tip = TIP_TRIANGLE }
+        else if h == opts.child("t_lasso") { tip = TIP_LASSO }
+        else if h == opts.child("t_rectsel") { tip = TIP_SELECT_RECT }
+        else if h == opts.child("sel_del") { tip = TIP_DELETE_SELECTION }
+        else if h == opts.child("text_del") { tip = TIP_DELETE_TEXT }
+        else if h == opts.child("text_done") { tip = TIP_DONE_TEXT }
+        else if h == opts.child("erase_whole") { tip = TIP_ERASER_WHOLE }
+        else if h == opts.child("erase_part") { tip = TIP_ERASER_PARTIAL }
+        if tip != TIP_NONE {
+            anchor_top = opt_top
+            anchor_bottom = opt_top + pill_h
+            center_x = vp.w * 0.5
+        }
+    }
+    if tip == TIP_NONE { return }
+    tooltip_at(mut v, s, tip_text(s, tip), center_x, anchor_top, anchor_bottom)
+}
+
+/// Editor keyboard shortcuts for tool selection and editing when no text field/overlay owns
+/// the keyboard. Matched by printed characters so they work on every desktop layout.
+fn editor_shortcuts(mut v: ui.View<Msg>, s: State) {
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true }, Msg.OpenSearch)
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.OpenSearch)
+    if s.text.active || s.search.open || s.overlay != Overlay.Closed || s.pages_open { return }
+    v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods {}, Msg.SetTool(TOOL_PEN))
+    v.key(ui.KeyIn.Char { ch: 104u32 }, ui.Mods {}, Msg.SetTool(TOOL_HIGHLIGHT))
+    v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods {}, Msg.SetTool(TOOL_ERASER))
+    v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods { shift: true }, Msg.SetEraserPartial(!s.eraser_partial))
+    v.key(ui.KeyIn.Char { ch: 116u32 }, ui.Mods {}, Msg.SetTool(TOOL_TEXT))
+    v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods {}, Msg.SetTool(s.last_shape_tool))
+    v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods {}, Msg.SetTool(s.last_select_tool))
+    v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods {}, Msg.ToggleHandTool)
+    v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods {}, Msg.SetTool(TOOL_LINE))
+    v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods {}, Msg.SetTool(TOOL_ELLIPSE))
+    v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods {}, Msg.SetTool(TOOL_RECT))
+    v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods {}, Msg.SetTool(TOOL_TRIANGLE))
+    v.key(ui.KeyIn.Char { ch: 113u32 }, ui.Mods {}, Msg.SetTool(TOOL_LASSO))
+    v.key(ui.KeyIn.Char { ch: 119u32 }, ui.Mods {}, Msg.SetTool(TOOL_SELECT_RECT))
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, Msg.Undo)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.Undo)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, Msg.Redo)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, ctrl: true, shift: true }, Msg.Redo)
+    v.key(ui.KeyIn.Delete, ui.Mods {}, Msg.DeleteSelection)
+    v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.DeleteSelection)
 }
 
 fn show_side_scroll(s: State) -> bool {
@@ -892,13 +1036,15 @@ fn selection_overlay_top(mut v: ui.View<Msg>, s: State, page: Page, g: PageGeom,
         // Selected text boxes render at their live transformed page positions/sizes.
         let src = if s.input.pending_valid { s.input.pending_page.clone() } else { page.clone() }
         if s.input.text_selection.len() > 0u64 {
-            for k in 0..s.input.text_selection.len() {
-                let ti = s.input.text_selection[k]
-                if ti < src.texts.len() {
-                    let tb = src.texts[ti]
-                    if tb.text.len() == 0u64 { continue }
-                    let ptb = selection_transform_text(s, tb)
-                    page_text_node(mut v, "sel_txt_$ti", ptb.text, ptb.x, ptb.y, ptb.w, ptb.size, ptb.color, ptb.rot, g)
+            page_box(mut v, "sel_txt_layer", g, area_w, area_h) { mut v =>
+                for k in 0..s.input.text_selection.len() {
+                    let ti = s.input.text_selection[k]
+                    if ti < src.texts.len() {
+                        let tb = src.texts[ti]
+                        if tb.text.len() == 0u64 { continue }
+                        let ptb = selection_transform_text(s, tb)
+                        page_text_node(mut v, "sel_txt_$ti", ptb.text, ptb.x, ptb.y, ptb.w, ptb.size, ptb.color, ptb.rot, g)
+                    }
                 }
             }
         }
@@ -1574,18 +1720,24 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         .Send(Msg.Move { x: cx, y: cy, p: s.input.pressure, t_ns: ev.time_ns })
                     }
                 }
-                ui.InputKind.Up { button: _ } => .Send(Msg.ReleaseAt { t_ns: ev.time_ns }),
+                ui.InputKind.Up { button } => if button == ui.Button.Left {
+                    .Send(Msg.ReleaseAt { t_ns: ev.time_ns })
+                } else {
+                    .Pass
+                },
                 ui.InputKind.Cancel => .Send(Msg.Cancel),
-                ui.InputKind.Wheel { dx: _, dy, precise: _ } => {
-                    // Desktop zoom gesture: Ctrl/Cmd + wheel. Plain wheel scrolls the page
-                    // strip (or pans a zoomed page) / turns pages at fit zoom, matching touch
-                    // scrolling and two-finger page swipes on Android.
+                ui.InputKind.Wheel { dx, dy, precise: _ } => {
+                    // Desktop zoom gesture: Ctrl/Cmd + wheel (including synthetic pinch from the
+                    // Linux bridge) zooms smoothly by the wheel delta. Plain wheel/two-finger
+                    // scroll pans the page strip, pans a zoomed page, or turns pages at fit zoom.
                     if ev.mods.cmd || ev.mods.ctrl {
-                        if dy < 0.0 { .Send(Msg.ZoomIn) }
-                        else if dy > 0.0 { .Send(Msg.ZoomOut) }
-                        else { .Pass }
-                    } else if dy != 0.0 {
-                        .Send(Msg.EditorWheel { dy })
+                        if dy != 0.0 {
+                            .Send(Msg.ZoomBy { factor: std.f32.exp(-dy * 0.002) })
+                        } else {
+                            .Pass
+                        }
+                    } else if dx != 0.0 || dy != 0.0 {
+                        .Send(Msg.EditorWheel { dx, dy })
                     } else {
                         .Pass
                     }
@@ -1603,14 +1755,8 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         v.key(ui.KeyIn.Char { ch: 45u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.ZoomOut)
         v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, Msg.ZoomReset)
         v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.ZoomReset)
-        // Desktop editing shortcuts mirror the toolbar/Android back actions.
-        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, Msg.Undo)
-        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.Undo)
-        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, Msg.Redo)
-        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, ctrl: true, shift: true }, Msg.Redo)
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
-        v.key(ui.KeyIn.Delete, ui.Mods {}, Msg.DeleteSelection)
-        v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.DeleteSelection)
+        editor_shortcuts(mut v, s)
         if !s.chrome_hidden {
             if show_side_scroll(s) && (s.side_hint_visible || s.input.scroll_drag_active) {
                 side_scroll_pill(mut v, s, area_h)
@@ -1626,6 +1772,8 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             }
             if s.hold_tip != TIP_NONE {
                 hold_tooltip_overlay(mut v, s)
+            } else {
+                hover_tooltip_overlay(mut v, s)
             }
             banner_overlay(mut v, s)
         }
@@ -1638,8 +1786,13 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         if (s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage) && !s.chrome_hidden {
             page_dialog(mut v, s)
         }
-        // Inline text editing keeps a transparent 1x1 input node focused so desktop keys and
-        // the Android hidden-EditText IME bridge stream into the live on-page text box.
+        // Inline text editing keeps a transparent 1x1 *simple* field focused so desktop keys
+        // and the Android hidden-EditText IME bridge stream into the live on-page text box.
+        // Note: this is deliberately a stand-in, not pkg/ui's standard text field/editor:
+        // wrapping, caret and selection are drawn manually (text_box_lines/page_text_node), so
+        // standard text-field behaviors (Control/Shift+Arrow selection, native caret metrics,
+        // IME composition display) are not available yet. Replace with the real multiline
+        // field/editor once pkg/ui exposes styled inline editing on the page.
         if s.text.active {
             // Keep a tiny non-zero-alpha field node mounted: the UI engine only exposes nodes
             // with alpha > 0 to focus/routes, so opacity 0 silently swallowed focus and the

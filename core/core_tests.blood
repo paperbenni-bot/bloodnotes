@@ -910,6 +910,17 @@ test "desktop wheel scrolls continuous pages and turns single pages at fit zoom"
     assert s.page_ix == 0u64
     fire(mut s, Msg.EditorWheel { dy: 50.0 })
     assert s.page_ix == 1u64
+    // Horizontal two-finger deltas pan both axes when zoomed in.
+    fire(mut s, Msg.SetLayout(PageLayout.Single))
+    fire(mut s, Msg.ZoomBy { factor: 2.0 })
+    assert std.f32.abs(s.view.zoom - 2.0) < 0.001
+    fire(mut s, Msg.EditorWheel { dx: 40.0, dy: 25.0 })
+    assert s.view.pan_x < 0.0 && s.view.pan_y < 0.0
+    // A synthetic two-finger wheel event also cancels an active one-finger pan.
+    fire(mut s, Msg.ZoomReset)
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 300.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.EditorWheel { dx: 0.1, dy: 0.0 })
+    assert s.input.gesture == Gesture.Idle && !s.input.pan_gesture_active
 }
 
 test "PDF viewport texture is crisp only for its exact notebook, page and camera" {
@@ -1970,4 +1981,19 @@ test "text boxes are selectable, movable, scaled, rotated and deleted by the sel
     fire(mut s, Msg.Move { x: lx0, y: ly0, p: 0.55, t_ns: 7_400_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 7_500_000u64 })
     assert s.input.text_selection.len() == 1u64
+}
+
+test "native Wayland toggle is Linux-only and upstream issue link is preserved" {
+    let s = State.new()
+    assert !s.host.linux_desktop
+    fire(mut s, Msg.ToggleNativeWayland)
+    assert !s.host.native_wayland && !s.host.save_settings_requested
+    s.host.linux_desktop = true
+    fire(mut s, Msg.ToggleNativeWayland)
+    assert s.host.native_wayland && s.host.save_settings_requested
+    s.host.save_settings_requested = false
+    fire(mut s, Msg.OpenUpstreamIssue)
+    assert s.host.open_url_requested && s.host.open_url_value == WAYLAND_ISSUE_URL
+    fire(mut s, Msg.OpenWebsite)
+    assert s.host.open_url_requested && s.host.open_url_value.len() == 0u64
 }

@@ -18,9 +18,9 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.16.0, arm64-v8a, Android 9+)** | [bloodnotes-0.16.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.16.0.apk) |
-| **Linux single file (v0.16.0, x86_64)** | [bloodnotes-0.16.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.16.0-linux-x86_64) |
-| **Linux bundle (v0.16.0, x86_64)** | [bloodnotes-0.16.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.16.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.17.0, arm64-v8a, Android 9+)** | [bloodnotes-0.17.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.17.0.apk) |
+| **Linux single file (v0.17.0, x86_64)** | [bloodnotes-0.17.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.17.0-linux-x86_64) |
+| **Linux bundle (v0.17.0, x86_64)** | [bloodnotes-0.17.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.17.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -29,20 +29,19 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux: the single `bloodnotes-0.16.0-linux-x86_64` download is self-contained (PDFium is
+Linux: the single `bloodnotes-0.17.0-linux-x86_64` download is self-contained (PDFium is
 embedded and extracted to a per-user cache on launch); the `.tar.gz` contains the same
 single binary. The in-app updater replaces that one executable, so no sibling `libpdfium.so`
 is needed or moved around.
 
-> **Status: v0.16.0 — one geometry/camera truth, Linux graphics tablets and shared host runtime, clean settled highlighters, triangle tool, dual-mode eraser with preview, reusable hold tooltips, and Back-then-Search top bar.**
-> - **Single geometry/camera truth.** PDF, ink, text and chrome all derive from the canonical `editor_page_geom`; the PDF camera signature includes that geometry (`gx/gy/gscale`), and a stale PDF texture is drawn at the exact old-stage rectangle mapped through the current page transform. Hiding chrome, Android keyboard/IME inset changes and desktop window resizes now move and scale PDF and ink identically; duplicated camera comparison logic is gone.
-> - **Linux desktop parity + graphics tablets.** `linux/host_linux.c` reads evdev tablet devices directly for pressure, eraser tip and stylus barrel button (falling back to 0.55 pressure for mouse input) and syncs the live window size into the shared camera. Plain mouse wheel scrolls/pans continuous pages or turns single pages at fit zoom; Ctrl/Cmd+wheel, keyboard zoom, Cmd/Ctrl+Z / Cmd/Ctrl+Shift+Z, Esc and Delete/Backspace work. Shared host flows now live in `hostkit/runtime.blood` (archive/page I/O with host callbacks, folder load/save, export, search indexing, PDF open, home/page thumbnails, page followups), used by both Android and Linux; platform crates keep only I/O and UI glue. Linux touchscreens/two-finger pinch remain unavailable in the current `pkg/ui` Linux shell (documented below).
-> - **Clean settled highlighters.** CPU dry-ink tile, preview and thumbnail rasterization composites each highlighter stroke as a coverage union (max alpha per stroke blended once), eliminating self-overlap darkening and shared-edge double-blending on curves; wet GPU ink intentionally stays on the fast source-over path until settled.
-> - **Triangle shape tool.** The shapes picker now has Line, Ellipse, Rectangle and Triangle (new Lucide triangle icon, 35 icons total); triangles are committed as sampled pen strokes like the other shapes.
-> - **Eraser modes + preview.** The eraser options pill switches between **Whole** and **Partial**. Whole-object mode tints every stroke under the eraser red before release and removes them on release (Cancel discards the preview). Partial mode clips strokes around the eraser disc, splitting/trimming them live with a vector preview on the active page while dragging.
-> - **Reusable hold tooltips + icon-only selection Delete.** Every toolbar tool, shape/select subtool, eraser mode chip, selection/text delete/done button and top-bar action uses one shared press-and-hold tooltip mechanism anchored to the pressed button's rect. The selection Delete button is now a compact icon-only trash button with a hold tooltip.
-> - **Top bar order.** Back is first on the left, then Search immediately to its right; the page pill stays optically centred.
-> - **Quality.** 73 pure-Blood tests, lint/dead-code clean, 35 Lucide icons bundled, signed APK and Linux build.
+> **Status: v0.17.0 — Linux X11/XWayland input bridge (tablet pressure, touchscreen pan/pinch, touchpad pinch and horizontal scroll), Linux tool shortcuts with hover shortcut tooltips, `--size`-friendly 1280×720 desktop windows, fixed text drag previews, scroll-view wheel fixes, and a Native Wayland settings toggle.**
+> - **Linux X11/XWayland input.** Desktop sessions now default to X11/XWayland, so the window manager draws minimize/maximize/close decorations. A second XCB connection with XInput 2.4 supplies graphics-tablet pressure, eraser tip and barrel buttons without needing raw `/dev/input` permissions; raw touch events provide touchscreen two-finger pan/pinch (single-finger touch uses X11 pointer emulation), XI 2.4 pinch gestures drive trackpad zoom, horizontal scroll valuators drive two-finger horizontal panning, and raw evdev remains a fallback for native Wayland/older X servers. X11 ignores non-left button releases so releasing a stylus barrel button mid-stroke no longer ends the stroke.
+> - **Native Wayland toggle with honest warning.** Settings has a new **WINDOW** section with a **Native Wayland window** switch (default off = X11/XWayland; grayed out on Android). It persists to `$XDG_CONFIG_HOME/bloodnotes/settings.conf`, shows a restart hint when changed, and warns that native Wayland touchscreens, pen tablets and touchpad pinch do not work yet (plus GNOME draws no window controls), linking upstream [anomalyco/blood#14968](https://github.com/anomalyco/blood/issues/14968).
+> - **Linux shortcuts + hover tooltips.** `P`/`H`/`E`/`T`/`S`/`V`/`G` select pen/highlighter/eraser/text/shapes/select/hand, `L`/`O`/`R`/`Y` select line/ellipse/rectangle/triangle, `Q`/`W` lasso/box select, `Shift+E` toggles eraser mode, `Ctrl+F` opens search, `Ctrl+Z`/`Ctrl+Shift+Z` undo/redo, Delete/Backspace deletes the selection. Holding or hovering tool buttons shows the shortcut in the tooltip.
+> - **Text drag preview + scroll views.** Dragged/scaled/rotated text previews stay inside the page transform box so they track the selection bounding box, and rotation previews add the selection angle. Wheel input now reaches the kinetic home/editor search result lists too (not just the page manager and standard scroll views), and Ctrl/Cmd+wheel or pinch zooms smoothly.
+> - **Linux window defaults.** Interactive windows open at 1280×720 (16:9) unless `--size` is passed; headless renders keep the 411×860 default. Delete/Backspace removes selections in selection mode.
+> - **Text-editing status.** Inline page text editing is still a custom hidden 1×1 field with app-drawn wrapping, caret and bbox instead of `pkg/ui`'s standard multiline field/editor; its caret/bbox metrics and standard field selection shortcuts are intentionally left for a future migration rather than more custom tuning.
+> - **Quality.** 74 pure-Blood tests, lint/dead-code clean, 35 Lucide icons bundled, signed APK and Linux build.
 
 > **v0.15.1 — self-contained Linux binary (PDFium embedded), plus v0.15.0's hand tool, compact 8-handle anchored scaling, inline text keyboard fix, anchored tooltips, full-resolution ink on visible pages and PDF rendering during kinetic scrolling.**
 > - **Self-contained Linux binary.** `build/bloodnotes-linux` is now a small launcher with the real
@@ -394,12 +393,12 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.16.0
+## What works in v0.17.0
 
 - **Library, folders and thumbnails.** A Notewise-inspired home with search, one mixed grid of
   nested folders and notes, cover-cropped first-page thumbnails on fixed-height cards (text above,
   long titles shrink only the preview), ••• note/folder action sheets, rename/delete notes, and a
-  Settings sheet for the Notes folder, updates and website. Folders create inside the current
+  Settings sheet for the Notes folder, updates, website and the Linux X11/XWayland ↔ native-Wayland window toggle (grayed out on Android). Folders create inside the current
   folder, navigate with tappable breadcrumbs or back to any ancestor, show subfolder counts,
   move with notes via full paths, and delete recursively (descendant notes move to the parent).
   Folders can be moved into/out of other folders from their action sheet (cycles rejected),
@@ -449,7 +448,9 @@ refreshed only for major visual releases, not for every app release.
 - **Touch modes and chrome.** The bottom toolbar has a hand tool: dragging with a stylus, finger
   or left mouse button scrolls/pans the page; tapping it again restores the previous tool.
   Holding any tool button (hand, pen, highlighter, eraser, text, shapes, select, undo/redo,
-  subtools, Delete and top-bar actions) shows a reusable hold tooltip anchored at that button.
+  subtools, Delete and top-bar actions) shows a reusable hold tooltip anchored at that button,
+  and desktop hover tooltips include the keyboard shortcut. Linux tool shortcuts: P/H/E/T/S/V/G,
+  L/O/R/Y, Q/W, Shift+E, Ctrl+F, Ctrl+Z/Ctrl+Shift+Z and Delete/Backspace.
   Fingers otherwise pan
   by default for non-text tools; two-finger pan/zoom always works. A single finger tap toggles
   all editor chrome; on Android hiding chrome also enters immersive fullscreen (status and
@@ -466,25 +467,28 @@ refreshed only for major visual releases, not for every app release.
   pen into an eraser (even mid-stroke) and releasing it returns to the selected pen/highlighter.
   Palm touches reported as `TOOL_TYPE_PALM` are ignored. Fingers pan by default; the hand
   tool makes stylus, finger and left mouse drags pan, while stylus input always draws/erases
-  when the hand tool is off. On Linux, `linux/host_linux.c` reads readable evdev tablet
-  devices (`/dev/input/event*`) for `ABS_PRESSURE`, pen/eraser tool type (`BTN_TOOL_PEN` /
-  `BTN_TOOL_RUBBER`) and barrel buttons (`BTN_STYLUS` / `BTN_STYLUS2`), feeding the same
-  pressure/tool/barrel state as Android; desktop sessions normally grant active-seat users
-  access via udev/logind ACLs (or membership in the `input` group). Without a readable tablet,
-  mouse/touchpad input uses 0.55 pressure. This bridge relies on the windowing system
-  delivering pointer events for the stylus (X11 / XWayland); native Wayland tablet-v2 events
-  would require tablet support in `pkg/ui`'s Linux shell. The same shell does not forward
-  touch or two-finger events, so touchscreens/pinch on Linux are not supported yet; use the
-  mouse wheel (scroll/pan/turn pages), Ctrl/Cmd+wheel or keyboard zoom, and the hand tool.
+  when the hand tool is off. On Linux, desktops default to X11/XWayland (Settings has a Native Wayland
+  toggle, grayed out on Android, that warns native Wayland touch/tablet/pinch is still upstream
+  issue [anomalyco/blood#14968](https://github.com/anomalyco/blood/issues/14968)). Under X11,
+  `linux/host_linux.c` uses XInput 2.4 raw events for tablet pressure, pen/eraser tool type
+  and barrel buttons without raw input permissions, with readable evdev tablet devices
+  (`/dev/input/event*`, udev/logind ACL or `input` group) as a fallback for native Wayland or
+  old X servers. Without tablet data, mouse/touchpad input uses 0.55 pressure. Touchscreens pan
+  with one finger through X11 pointer emulation and pan/pinch with two fingers through raw
+  touch; trackpad pinch uses XI 2.4 pinch gestures and horizontal two-finger swipes use scroll
+  valuators. Native Wayland has no touch, tablet or pinch support in `pkg/ui` yet, so the
+  settings switch shows a warning and links the upstream issue.
 - **Desktop/Linux parity audit.** Model/UI/ink/state/agent and host orchestration are shared:
   both hosts call the same `bn`/`bnhost` code, and `hostkit/runtime.blood` owns the archive/page
   loader, folder-load and save flows, PDF open/export, search indexing, home/page thumbnail
   generation and lazy-page followups through inline host callbacks. Platform crates keep only
   real platform differences: SAF/JNI vs filesystem and zenity, Android IME/system-bars/raw
-  touch vs Linux evdev tablet/window size, and update installation (Linux self-contained
-  launcher updater vs Android `UpdateBridge` Java shim for HTTP + `PackageInstaller`). Linux
-  additionally supports mouse-wheel page/pan scrolling, Ctrl/Cmd+wheel + keyboard zoom,
-  Cmd/Ctrl+Z / Cmd/Ctrl+Shift+Z undo/redo, Esc back and Delete/Backspace selection delete.
+  touch vs Linux X11/XWayland + XInput 2.4 input bridge/window backend selection, and update
+  installation (Linux self-contained launcher updater vs Android `UpdateBridge` Java shim for
+  HTTP + `PackageInstaller`). Linux additionally supports mouse-wheel and two-finger scrolling
+  across the app, horizontal two-finger pan, Ctrl/Cmd+wheel or pinch zoom, tool shortcuts
+  (P/H/E/T/S/V/G, L/O/R/Y, Q/W, Shift+E), hover shortcut tooltips, Cmd/Ctrl+Z /
+  Cmd/Ctrl+Shift+Z undo/redo, Esc back and Delete/Backspace selection delete.
 - **Plain-file storage v2 and Syncthing.** One `.bnote` ZIP archive per notebook in the chosen
   folder: `notebook.json` metadata, one DEFLATE-compressed `pages/NNNNN.ink` per page (including
   optional page title), optional `embedded.pdf`, plus a shared `library.json` for folder
@@ -619,9 +623,10 @@ settle; full-resolution tile caches are kept per visible page and reused when pa
 active at the same zoom; during pinch zoom-out old ink tiles may still show un-cached margins
 in single-page layout until new full-resolution tiles swap in; Android motion prediction is our
 own kinematic extrapolation rather than the AndroidX/system predictor; partial erasing renders
-the active page from its live vector ink while dragging and rebuilds tiles on release; and the
-`pkg/ui` Linux shell has no touch/two-finger input, so Linux desktop relies on its evdev
-tablet bridge for pressure/eraser/barrel and on wheel/keyboard/hand-tool navigation.
+the active page from its live vector ink while dragging and rebuilds tiles on release; and on Linux
+native Wayland (opt-in via Settings) still has no touch, tablet or touchpad-pinch support in
+`pkg/ui` (upstream [anomalyco/blood#14968](https://github.com/anomalyco/blood/issues/14968));
+the default X11/XWayland path provides them through the app's XInput 2.4 bridge.
 
 ## Notes folder and Syncthing
 
@@ -724,7 +729,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    73 host tests
+  core_tests.blood    74 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
@@ -740,7 +745,8 @@ app/                  bn_android — NativeActivity cdylib
                       BloodnotesActivity (SAF folder/PDF picker, .bnote/.pdf/.json read/write,
                       delete note)
 linux/                bn_linux — desktop window, folder/PDF load + save, agent CLI, headless,
-                      host.blood + host_linux.c (evdev tablet bridge + window-size sync)
+                      host.blood + host_linux.c (XInput2 bridge + evdev fallback + window-size sync),
+                      settings.conf toggle for X11/XWayland vs native Wayland
 site/                 VitePress website
 tools/icons/          build-time Lucide → base64 alpha masks (pkg/svg)
 examples/             lecture.typ + lecture.pdf sample used in screenshots and CI
@@ -782,19 +788,20 @@ scripts/              build-linux.sh, build-apk.sh, build-site.sh, linux-clang
   executable; the launcher extracts them into a per-user content-addressed runtime cache,
   supplies the library search path and execs the real binary. The real inner binary is also
   patched to rpath `$ORIGIN` when `patchelf` is available, and the updater replaces the outer
-  launcher via `BLOODNOTES_LAUNCHER`. `linux/host_linux.c` adds the evdev
-  graphics-tablet bridge (pressure, eraser tip, barrel button) and reports the live Scene
-  viewport size so resizing keeps PDF/ink camera geometry aligned; shared host flows live in
-  `hostkit/runtime.blood` so Android and Linux do not reimplement them.
+  launcher via `BLOODNOTES_LAUNCHER`. `linux/host_linux.c` prefers X11/XWayland
+  for WM decorations and adds an XInput 2.4 bridge (tablet pressure/tool/barrel, touchscreen
+  pan/pinch, trackpad pinch and horizontal scroll, live Scene viewport size) with an evdev
+  fallback; Settings can opt into native Wayland for the next launch (grayed out on Android).
+  Shared host flows live in `hostkit/runtime.blood` so Android and Linux do not reimplement them.
 
 ## Build from source
 
-Needs Blood 0.0.30 on `PATH` and Clang 19.
+Needs Blood 0.0.30 on `PATH` and Clang 19. On Linux the build needs `libxcb-xinput-dev` in addition to the Wayland/XCB/X11 development packages.
 
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 73 tests
+blood test                                   # 74 tests
 
 # Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3

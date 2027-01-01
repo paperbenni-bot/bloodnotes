@@ -594,6 +594,78 @@ fn settings_overlay(mut v: ui.View<Msg>, s: State) {
                     }
                 }
             }
+            v.col("sec_window", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.text("l", "WINDOW", lbl)
+                let enabled = s.host.linux_desktop
+                let sw_on = enabled && s.host.native_wayland
+                let dim_ink = ui.Color.from_rgb(0xA9ADB8u32, 1.0)
+                let dim_muted = ui.Color.from_rgb(0xB9BDC7u32, 1.0)
+                let opt_title_st = v.style(text_style(font(13.0, ui.FACE_MEDIUM), if enabled { COL_INK } else { dim_ink }))
+                let sub_st = v.style(text_style(font(11.0, ui.FACE_MEDIUM), if enabled { COL_MUTED } else { dim_muted }))
+                let warn_st = v.style(text_style(font(11.0, ui.FACE_REGULAR), COL_MUTED))
+                let link_st = v.style(text_style(font(11.0, ui.FACE_SEMIBOLD), COL_ACCENT))
+                let win_row_st = v.style(ui.Style {
+                    bg: .Some(if enabled { COL_CHIP_OFF } else { rgba(0xF4F5F8, 0.55) })
+                    radius: 14.0
+                })
+                let switch_off = if enabled { ui.Color.from_rgb(0xC9CDD7u32, 1.0) } else { ui.Color.from_rgb(0xDDE0E6u32, 1.0) }
+                let switch_st = v.style(ui.Style {
+                    bg: .Some(if sw_on { COL_ACCENT } else { switch_off })
+                    radius: 12.0
+                })
+                let knob_st = v.style(ui.Style {
+                    bg: .Some(if enabled { COL_WHITE } else { ui.Color.from_rgb(0xF4F5F8u32, 1.0) })
+                    radius: 9.0
+                })
+                v.col("window_opt", ui.Box { w: .Fill, h: .Hug, style: win_row_st, gap: 0.0 }) { mut v =>
+                    v.row("wayland_row", ui.Box {
+                        w: .Fill, h: .Fixed(56.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, gap: 10.0
+                    }) { mut v =>
+                        if enabled {
+                            v.on_click(Msg.ToggleNativeWayland)
+                            v.describe_switch(sw_on)
+                        } else {
+                            v.describe(ui.DISABLED, "Only available on Linux desktop")
+                        }
+                        v.col("tx", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                            v.text("t", "Native Wayland window", opt_title_st)
+                            let sub = if !enabled { "Only available on Linux desktop" }
+                                else if sw_on { "On · experimental, limited input" }
+                                else { "Off · X11/XWayland (recommended)" }
+                            v.text("v", sub, sub_st)
+                        }
+                        v.row("switch", ui.Box {
+                            w: .Fixed(42.0), h: .Fixed(24.0), style: switch_st, align: .Center,
+                            justify: if sw_on { .End } else { .Start }, pad: ui.Insets.xy(3.0, 0.0)
+                        }) { mut v =>
+                            v.rect("knob", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: knob_st })
+                        }
+                    }
+                    if enabled {
+                        vdivider(mut v, "window_div", 1.0)
+                        v.col("wayland_warn", ui.Box {
+                            w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets.xy(12.0, 10.0)
+                        }) { mut v =>
+                            v.text_box("warn", "Native Wayland is experimental: touchscreens, pen tablets and touchpad pinch don't work yet, and GNOME draws no window controls.", .Fill, .Hug, warn_st)
+                            v.row("issue_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
+                                v.on_click(Msg.OpenUpstreamIssue)
+                                v.describe_click_label("Open upstream Wayland input issue")
+                                v.text("link", "Upstream issue: anomalyco/blood#14968", link_st)
+                                v.image("arrow", ui.Size { w: 11.0, h: 11.0 }, s.icon_image(ICON_CHEVRON_RIGHT, false))
+                            }
+                        }
+                        if s.host.native_wayland != s.host.native_wayland_launch {
+                            vdivider(mut v, "window_restart_div", 1.0)
+                            v.row("restart_hint", ui.Box {
+                                w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 9.0), align: .Center,
+                                style: v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 10.0 })
+                            }) { mut v =>
+                                v.text("t", "Restart Bloodnotes to switch window backend.", v.style(text_style(font(11.0, ui.FACE_SEMIBOLD), COL_ACCENT)))
+                            }
+                        }
+                    }
+                }
+            }
             v.col("sec_updates", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                 v.text("l", "APP", lbl)
                 v.col("rows", ui.Box { w: .Fill, h: .Hug, style: row_st, gap: 0.0 }) { mut v =>

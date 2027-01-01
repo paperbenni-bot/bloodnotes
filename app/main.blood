@@ -474,7 +474,9 @@ fn process_host_requests(
     }
     if app.state.host.open_url_requested {
         app.state.host.open_url_requested = false
-        let _ = AndroidLinkHost.open(handle, std.bytes.of_str(bn.APP_URL))
+        let url = if app.state.host.open_url_value.len() > 0u64 { app.state.host.open_url_value.clone() } else { bn.APP_URL }
+        app.state.host.open_url_value = ""
+        let _ = AndroidLinkHost.open(handle, std.bytes.of_str(url))
     }
     if app.state.update.check_requested {
         app.state.update.check_requested = false

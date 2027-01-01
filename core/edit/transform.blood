@@ -442,7 +442,7 @@ pub fn selection_transform_text(s: State, old: TextBox) -> TextBox {
             let ncy = cy + s.input.sel_dy + lx * si + ly * co
             TextBox {
                 x: ncx - old.w * 0.5, y: ncy - h * 0.5, w: old.w,
-                text: old.text.clone(), size: old.size, color: old.color, rot: old.rot,
+                text: old.text.clone(), size: old.size, color: old.color, rot: old.rot + s.input.sel_rot,
             }
         }
         .Scale => {
