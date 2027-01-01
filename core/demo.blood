@@ -163,6 +163,11 @@ pub fn seed_demo_doc(mut s: State) -> u64 {
     if notebook_index(s.doc, id3) is .Some(i) {
         seed_project(mut s.doc.notebooks[i].pages[0])
     }
+    let school = add_folder(mut s.doc, "School", 0u32)
+    let projects = add_folder(mut s.doc, "Projects", 1u32)
+    if notebook_index(s.doc, id1) is .Some(i) { s.doc.notebooks[i].folder = school }
+    if notebook_index(s.doc, id2) is .Some(i) { s.doc.notebooks[i].folder = school }
+    if notebook_index(s.doc, id3) is .Some(i) { s.doc.notebooks[i].folder = projects }
     id1
 }
 
@@ -187,6 +192,14 @@ pub fn reset_doc_state(mut s: State) {
     s.zoom_hint_visible = false
     s.zoom_hint_until_ns = 0u64
     s.zoom_hint_tick_pending = false
+    s.side_hint_visible = false
+    s.side_hint_until_ns = 0u64
+    s.pages_open = false
+    s.overlay = OVERLAY_NONE
+    s.overlay_id = 0u64
+    s.overlay_text = ""
+    s.home_folder = 0u64
+    s.search_text = ""
     s.input.pressure = 0.55
     s.input.tool_kind = TOOLKIND_UNKNOWN
     s.input.gesture = GESTURE_NONE
@@ -213,6 +226,12 @@ pub fn reset_doc_state(mut s: State) {
     s.host.save_id = 0u64
     s.host.import_pdf_requested = false
     s.host.export_requested = false
+    s.host.library_dirty = false
+    s.host.delete_requested = false
+    s.host.delete_file = ""
+    s.host.delete_thumb_id = 0u64
+    s.host.load_all_pages_requested = false
+    s.library.thumbs.clear()
     s.plus_menu_open = false
     s.host.pending_embed_import = false
     s.host.nb_archive_id = 0u64
@@ -228,11 +247,18 @@ pub fn reset_doc_state(mut s: State) {
     s.pdf.doc_id = 0u64
     s.pdf.view_req = 0u64
     s.pdf.view_cam = PdfCamera {}
+    s.pdf.page_epoch += 1u64
     s.pdf.lo_image = 0u32
     s.pdf.lo_id = 0u64
     s.pdf.lo_page = 0u64
     s.pdf.lo_req = 0u64
     s.pdf.thumb_reqs.clear()
+    s.pdf.hi_pages.clear()
+    s.pdf.hi_reqs.clear()
+    s.pdf.hi_nb = 0u64
+    s.pdf.hi_file = ""
+    s.pdf.hi_epoch = 0u64
+    s.pdf.hi_tick = 0u64
     s.pdf.thumbs.clear()
     s.pdf.thumbs_nb = 0u64
     s.pdf.thumbs_file = ""
@@ -263,7 +289,7 @@ pub fn load_demo(mut s: State, name: str) {
         return
     }
     s.host.folder_ready = true
-    if s.host.folder_label.len() == 0u64 { s.host.folder_label = "~/Bloodnotes" }
+    if s.host.folder_label.len() == 0u64 { s.host.folder_label = "~/Notes" }
     if name == "empty" {
         return
     }

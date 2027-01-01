@@ -239,7 +239,8 @@ public final class StorageBridge {
         if (name.isEmpty() || name.contains("/") || name.contains("\\")) return false;
         boolean bnote = name.endsWith(EXT);
         boolean pdf = name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf");
-        if (!bnote && !pdf) return false;
+        boolean json = name.endsWith(".json");
+        if (!bnote && !pdf && !json) return false;
         ContentResolver cr = ctx.getContentResolver();
         Uri target = null;
         Cursor c = null;
@@ -271,8 +272,8 @@ public final class StorageBridge {
         OutputStream os = null;
         try {
             if (target == null) {
-                target = DocumentsContract.createDocument(cr, rootDocument(tree),
-                        pdf ? "application/pdf" : "application/octet-stream", name);
+                String mime = pdf ? "application/pdf" : (json ? "application/json" : "application/octet-stream");
+                target = DocumentsContract.createDocument(cr, rootDocument(tree), mime, name);
             }
             if (target == null) return false;
             os = cr.openOutputStream(target, "wt");
@@ -290,6 +291,44 @@ public final class StorageBridge {
                 }
             }
         }
+    }
+
+    /** Deletes `<name>` (.bnote/.json) from the chosen folder. Linked PDFs are left alone. */
+    static boolean deleteNote(Context ctx, String name) {
+        if (name != null && name.equals(cachedReadName)) {
+            cachedReadData = null;
+            cachedReadName = null;
+        }
+        Uri tree = treeUri(ctx);
+        if (tree == null || name == null || name.isEmpty()) return false;
+        if (name.contains("/") || name.contains("\\")) return false;
+        ContentResolver cr = ctx.getContentResolver();
+        Cursor c = null;
+        try {
+            c = cr.query(childrenUri(tree), new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null);
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0);
+                String nm = c.getString(1);
+                String mime = c.getString(2);
+                if (id == null || nm == null || mime == null) continue;
+                if (mime.equals(DocumentsContract.Document.MIME_TYPE_DIR)) continue;
+                if (name.equals(nm)) {
+                    return DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(tree, id));
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return false;
     }
 
     private static String displayName(ContentResolver cr, Uri uri) {

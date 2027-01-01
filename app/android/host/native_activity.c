@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -167,6 +168,8 @@ typedef struct BloodAndroidHost {
     bool                        frame_posted;
     bool                        retry;
     bool                        window_focused;
+    // True while the editor's hidden chrome is in Android immersive fullscreen.
+    bool                        immersive;
     bool                        wants_keyboard;
     bool                        keyboard_open;
     bool                        keyboard_dismissed;
@@ -204,6 +207,8 @@ typedef struct BloodAndroidHost {
 } BloodAndroidHost;
 
 static void blood_android_pin(BloodAndroidHost *host);
+static void blood_android_apply_immersive(ANativeActivity *activity, bool hidden);
+static bool blood_android_dispatch_insets(BloodAndroidHost *host);
 
 typedef struct BloodAndroidBorrow {
     uint64_t          handle;
@@ -848,6 +853,74 @@ done:
     }
 }
 
+// Immersive fullscreen for editor chrome hiding: hides both system bars (status clock/battery
+// and navigation buttons) with transient-swipe behavior while chrome_hidden is on. Uses
+// WindowInsetsController on API 30+ and the legacy immersive-sticky flags before that.
+static void blood_android_apply_immersive(ANativeActivity *activity, bool hidden) {
+    if (activity == NULL || activity->clazz == NULL) return;
+    bool attached = false;
+    JNIEnv *env = blood_android_jni_env(activity, &attached);
+    if (env == NULL) return;
+    jobject window = NULL;
+    jobject decor = NULL;
+    jobject controller = NULL;
+    jmethodID method = blood_android_jni_method(env, activity->clazz, "getWindow", "()Landroid/view/Window;");
+    if (method == NULL) goto done;
+    window = (*env)->CallObjectMethod(env, activity->clazz, method);
+    if (blood_android_jni_clear_exception(env) || window == NULL) goto done;
+    method = blood_android_jni_method(env, window, "getDecorView", "()Landroid/view/View;");
+    if (method == NULL) goto done;
+    decor = (*env)->CallObjectMethod(env, window, method);
+    if (blood_android_jni_clear_exception(env)) decor = NULL;
+    bool modern = false;
+    method = blood_android_jni_method(env, window, "getInsetsController", "()Landroid/view/WindowInsetsController;");
+    if (method != NULL) {
+        controller = (*env)->CallObjectMethod(env, window, method);
+        if (!blood_android_jni_clear_exception(env) && controller != NULL) {
+            jmethodID behavior = blood_android_jni_method(
+                env, controller, "setSystemBarsBehavior", "(I)V");
+            if (behavior != NULL) {
+                // 2 = BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE while hidden.
+                (*env)->CallVoidMethod(env, controller, behavior, (jint)(hidden ? 2 : 0));
+                (void)blood_android_jni_clear_exception(env);
+            }
+            jmethodID bars = blood_android_jni_method(
+                env, controller, hidden ? "hide" : "show", "(I)V");
+            if (bars != NULL) {
+                // WindowInsets.Type.systemBars() = statusBars (1) | navigationBars (2).
+                (*env)->CallVoidMethod(env, controller, bars, (jint)3);
+                if (!blood_android_jni_clear_exception(env)) modern = true;
+            }
+            if (!hidden) {
+                jmethodID appear = blood_android_jni_method(
+                    env, controller, "setSystemBarsAppearance", "(II)V");
+                if (appear != NULL) {
+                    (*env)->CallVoidMethod(env, controller, appear, (jint)24, (jint)24);
+                    (void)blood_android_jni_clear_exception(env);
+                }
+            }
+        }
+    }
+    if (!modern && decor != NULL) {
+        method = blood_android_jni_method(env, decor, "setSystemUiVisibility", "(I)V");
+        if (method != NULL) {
+            // Hidden: immersive sticky + fullscreen + hide navigation + layout behind bars.
+            // Shown: light status/navigation icons and edge-to-edge layout (same as apply_system_bars).
+            jint flags = hidden ? (jint)(0x1000 | 0x4 | 0x2 | 0x100 | 0x200 | 0x400) : (jint)0x2710;
+            (*env)->CallVoidMethod(env, decor, method, flags);
+            (void)blood_android_jni_clear_exception(env);
+        }
+    }
+done:
+    blood_android_jni_delete_local(env, controller);
+    blood_android_jni_delete_local(env, decor);
+    blood_android_jni_delete_local(env, window);
+    if (attached) {
+        JavaVM *vm = activity->vm;
+        if (vm != NULL) (void)(*vm)->DetachCurrentThread(vm);
+    }
+}
+
 // Reads the current safe-area insets in physical pixels: the larger of the system bar
 // inset and the display cutout (notch / punch hole) inset on each edge, including the
 // left/right edges used when the phone is in landscape. API 28+ (minSdk 28).
@@ -1230,6 +1303,17 @@ static bool blood_android_dispatch_insets(BloodAndroidHost *host) {
     (void)blood_android_dispatch_pinned(
         host, BLOOD_ANDROID_EV_INSETS_SIDE, 0u, left, right, blood_android_mono_ns(), NULL, 0, true);
     return true;
+}
+
+BLOOD_ANDROID_EXPORT uint64_t blood_android_set_immersive(uint64_t handle, uint64_t on) {
+    BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
+    if (host == NULL) return 0uLL;
+    bool want = on != 0uLL;
+    host->immersive = want;
+    blood_android_apply_immersive(host->activity, want);
+    (void)blood_android_dispatch_insets(host);
+    (void)blood_android_unpin(host);
+    return 1uLL;
 }
 
 // Load an app class through the activity's ClassLoader; FindClass from a native
@@ -1718,6 +1802,144 @@ BLOOD_ANDROID_EXPORT uint64_t blood_android_storage_write(
     return ok ? 1uLL : 0uLL;
 }
 
+static bool blood_android_storage_delete_call(ANativeActivity *activity, const char *name, size_t name_len) {
+    if (activity == NULL || activity->clazz == NULL || name == NULL) return false;
+    bool attached = false;
+    JNIEnv *env = blood_android_jni_env(activity, &attached);
+    if (env == NULL) return false;
+    bool ok = false;
+    jclass cls = blood_android_app_class(
+        env, activity->clazz, "io.github.paperbennibot.bloodnotes.StorageBridge");
+    if (cls != NULL) {
+        jmethodID method = (*env)->GetStaticMethodID(env, cls, "deleteNote",
+            "(Landroid/content/Context;Ljava/lang/String;)Z");
+        jstring jname = NULL;
+        if (!blood_android_jni_clear_exception(env) && method != NULL) {
+            char stack_name[256];
+            char *heap_name = NULL;
+            const char *use_name = stack_name;
+            if (name_len < sizeof(stack_name)) {
+                memcpy(stack_name, name, name_len);
+                stack_name[name_len] = '\0';
+            } else {
+                heap_name = (char *)malloc(name_len + 1u);
+                if (heap_name == NULL) goto del_done;
+                memcpy(heap_name, name, name_len);
+                heap_name[name_len] = '\0';
+                use_name = heap_name;
+            }
+            jname = (*env)->NewStringUTF(env, use_name);
+            free(heap_name);
+            if (!blood_android_jni_clear_exception(env) && jname != NULL) {
+                jboolean r = (*env)->CallStaticBooleanMethod(env, cls, method, activity->clazz, jname);
+                ok = !blood_android_jni_clear_exception(env) && r == JNI_TRUE;
+            }
+        }
+        blood_android_jni_delete_local(env, jname);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+del_done:
+    if (attached) {
+        JavaVM *vm = activity->vm;
+        if (vm != NULL) (void)(*vm)->DetachCurrentThread(vm);
+    }
+    return ok;
+}
+
+BLOOD_ANDROID_EXPORT uint64_t blood_android_storage_delete(
+    uint64_t handle, const uint8_t *name, uint64_t name_len) {
+    BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
+    if (host == NULL || name == NULL) return 0uLL;
+    bool ok = blood_android_storage_delete_call(host->activity, (const char *)name, (size_t)name_len);
+    (void)blood_android_unpin(host);
+    return ok ? 1uLL : 0uLL;
+}
+
+// --- App-private thumbnail cache (under internalDataPath/thumbs) ---
+
+static bool blood_android_cache_path(
+    ANativeActivity *activity, const uint8_t *name, uint64_t name_len, char *out, size_t cap) {
+    if (activity == NULL || activity->internalDataPath == NULL || name == NULL ||
+        name_len == 0u || name_len > 64u || cap == 0u) {
+        return false;
+    }
+    for (uint64_t i = 0u; i < name_len; i++) {
+        uint8_t c = name[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
+        if (!ok) return false;
+    }
+    char dir[512];
+    int dn = snprintf(dir, sizeof(dir), "%s/thumbs", activity->internalDataPath);
+    if (dn <= 0 || (size_t)dn >= sizeof(dir)) return false;
+    (void)mkdir(dir, 0700);
+    int n = snprintf(out, cap, "%s/thumbs/%.*s", activity->internalDataPath, (int)name_len, (const char *)name);
+    return n > 0 && (size_t)n < cap;
+}
+
+BLOOD_ANDROID_EXPORT uint64_t blood_android_cache_read(
+    uint64_t handle, const uint8_t *name, uint64_t name_len, uint8_t *out, uint64_t cap) {
+    BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
+    if (host == NULL) return 0uLL;
+    char path[640];
+    uint64_t result = 0uLL;
+    if (blood_android_cache_path(host->activity, name, name_len, path, sizeof(path))) {
+        FILE *f = fopen(path, "rb");
+        if (f != NULL) {
+            if (fseek(f, 0, SEEK_END) == 0) {
+                long sz = ftell(f);
+                if (sz > 0 && sz <= 4 * 1024 * 1024) {
+                    if (out == NULL || cap < (uint64_t)sz) {
+                        result = (uint64_t)sz;
+                    } else if (fseek(f, 0, SEEK_SET) == 0 &&
+                               fread(out, 1, (size_t)sz, f) == (size_t)sz) {
+                        result = (uint64_t)sz;
+                    }
+                }
+            }
+            fclose(f);
+        }
+    }
+    (void)blood_android_unpin(host);
+    return result;
+}
+
+BLOOD_ANDROID_EXPORT uint64_t blood_android_cache_write(
+    uint64_t handle, const uint8_t *name, uint64_t name_len, const uint8_t *data, uint64_t data_len) {
+    BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
+    if (host == NULL || data == NULL || data_len > 4uLL * 1024uLL * 1024uLL) return 0uLL;
+    char path[640];
+    uint64_t ok = 0uLL;
+    if (blood_android_cache_path(host->activity, name, name_len, path, sizeof(path))) {
+        char tmp[660];
+        int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+        if (tn > 0 && (size_t)tn < sizeof(tmp)) {
+            FILE *f = fopen(tmp, "wb");
+            if (f != NULL) {
+                bool wrote = fwrite(data, 1, (size_t)data_len, f) == (size_t)data_len;
+                bool closed = fclose(f) == 0;
+                if (wrote && closed && rename(tmp, path) == 0) ok = 1uLL;
+                else (void)remove(tmp);
+            }
+        }
+    }
+    (void)blood_android_unpin(host);
+    return ok;
+}
+
+BLOOD_ANDROID_EXPORT uint64_t blood_android_cache_delete(
+    uint64_t handle, const uint8_t *name, uint64_t name_len) {
+    BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
+    if (host == NULL) return 0uLL;
+    char path[640];
+    uint64_t ok = 0uLL;
+    if (blood_android_cache_path(host->activity, name, name_len, path, sizeof(path))) {
+        if (remove(path) == 0) ok = 1uLL;
+    }
+    (void)blood_android_unpin(host);
+    return ok;
+}
+
 // --- Auto-updater bridge (Java UpdateBridge <-> Blood event 201) ---
 
 // Call UpdateBridge.<method>(activity) on the Java main thread.
@@ -2118,6 +2340,7 @@ static void blood_android_configure_window_pinned(BloodAndroidHost *host, bool f
             0,
             true);
         blood_android_apply_system_bars(host->activity);
+        if (host->immersive) blood_android_apply_immersive(host->activity, true);
         (void)blood_android_dispatch_pinned(
             host,
             BLOOD_ANDROID_EV_METRICS,
@@ -2297,8 +2520,13 @@ BLOOD_ANDROID_EXPORT void blood_android_set_frame_rate(uint64_t host, uint32_t k
 }
 
 BLOOD_ANDROID_EXPORT uint64_t blood_ui_toggle_fullscreen(uint64_t host) {
-    (void)host;
-    return 0uLL;
+    BloodAndroidHost *s = blood_android_borrow_lookup_pinned(host);
+    if (s == NULL) return 0uLL;
+    s->immersive = !s->immersive;
+    blood_android_apply_immersive(s->activity, s->immersive);
+    (void)blood_android_dispatch_insets(s);
+    (void)blood_android_unpin(s);
+    return 1uLL;
 }
 
 BLOOD_ANDROID_EXPORT uint64_t blood_ui_present_frame(
@@ -3500,6 +3728,7 @@ static void blood_android_on_window_focus_changed(ANativeActivity *activity, int
                 host->keyboard_retry_show = true;
             }
         }
+        if (host->immersive) blood_android_apply_immersive(host->activity, true);
         (void)blood_android_dispatch_pinned(
             host, BLOOD_ANDROID_EV_FOCUS, 0u, 0, 0, blood_android_mono_ns(), NULL, 0, false);
         (void)blood_android_dispatch_insets(host);

@@ -24,6 +24,7 @@ extern service Pdfium {
     fn generate_content(page: u64) -> i32 = "bn_pdf_generate_content"
     fn page_new(doc: u64, index: i32, width: f32, height: f32) -> u64 = "bn_pdf_page_new"
     fn save_into(doc: u64, mut out: [u8]) -> u64 = "bn_pdf_save_into"
+    fn render_page_rgba(data: [u8], page_ix: i32, out_w: u32, out_h: u32, mut out: [u8]) -> u64 = "bn_pdf_render_page_rgba"
     fn set_multiply(obj: u64) -> i32 = "bn_pdf_set_multiply"
     // Background render worker (see shim/bn_pdf_shim.c): one job = one rasterized page view.
     fn worker_set_doc(data: [u8]) -> u64 = "bn_pdf_worker_set_doc"
@@ -49,6 +50,19 @@ extern service Pdfium {
 /// Initializes the PDFium library once per host. Call inside `provide { bnpdf.Pdfium }`.
 pub fn init() needs { Pdfium } {
     Pdfium.init()
+}
+
+/// Renders one PDF page into an RGBA8 thumbnail buffer (full page over white). Synchronous
+/// and mutex-serialized; use only for cached library thumbnails, not during interactive scroll.
+pub fn render_page_thumbnail(data: [u8], page_ix: i32, out_w: u32, out_h: u32) -> Option<Vec<u8>> needs { Pdfium } {
+    if data.len() == 0u64 || page_ix < 0i32 || out_w == 0u32 || out_h == 0u32 { return .None }
+    let need = out_w.to_u64() * out_h.to_u64() * 4u64
+    if need == 0u64 || need > 64u64 * 1024u64 * 1024u64 { return .None }
+    let buf = Vec.filled<u8>(need, 0u8)
+    let dst = buf.items.slice_mut(0u64, need)
+    let got = Pdfium.render_page_rgba(data, page_ix, out_w, out_h, mut dst)
+    if got != need { return .None }
+    .Some(move buf)
 }
 
 /// Page count of a PDF byte slice (0 when it cannot be opened).
@@ -217,8 +231,9 @@ pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Opt
     let lh = if page_h >= 50.0 && page_h <= 10000.0 { page_h } else { bn.PAGE_H }
     for pi in 0..pages.len() {
         let page_rec = pages[pi]
-        if pi < original_count.to_u64() {
-            let page = Pdfium.load_page(doc, pi.to_i32())
+        let pdf_ix = page_rec.pdf_ix
+        if pdf_ix >= 0i32 && pdf_ix < original_count {
+            let page = Pdfium.load_page(doc, pdf_ix)
             if page == 0u64 { continue }
             let pw = Pdfium.page_width(page).to_f32()
             let ph = Pdfium.page_height(page).to_f32()
@@ -227,7 +242,7 @@ pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Opt
                 let _ = Pdfium.generate_content(page)
             }
             Pdfium.close_page(page)
-        } else {
+        } else if pdf_ix < 0i32 {
             // Paper page appended to a PDF notebook: append a matching PDF page with its ink.
             let new_index = Pdfium.page_count(doc)
             let page = Pdfium.page_new(doc, new_index, lw, lh)

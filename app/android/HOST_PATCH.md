@@ -66,12 +66,14 @@ files are not vendored.
 8. **Notes folder bridge (Java `StorageBridge`).**
    - Exported C functions `blood_android_storage_has_folder`, `blood_android_storage_pick`,
      `blood_android_storage_pick_pdf`, `blood_android_storage_list`,
-     `blood_android_storage_read` and `blood_android_storage_write` call
-     `io.github.paperbennibot.bloodnotes.StorageBridge` over JNI. `list` returns a small UTF-8
-     JSON array of names (`{"file"}` for `.bnote` archives, `{"file","pdf":true}` for `.pdf`);
-     `read` returns any `.bnote`/`.pdf` document's bytes (the v2 archive is parsed in Blood);
-     `write` creates or replaces one `.bnote` or `.pdf` document in the persisted SAF tree.
-     `pick_pdf` opens `ACTION_OPEN_DOCUMENT` for one PDF and copies it into the folder.
+     `blood_android_storage_read`, `blood_android_storage_write` and
+     `blood_android_storage_delete` call `io.github.paperbennibot.bloodnotes.StorageBridge`
+     over JNI. `list` returns a small UTF-8 JSON array of names (`{"file"}` for `.bnote`
+     archives, `{"file","pdf":true}` for `.pdf`); `read` returns any `.bnote`/`.pdf`/`.json`
+     document's bytes (the v2 archive is parsed in Blood); `write` creates or replaces one
+     `.bnote`, `.pdf` or `.json` document in the persisted SAF tree; `delete` removes a
+     `.bnote` when the user deletes a note from the library. `pick_pdf` opens
+     `ACTION_OPEN_DOCUMENT` for one PDF and copies it into the folder.
      `StorageBridge.readNote` caches the bytes from the size-probe call and releases them on the
      immediately following copy call, so large files are read from SAF once per open.
    - No Java→C callback is needed: Blood calls `pick_folder`/`pick_pdf`, and the app re-reads
@@ -79,9 +81,17 @@ files are not vendored.
    - The APK packages `libpdfium.so` next to `libbloodnotes.so`; `bnpdf` loads it through the
      normal dynamic linker (`FPDF_LoadMemDocument` works from the bytes StorageBridge returns).
 9. Host C string package names were updated from `io.github.paperbennibot.set` to
-   `io.github.paperbennibot.bloodnotes`; the IME helper block is unused (no text fields yet)
-   and left dormant.
-10. `host/image_store.h`: the activity's upload budget is 128 MiB (was 16 MiB upstream, 64 MiB
+   `io.github.paperbennibot.bloodnotes`. The vendored IME bridge is wired to the library search
+   and rename text fields.
+10. **Immersive fullscreen while editor chrome is hidden.** `blood_android_set_immersive(handle, on)`
+    hides/shows both system bars through `WindowInsetsController` on API 30+ (transient-swipe
+    behavior) with legacy immersive-sticky flags before that, then dispatches fresh safe-area
+    insets. The configure/focus paths reapply it after rotation or resume. `blood_ui_toggle_fullscreen`
+    maps to the same helper.
+11. **App-private thumbnail cache.** `blood_android_cache_read/write/delete` store the shared
+    `.bt` thumbnail files under `<internalDataPath>/thumbs/`; no storage permission is needed
+    and the files never sync with the notes folder.
+12. `host/image_store.h`: the activity's upload budget is 128 MiB (was 16 MiB upstream, 64 MiB
     in earlier Bloodnotes builds) so a physical-resolution PDF viewport texture, continuous-page
     PDF thumbnails and ink previews, and the visible grid of dry-ink tiles (256×256 RGBA, plus
     temporary 128×128 pan previews) all fit on high-density tablets without rejected uploads.
@@ -93,7 +103,8 @@ files are not vendored.
   `PackageInstaller` install, plus `openUrl`.
 - `StorageBridge.java`: `ACTION_OPEN_DOCUMENT_TREE` picker with persisted read/write permission,
   `ACTION_OPEN_DOCUMENT` PDF import (copied into the folder), `DocumentsContract`
-  listing/reading/writing of `.bnote` and `.pdf` files (no AndroidX dependency).
+  listing/reading/writing of `.bnote`, `.pdf` and `library.json` metadata, and document
+  deletion when a note is removed (no AndroidX dependency).
 - `BloodnotesActivity.java`: a 20-line `NativeActivity` subclass that calls
   `StorageBridge.attach(this)` in `onCreate` and forwards `onActivityResult`.
 

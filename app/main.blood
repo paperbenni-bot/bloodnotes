@@ -29,6 +29,11 @@ extern service AndroidLinkHost {
     fn open(handle: u64, url: [u8]) -> u64 = "blood_android_open_url"
 }
 
+/// Android window controls: immersive fullscreen while the editor chrome is hidden.
+extern service AndroidWindowHost {
+    fn set_immersive(handle: u64, on: u64) -> u64 = "blood_android_set_immersive"
+}
+
 /// Notes-folder bridge: a user-picked SAF tree with `.bnote` archives and `.pdf` files.
 extern service AndroidStorageHost {
     fn has_folder(handle: u64) -> u64 = "blood_android_storage_has_folder"
@@ -37,6 +42,14 @@ extern service AndroidStorageHost {
     fn list_notes(handle: u64, mut out: [u8]) -> u64 = "blood_android_storage_list"
     fn write_note(handle: u64, name: [u8], data: [u8]) -> u64 = "blood_android_storage_write"
     fn read_note(handle: u64, name: [u8], mut out: [u8]) -> u64 = "blood_android_storage_read"
+    fn delete_note(handle: u64, name: [u8]) -> u64 = "blood_android_storage_delete"
+}
+
+/// App-private thumbnail cache bridge (internalDataPath/thumbs).
+extern service AndroidCacheHost {
+    fn read_cache(handle: u64, name: [u8], mut out: [u8]) -> u64 = "blood_android_cache_read"
+    fn write_cache(handle: u64, name: [u8], data: [u8]) -> u64 = "blood_android_cache_write"
+    fn delete_cache(handle: u64, name: [u8]) -> u64 = "blood_android_cache_delete"
 }
 
 /// JNI entry point called by Java `UpdateBridge.nativeStatus(int stage, String tag)`.
@@ -56,6 +69,7 @@ struct App {
     folder_loaded: bool = false
     pdf_inited: bool = false
     update_started: bool = false
+    immersive: bool = false
 }
 
 fn wire_stage(a: i32) -> u64 {
@@ -78,6 +92,94 @@ fn read_storage(handle: u64, name: str) -> Vec<u8> needs { AndroidStorageHost } 
     let got = AndroidStorageHost.read_note(handle, std.bytes.of_str(name), mut dst)
     if got != need { return [] }
     move buf
+}
+
+fn read_cache(handle: u64, name: str) -> Vec<u8> needs { AndroidCacheHost } {
+    let empty: [u8; 0] = []
+    let need = AndroidCacheHost.read_cache(handle, std.bytes.of_str(name), mut empty)
+    if need == 0u64 || need > 4u64 * 1024u64 * 1024u64 { return [] }
+    let buf = Vec.filled<u8>(need, 0u8)
+    let dst = buf.items.slice_mut(0u64, need)
+    let got = AndroidCacheHost.read_cache(handle, std.bytes.of_str(name), mut dst)
+    if got != need { return [] }
+    move buf
+}
+
+fn pdf_bytes_for_nb(handle: u64, s: bn.State, nb: bn.Notebook) -> Vec<u8> needs { AndroidStorageHost } {
+    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return [] }
+    if nb.pdf_embedded {
+        let arch = read_storage(handle, nb.file)
+        if arch.len() == 0u64 { return [] }
+        return bn.embedded_pdf_from_archive(arch.view_of())
+    }
+    read_storage(handle, nb.pdf)
+}
+
+/// Generates or loads one home-screen notebook thumbnail (cache hit fast path; cache misses
+/// read the first page/PDF and render synchronously, then write the app-private cache).
+fn load_one_home_thumb(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, ui.WindowHost } {
+    let .Some(nbid) = bnhost.home_thumb_missing(app.state) else { return false }
+    let .Some(ni) = bn.notebook_index(app.state.doc, nbid) else { return false }
+    let nb = app.state.doc.notebooks[ni]
+    let cache_name = bn.thumb_cache_name(nbid)
+    let cached = read_cache(handle, cache_name)
+    if cached.len() > 0u64 {
+        if bn.thumb_cache_decode(cached.view_of(), nb.updated_ns) is .Some(img) {
+            bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, img.w, img.h, img.pixels)
+            return true
+        }
+    }
+    let dims = bnhost.library_thumb_dims(nb)
+    let page0 = if nb.pages.len() > 0u64 { nb.pages[0].clone() } else { bn.Page {} }
+    if bn.page_has_pdf(nb, 0u64) {
+        let pdf_page = page0.clone()
+        if !pdf_page.loaded {
+            let arch = read_storage(handle, nb.file)
+            if arch.len() > 0u64 {
+                if bn.page_from_archive(arch.view_of(), 0u64) is .Some(p) {
+                    let pg = p
+                    pg.pdf_ix = pdf_page.pdf_ix
+                    pdf_page = pg
+                }
+            }
+        }
+        let pdf = pdf_bytes_for_nb(handle, app.state, nb)
+        if pdf.len() > 0u64 {
+            if bnhost.build_pdf_thumb(pdf.view_of(), nb.pages[0].pdf_ix, nb, pdf_page, dims) is .Some(rgba) {
+                let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
+                let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cache_name), enc)
+                bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, dims.w, dims.h, rgba)
+                return true
+            }
+        }
+        bnhost.mark_library_thumb_missing(mut app.state, handle, nbid, nb.updated_ns)
+        return true
+    }
+    // Paper page: inflate page 0 from the archive when metadata was lazy.
+    let loaded_page = page0.clone()
+    if !loaded_page.loaded {
+        let arch = read_storage(handle, nb.file)
+        if arch.len() > 0u64 {
+            if bn.page_from_archive(arch.view_of(), 0u64) is .Some(p) {
+                let pg = p
+                pg.pdf_ix = loaded_page.pdf_ix
+                let rgba = bnhost.build_paper_thumb(nb, pg, dims)
+                let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
+                let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cache_name), enc)
+                bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, dims.w, dims.h, rgba)
+                return true
+            }
+        }
+        // No archive/page data: render the blank paper template so the card still looks real.
+        let rgba = bnhost.build_paper_thumb(nb, loaded_page, dims)
+        bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, dims.w, dims.h, rgba)
+        return true
+    }
+    let rgba = bnhost.build_paper_thumb(nb, loaded_page, dims)
+    let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
+    let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cache_name), enc)
+    bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, dims.w, dims.h, rgba)
+    true
 }
 
 fn list_folder(handle: u64) -> Vec<bn.FolderNote> needs { AndroidStorageHost } {
@@ -118,6 +220,18 @@ fn ensure_page_loaded(handle: u64, mut app: App) needs { AndroidStorageHost } {
     }
 }
 
+fn ensure_all_pages_loaded(handle: u64, mut app: App) -> bool needs { AndroidStorageHost } {
+    let .Some((ni, _)) = app.state.page_slot() else { return false }
+    if app.state.screen != bn.SCREEN_EDITOR { return false }
+    let nb = app.state.doc.notebooks[ni]
+    if bn.has_unloaded_pages(app.state) {
+        let nbid = nb.id
+        let file = nb.file.clone()
+        if !ensure_archive(handle, mut app.state, nbid, file) { return false }
+    }
+    bn.inflate_all_pages(mut app.state)
+}
+
 /// PDF bytes for the open notebook: embedded archive entry or linked sibling file.
 fn pdf_bytes_for(handle: u64, mut s: bn.State) -> Vec<u8> needs { AndroidStorageHost } {
     let .Some(ni) = s.open_index() else { return [] }
@@ -133,7 +247,8 @@ fn pdf_bytes_for(handle: u64, mut s: bn.State) -> Vec<u8> needs { AndroidStorage
 
 /// Reads the chosen folder's `.bnote` archives (lazy pages) and `.pdf` files (new PDFs become
 /// notebooks; `pending_embed_import` embeds them into their archive instead of linking only).
-fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium } {
+fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
+    bnhost.release_library_thumbs(mut app.state, handle)
     if AndroidStorageHost.has_folder(handle) == 0u64 {
         app.state.host.folder_ready = false
         app.state.host.folder_label = ""
@@ -165,8 +280,15 @@ fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfi
             let _ = AndroidStorageHost.write_note(handle, std.bytes.of_str(created.0), created.1)
         }
     }
+    let lib_raw = read_storage(handle, "library.json")
+    if lib_raw.len() > 0u64 {
+        let lib_text = std.text.from_utf8_slice(lib_raw.view_of()) ?? ""
+        if bn.library_index_from_json(lib_text) is .Some(idx) {
+            bn.apply_library_index(mut doc, idx)
+        }
+    }
     bnhost.cancel_pdf_work(mut app.state)
-    bn.reset_after_folder_load(mut app.state, move doc, "Syncthing folder")
+    bn.reset_after_folder_load(mut app.state, move doc, "Notes folder")
     app.surface.inner.window.invalidate()
 }
 
@@ -267,7 +389,7 @@ pub fn blood_android_event(
     now_ns: u64,
     reduce_motion: bool,
     text: [u8],
-) -> u32 needs { AndroidStorageHost, bnpdf.Pdfium, AndroidUpdateHost, AndroidLinkHost, ui.WindowHost } {
+) -> u32 needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, AndroidUpdateHost, AndroidLinkHost, AndroidWindowHost, ui.WindowHost } {
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     let result = std.hot.try_with_box_mut<App, u32>(handle) { mut app =>
         if !app.icons_ready {
@@ -372,6 +494,29 @@ pub fn blood_android_event(
         }
         if kind != ui.engine.EV_TICK { app.dirty = true }
         ui.android.route_with(mut app.surface.inner.window, mut app.state, ev, bn.draw, bn.on)
+        if app.state.host.load_all_pages_requested {
+            app.state.host.load_all_pages_requested = false
+            let loaded = ensure_all_pages_loaded(handle, mut app)
+            if loaded { app.surface.inner.window.invalidate(); app.dirty = true }
+        }
+        if app.state.host.library_dirty {
+            let json = bn.library_index_json(app.state.doc)
+            if AndroidStorageHost.write_note(handle, std.bytes.of_str("library.json"), std.bytes.of_str(json)) != 0u64 {
+                app.state.host.library_dirty = false
+            }
+        }
+        if app.state.host.delete_requested {
+            app.state.host.delete_requested = false
+            if app.state.host.delete_file.len() > 0u64 {
+                let _ = AndroidStorageHost.delete_note(handle, std.bytes.of_str(app.state.host.delete_file))
+                app.state.host.delete_file = ""
+            }
+        }
+        if app.state.host.delete_thumb_id != 0u64 {
+            let tid = app.state.host.delete_thumb_id
+            app.state.host.delete_thumb_id = 0u64
+            let _ = AndroidCacheHost.delete_cache(handle, std.bytes.of_str(bn.thumb_cache_name(tid)))
+        }
         if app.state.host.folder_requested {
             app.state.host.folder_requested = false
             let _ = AndroidStorageHost.pick_folder(handle)
@@ -417,7 +562,7 @@ pub fn blood_android_event(
             // Direct state mutation below happens outside route_with, so invalidate the scene
             // whenever a fling/preview frame changed something; otherwise frame_with sees an
             // Idle scene and skips drawing (state moves but the screen freezes until touch).
-            let hint_changed = bn.update_zoom_hint(mut app.state, now_ns)
+            let hint_changed = bn.update_editor_hints(mut app.state, now_ns)
             let tick_busy = app.state.input.fling_active || app.state.ink.tile_pending
                 || bnhost.pdf_wants_frame(app.state)
             bn.fling_tick(mut app.state, now_ns)
@@ -428,28 +573,44 @@ pub fn blood_android_event(
             // during panning upgrade within a small per-frame CPU budget; keep scheduling
             // ticks until every visible tile is full resolution.
             let pdf_thumbs_changed = bnhost.prepare_pdf_thumbs(mut app.state, handle)
+            let pdf_hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
             bn.prepare_page_previews(mut app.state, handle)
             bn.prepare_ink_cache(mut app.state, handle)
-            if tick_busy || hint_changed || pdf_view_changed || pdf_thumbs_changed
+            let home_thumb_changed = if app.state.screen == bn.SCREEN_HOME && bnhost.home_thumbs_pending(app.state) {
+                load_one_home_thumb(handle, mut app)
+            } else {
+                false
+            }
+            if tick_busy || hint_changed || pdf_view_changed || pdf_thumbs_changed || pdf_hi_changed || home_thumb_changed
                 || app.state.input.fling_active || app.state.ink.tile_pending
                 || bnhost.pdf_wants_frame(app.state) {
                 app.surface.inner.window.invalidate()
             }
             ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
             if app.state.ink.tile_pending || app.state.input.fling_active
-                || bnhost.pdf_wants_frame(app.state) { app.dirty = true }
+                || bnhost.pdf_wants_frame(app.state) || bnhost.home_thumbs_pending(app.state) { app.dirty = true }
         } else {
             ensure_page_loaded(handle, mut app)
-            if prepare_pdf_view(handle, mut app) {
+            let view_changed = prepare_pdf_view(handle, mut app)
+            let hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
+            if view_changed || hi_changed {
                 app.surface.inner.window.invalidate()
                 app.dirty = true
             }
+        }
+        let want_immersive = app.state.screen == bn.SCREEN_EDITOR && app.state.chrome_hidden
+        if want_immersive != app.immersive {
+            app.immersive = want_immersive
+            let _ = AndroidWindowHost.set_immersive(handle, if want_immersive { 1u64 } else { 0u64 })
+            app.surface.inner.window.invalidate()
+            app.dirty = true
         }
         let dirty = app.dirty
         app.dirty = false
         let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
         if app.state.input.fling_active || app.state.ink.tile_pending
-            || bnhost.pdf_wants_frame(app.state) || app.state.zoom_hint_visible {
+            || bnhost.pdf_wants_frame(app.state) || app.state.zoom_hint_visible
+            || app.state.side_hint_visible || bnhost.home_thumbs_pending(app.state) {
             flags |= ui.android.REQ_WANTS_FRAME
         }
         if kind == ui.engine.EV_DOWN && app.state.screen == bn.SCREEN_EDITOR {

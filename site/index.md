@@ -21,15 +21,15 @@ features:
   - title: Ink that stays vector
     details: Every stroke is a filled variable-width ribbon (Catmull-Rom centreline, pressure-driven width, round caps, anti-aliased fringe). Zoom from 50% to 3200% stays crisp, and long wet strokes only re-tessellate their tail while writing.
   - title: Continuous PDF pages, vertical or side by side
-    details: PDFs open as a vertical stack of pages — scroll straight through instead of tapping arrows, or drag the right-edge page scrubber from first to last page. Cycle Single / Vertical / Horizontal from the page pill; the choice is saved per notebook. Neighbour pages show cached previews while the active page gets full-resolution PDF and ink tiles, and tapping any visible page draws right there.
+    details: PDFs open as a vertical stack of pages — scroll straight through instead of tapping arrows, or drag the full-height right-edge scrubber from first to last page. Idle background rendering prefetches adjacent pages at full resolution so neighbours stay crisp while scrolling. Cycle Single / Vertical / Horizontal from the page pill; the choice is saved per notebook, and tapping any visible page draws right there.
   - title: Your folder, your files
-    details: Each notebook is one .bnote ZIP archive in a folder you pick with Android's document picker or pass as --folder on Linux — metadata, one compressed entry per page (inflated only when shown), and optional embedded PDF. No database, no lock-in.
+    details: Each notebook is one .bnote ZIP archive in a folder you pick with Android's document picker or pass as --folder on Linux — metadata, one compressed entry per page (inflated only when shown), and optional embedded PDF. Folders live in a shared library.json beside your notes. No database, no lock-in.
   - title: Sync with Syncthing
     details: Use a synced folder and edits made on either device show up on the other. Last writer wins per file; conflict copies stay separate files.
   - title: Stylus-first
     details: Pressure-sensitive pen width, stylus eraser button, a hand/pencil toggle for finger scrolling or finger drawing (hold it for a tooltip), two-finger pan/zoom, and stylus-priority palm handling on Android. Mouse and trackpad work on desktop.
-  - title: A real notebook
-    details: Blank, ruled, grid and dot templates, multiple pages, whole-stroke eraser, 40-step undo/redo, zoom and pan with a transient zoom pill, tap-to-hide chrome, and an in-app updater copied from the Set game.
+  - title: A real notebook, organised
+    details: A Notewise-inspired home with search, folders and real cached page thumbnails; rename or delete notes and pages from action sheets and a page manager; blank, ruled, grid and dot templates; 40-step undo/redo; transient zoom and page scrubbers; tap-to-hide chrome with Android fullscreen; an in-app updater.
   - title: Handles scribble-filled pages
     details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke, indexed spatially and bounded to the visible grid + 8. Panning shows fast 128 px previews upgraded within a per-frame CPU budget; blank tiles are skipped; dense pages up to 100k+ points stay fluid.
   - title: Flick with real inertia
@@ -41,17 +41,18 @@ features:
 ## Screenshots
 
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px;margin-top:18px">
-  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/home.png" alt="Library" style="border-radius:18px"><figcaption>Library — three seeded notebooks</figcaption></figure>
-  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/plus.png" alt="Plus menu" style="border-radius:18px"><figcaption>Plus menu — new note or import PDF, linked or embedded</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/home.png" alt="Library" style="border-radius:18px"><figcaption>Notes library — search, folders and rendered note thumbnails</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/plus.png" alt="Plus menu" style="border-radius:18px"><figcaption>Plus menu — new note, new folder, import PDF</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pdf.png" alt="Annotated PDF" style="border-radius:18px"><figcaption>PDF notebook — highlighter + pen ink, exported as vector PDF</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/editor.png" alt="Editor" style="border-radius:18px"><figcaption>Editor — pressure ink, highlighter, options pill, toolbar</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/zoom.png" alt="Zoomed ink" style="border-radius:18px"><figcaption>160% zoom — strokes stay sharp</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/templates.png" alt="Templates" style="border-radius:18px"><figcaption>Template picker</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/highlight.png" alt="Highlighter" style="border-radius:18px"><figcaption>Highlighter palette</figcaption></figure>
-  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pages.png" alt="Continuous PDF pages" style="border-radius:18px"><figcaption>Continuous vertical PDF pages — neighbour annotations via low-res preview, active page crisp</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pages.png" alt="Continuous PDF pages" style="border-radius:18px"><figcaption>Continuous vertical PDF pages — prefetched full-resolution neighbours, side scrubber, crisp active page</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/stress.png" alt="Stress demo" style="border-radius:18px"><figcaption>2,500 strokes on one page through the tiled ink cache</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/live.png" alt="Live wet stroke" style="border-radius:18px"><figcaption>Wet stroke: memoized head + live tail + fading predicted tip</figcaption></figure>
-  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/folder.png" alt="Folder chooser" style="border-radius:18px"><figcaption>First-run folder chooser for Syncthing users</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/folder.png" alt="Folder chooser" style="border-radius:18px"><figcaption>First-run Notes folder chooser</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/settings.png" alt="Settings" style="border-radius:18px"><figcaption>Settings — Notes folder, updates and website</figcaption></figure>
 </div>
 
 ## Download
@@ -64,7 +65,20 @@ features:
 
 ## Status
 
-v__VERSION__ smooths out the editor after the async PDF changes:
+v__VERSION__ is a big library and editor upgrade:
+
+- **Notewise-inspired home:** search, folder cards, a responsive grid of real cached first-page
+  note thumbnails, ••• action sheets, and a Settings sheet replacing the footer. Create, rename,
+  recolour or delete folders, move notes between them, and rename or delete notebooks.
+- **Cached thumbnails + page manager:** shared Blood code renders paper/PDF thumbnails and caches
+  them under `~/.cache/bloodnotes/thumbs` on Linux or app-private storage on Android. Tap the
+  page indicator for a Pages sheet to jump, rename or delete pages (including PDF pages with
+  stable mapping); 100+ page indicators grow instead of truncating.
+- **Full-resolution neighbours + polish:** while the PDF worker is idle, up to two adjacent pages
+  are prefetched at up to 2048 px (LRU 2); hiding chrome on Android enters immersive fullscreen;
+  the page scrubber fills the available height and fades after 2.5 s. 48 host tests pass.
+
+v0.9.0 smoothed out the editor after the async PDF changes:
 
 - **Stable async PDFs:** uploaded viewport textures are matched against the notebook, page and
   camera. A previous page's texture is never stretched across the stage, and a same-page texture

@@ -46,9 +46,13 @@ pub struct Page {
     /// Runtime-only content revision for low-res page-preview caches (never serialized).
     pub rev: u64 = 0u64
     /// Paper template override for pages without a PDF (`PAGE_TEMPLATE_INHERIT` uses
-    /// `Notebook.template`). PDF-backed pages are always the first `Notebook.pdf_pages`
-    /// pages and draw their PDF page instead of a paper template.
+    /// `Notebook.template`). PDF-backed pages ignore the paper template.
     pub template: u8 = PAGE_TEMPLATE_INHERIT
+    /// Optional outline/display title for this page (persisted in `PageData`).
+    pub title: str = ""
+    /// PDF page index backing this page, or -1 for a paper page. Kept separately from the
+    /// notebook page index so PDF pages can be deleted or reordered without breaking export.
+    pub pdf_ix: i32 = -1
 }
 
 /// Page payload stored as its own compressed archive entry.
@@ -56,6 +60,7 @@ pub struct Page {
 pub struct PageData {
     pub strokes: Vec<Stroke> = []
     pub template: u8 = PAGE_TEMPLATE_INHERIT
+    pub title: str = ""
 }
 
 /// A notebook can be paper-only or backed by an imported PDF (`pdf_pages > 0`); its pages
@@ -79,6 +84,31 @@ pub struct Notebook {
     pub pdf_embedded: bool = false
     /// Persisted page layout choice (0 single, 1 vertical, 2 horizontal; 255 = auto default).
     pub layout: u8 = 255u8
+    /// Library folder id (0 = root). Runtime-only; persisted in `library.json`.
+    pub folder: u64 = 0u64
+}
+
+/// A library folder shown on the home screen. Stored in `library.json` beside the notes.
+@derive(std.Json)
+pub struct FolderInfo {
+    pub id: u64 = 0u64
+    pub name: str = ""
+    pub color: u32 = 0u32
+}
+
+/// Notebook-to-folder assignment stored in `library.json`.
+@derive(std.Json, Copy)
+pub struct NotebookFolder {
+    pub id: u64 = 0u64
+    pub folder: u64 = 0u64
+}
+
+/// Shared library index persisted as `library.json` in the notes folder.
+@derive(std.Json)
+pub struct LibraryIndex {
+    pub format: u32 = 1u32
+    pub folders: Vec<FolderInfo> = []
+    pub notebook_folders: Vec<NotebookFolder> = []
 }
 
 @derive(std.Json)
@@ -86,6 +116,8 @@ pub struct Doc {
     pub notebooks: Vec<Notebook> = []
     pub next_id: u64 = 1u64
     pub last_open: u64 = 0u64
+    pub folders: Vec<FolderInfo> = []
+    pub next_folder_id: u64 = 1u64
 }
 
 pub fn template_name(t: u8) -> str {
@@ -155,7 +187,8 @@ pub fn add_library_notebook(mut doc: Doc, move nb: Notebook, file: str) {
 /// True when page `pi` of `nb` is backed by a page of the imported PDF. PDF pages are
 /// always the leading `pdf_pages` pages; paper pages added later follow them with a template.
 pub fn page_has_pdf(nb: Notebook, pi: u64) -> bool {
-    nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64 && pi < nb.pdf_pages.to_u64()
+    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 || pi >= nb.pages.len() { return false }
+    nb.pages[pi].pdf_ix >= 0i32
 }
 
 /// Effective paper template for a page: its explicit override or the notebook template.
@@ -216,9 +249,12 @@ pub fn add_notebook(mut doc: Doc, template: u8, now_ns: u64) -> u64 {
 /// leading `pdf_pages` pages keep matching their PDF page indices.
 pub fn add_page(mut nb: Notebook, after_ix: u64, now_ns: u64) -> u64 {
     let is_pdf = nb.pdf_pages > 0u32
-    let at = if is_pdf { nb.pages.len() } else { std.num.min<u64>(after_ix + 1u64, nb.pages.len()) }
+    let has_unloaded = for i in 0..nb.pages.len() {
+        if !nb.pages[i].loaded { break true }
+    } else { false }
+    let at = if is_pdf || has_unloaded { nb.pages.len() } else { std.num.min<u64>(after_ix + 1u64, nb.pages.len()) }
     let template = if is_pdf { TEMPLATE_RULED } else { PAGE_TEMPLATE_INHERIT }
-    nb.pages.push(Page { template })
+    nb.pages.push(Page { template, pdf_ix: -1i32 })
     let n = nb.pages.len()
     let i = n - 1u64
     while i > at {
@@ -279,8 +315,8 @@ pub fn add_pdf_notebook(mut doc: Doc, pdf_file: str, page_count: u32, pw: f32, p
     let pages: Vec<Page> = []
     let n = std.num.min<u64>(page_count.to_u64(), 400u64)
     let i = 0u64
-    while i < n { pages.push(Page {}); i += 1u64 }
-    if pages.len() == 0u64 { pages.push(Page {}) }
+    while i < n { pages.push(Page { pdf_ix: i.to_i32() }); i += 1u64 }
+    if pages.len() == 0u64 { pages.push(Page { pdf_ix: 0i32 }) }
     let pdf_page_n = pages.len().to_u32()
     let w = if pw >= 50.0 && pw <= 10000.0 && std.f32.is_finite(pw) { pw } else { PAGE_W }
     let h = if ph >= 50.0 && ph <= 10000.0 && std.f32.is_finite(ph) { ph } else { PAGE_H }
@@ -300,6 +336,98 @@ pub fn add_pdf_notebook(mut doc: Doc, pdf_file: str, page_count: u32, pw: f32, p
     }
     doc.notebooks.push(move nb)
     id
+}
+
+// --- library folders (library.json) ---------------------------------------
+
+pub fn folder_index(doc: Doc, id: u64) -> Option<u64> {
+    if id == 0u64 { return .None }
+    for i in 0..doc.folders.len() {
+        if doc.folders[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn folder_name(doc: Doc, id: u64) -> str {
+    if id == 0u64 { return "All notes" }
+    if folder_index(doc, id) is .Some(i) { return doc.folders[i].name.clone() }
+    "Notes"
+}
+
+pub fn folder_note_count(doc: Doc, id: u64) -> u64 {
+    let n = 0u64
+    for i in 0..doc.notebooks.len() {
+        if doc.notebooks[i].folder == id { n += 1u64 }
+    }
+    n
+}
+
+/// Adds a folder and returns its id.
+pub fn add_folder(mut doc: Doc, name: str, color: u32) -> u64 {
+    let id = std.num.max<u64>(doc.next_folder_id, 1u64)
+    doc.next_folder_id = id + 1u64
+    doc.folders.push(FolderInfo { id, name: name.clone(), color })
+    id
+}
+
+/// Removes a folder and moves its notebooks back to the root.
+pub fn remove_folder(mut doc: Doc, id: u64) -> bool {
+    if id == 0u64 { return false }
+    for i in 0..doc.folders.len() {
+        if doc.folders[i].id == id {
+            let _ = doc.folders.remove(i) ?? FolderInfo {}
+            for j in 0..doc.notebooks.len() {
+                if doc.notebooks[j].folder == id { doc.notebooks[j].folder = 0u64 }
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Applies a parsed `library.json` to a freshly scanned document. Unknown folder ids fall back
+/// to the root; surviving notebook ids keep their assignment.
+pub fn apply_library_index(mut doc: Doc, index: LibraryIndex) {
+    doc.folders.clear()
+    doc.next_folder_id = 1u64
+    for i in 0..index.folders.len() {
+        let f = index.folders[i]
+        if f.id == 0u64 || folder_index(doc, f.id) is .Some(_) { continue }
+        let nm = std.text.trim(f.name)
+        let name = if nm.len() > 0u64 { nm.clone() } else { "Folder" }
+        doc.folders.push(FolderInfo { id: f.id, name, color: f.color })
+        if f.id >= doc.next_folder_id { doc.next_folder_id = f.id + 1u64 }
+    }
+    for i in 0..doc.notebooks.len() { doc.notebooks[i].folder = 0u64 }
+    for i in 0..index.notebook_folders.len() {
+        let nf = index.notebook_folders[i]
+        if folder_index(doc, nf.folder) is .None { continue }
+        if notebook_index(doc, nf.id) is .Some(ni) { doc.notebooks[ni].folder = nf.folder }
+    }
+}
+
+pub fn library_index_from_doc(doc: Doc) -> LibraryIndex {
+    let folders: Vec<FolderInfo> = []
+    for i in 0..doc.folders.len() { folders.push(doc.folders[i].clone()) }
+    let maps: Vec<NotebookFolder> = []
+    for i in 0..doc.notebooks.len() {
+        let nb = doc.notebooks[i]
+        if nb.folder != 0u64 && folder_index(doc, nb.folder) is .Some(_) {
+            maps.push(NotebookFolder { id: nb.id, folder: nb.folder })
+        }
+    }
+    LibraryIndex { folders, notebook_folders: maps }
+}
+
+pub fn library_index_json(doc: Doc) -> str {
+    std.json.encode(library_index_from_doc(doc))
+}
+
+pub fn library_index_from_json(text: str) -> Option<LibraryIndex> {
+    if std.text.trim(text).len() == 0u64 { return .None }
+    let idx: LibraryIndex = std.json.decode<LibraryIndex>(text) ?? return .None
+    if idx.format != 1u32 { return .None }
+    .Some(move idx)
 }
 
 /// File name for an exported annotated PDF written next to its notebook.

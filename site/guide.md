@@ -4,26 +4,35 @@
 
 1. **Pick a notes folder.** On Android the first screen asks for a folder using the system
    document picker. Choose a folder in shared storage — for Syncthing, use your synced folder.
-   Linux defaults to `~/Bloodnotes` (override with `--folder DIR`).
-2. **Create or import.** Tap **+** to open the menu: **Handwritten note** opens the template picker
-   (Blank, Ruled, Grid or Dots); **Import PDF** imports a PDF, with a **Link file / Embed in note**
-   choice underneath (embedded PDFs are stored inside the `.bnote` archive; linked PDFs stay
-   ordinary files in the folder). A notebook opens and is saved as `<slug>-<id>.bnote`.
+   Linux defaults to `~/Notes` (or `~/Bloodnotes` if that legacy folder already exists; override
+   with `--folder DIR`).
+2. **Create or import.** The home screen has search, folder cards and a grid of real rendered
+   note thumbnails; tap **•••** on a note for Rename / Move to folder / Delete, or on a folder
+   to rename/delete it. Tap the **gear** for Settings (Notes folder, check for updates, website).
+   Tap **+** for **New note** (opens the Blank / Ruled / Grid / Dots template picker), **New
+   folder**, or **Import PDF** (with a **Link file / Embed in note** choice underneath; embedded
+   PDFs live inside the `.bnote` archive, linked PDFs stay ordinary files in the folder).
+   Folders and membership persist in `library.json` beside the notes; thumbnails are cached
+   under `~/.cache/bloodnotes/thumbs` on Linux or app-private storage on Android. A notebook
+   opens and is saved as `<slug>-<id>.bnote`.
 3. **Write and navigate.** Pen and highlighter have their own palettes and three sizes. Pen
    width follows stylus pressure and each stroke is drawn as a smooth filled ribbon; the eraser
    removes whole strokes. Undo/redo keeps 40 steps per page. The top page pill changes pages,
    adds a page and cycles the layout: **Single page → Vertical stack → Horizontal side by side**
-   (PDFs default to vertical; the choice is saved in notebook metadata). The zoom pill (50–3200%;
-   tap the percentage to fit) is transient: it sits above the bottom colour bar on the right,
-   appears after an actual scroll or zoom (drag, fling, pinch, page jump or scrubber), and fades
-   out 1.2 s after activity stops. On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` /
-   `-` / `0` to zoom in, out or fit. Drag with a finger on Android, or a mouse on desktop, to pan
+   (PDFs default to vertical; the choice is saved in notebook metadata). Tapping the page
+   number opens the **Pages** sheet to jump to a page, rename it, delete it (PDF pages keep a
+   stable PDF-page mapping; the original PDF file is untouched) or add a page; the indicator
+   grows for 100+ page notebooks. The zoom pill (50–3200%; tap the percentage to fit) is
+   transient: it sits above the bottom colour bar on the right, appears after an actual scroll
+   or zoom (drag, fling, pinch, page jump or scrubber), and fades out 1.2 s after activity stops.
+   On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit. Drag with a finger on Android, or a mouse on desktop, to pan
    when zoomed; with a stylus, drag on paper to write. Committed ink is cached in tiles, so pages
    packed with handwriting and scribble fills stay responsive.
    In continuous layouts just scroll to the next page; the page nearest the centre becomes active
    and crisp, neighbours show low-res previews, and pressing a stylus on any visible page writes
-   on that page. A draggable pill on the right edge scrubs absolute page position (top = first
-   page, bottom = last) and settles the active page on release. Flick and lift a finger to fling
+   on that page. A full-height draggable pill on the right edge scrubs absolute page position
+   (top = first page, bottom = last), settles the active page on release, and fades out 2.5 s
+   after scroll/zoom activity. Flick and lift a finger to fling
    with inertia — single-finger and two-finger pans both coast, stop at the strip edges, and
    cancel as soon as you touch again. Holding still before lifting does not fling; reduce-motion
    disables inertia.
@@ -32,7 +41,8 @@
    tooltip describing the current mode. In draw mode one finger draws or erases while two
    fingers still pan and zoom. A single finger tap in the editor hides or shows all UI chrome; in
    draw mode a still finger tap cancels the pending stroke and toggles chrome without leaving a
-   dot. Stylus taps always draw or erase.
+   dot. On Android hiding chrome also enters immersive fullscreen and hides the status and
+   navigation bars. Stylus taps always draw or erase.
 4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
    zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
@@ -45,13 +55,16 @@
    camera is older than the view), so a previous page's texture never flashes across the stage
    during zoom or scroll. Continuous layouts draw non-active visible pages from cached 800 px PDF
    thumbnails and 512 px ink previews (LRU bounded) so pages remain readable while scrolling; the
-   active page gets the crisp viewport texture and full-resolution tiles.
+   active page gets the crisp viewport texture and full-resolution tiles. When the active page
+  has settled and the background worker is idle, up to two adjacent/visible PDF pages are
+  prefetched as full-page high-resolution textures (max 2048 px, LRU 2) so scrolling reveals
+  crisp neighbours instead of only low-res previews.
    Adding a page with **+** in a PDF notebook appends a ruled paper page after the PDF pages
    (PDF pages keep their exact PDF page indices); write on it like any paper page. Tap the share
    icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the original text
    and links are kept, every stroke is added as real PDF paths, and added paper pages become new
    PDF pages with their ink.
-5. **Sync.** On Linux point `--folder` (or `~/Bloodnotes` through a symlink) at the same
+5. **Sync.** On Linux point `--folder` (or `~/Notes` through a symlink) at the same
    Syncthing folder you picked on Android. Opening the library on Android reloads the folder from
    disk, so changes synced from your desktop appear there.
 

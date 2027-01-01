@@ -8,7 +8,7 @@ Handwritten notes that live in **plain files you own**, for Android and Linux, w
 Every notebook is one `<slug>-<id>.bnote` ZIP archive inside a folder you pick; every imported
 PDF is a linked ordinary `.pdf` beside it or embedded inside the archive. On Android the folder
 is chosen with the system document picker (storage access framework); on Linux it is a normal
-directory (default `~/Bloodnotes`). Point both at a Syncthing folder and your notes sync between
+directory (default `~/Notes`, or `~/Bloodnotes` if that folder already exists). Point both at a Syncthing folder and your notes sync between
 tablet and desktop without an account or a cloud. Ink is stored as vector strokes, so it stays
 sharp at every zoom level; PDF pages are rendered from the original vector PDF (PDFium) and
 exported as a copy of the original PDF with ink added as real vector path objects.
@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.9.0, arm64-v8a, Android 9+)** | [bloodnotes-0.9.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.9.0.apk) |
-| **Linux bundle (v0.9.0, x86_64)** | [bloodnotes-0.9.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.9.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.10.0, arm64-v8a, Android 9+)** | [bloodnotes-0.10.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.10.0.apk) |
+| **Linux bundle (v0.10.0, x86_64)** | [bloodnotes-0.10.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.10.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,37 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.9.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.10.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.9.0 — stable async PDFs, transient zoom pill, page scrubber, finger draw mode and tap-to-hide chrome.**
+> **Status: v0.10.0 — Notewise-inspired library with folders and real cached note thumbnails, page manager, idle hi-res PDF neighbours, fullscreen chrome hiding.**
+> - **New library home.** A Notewise-style home with search, folder cards, a responsive grid of real
+>   rendered first-page note thumbnails, and ••• action sheets for notes and folders. The footer
+>   is replaced by a **Settings** sheet (Notes folder, update check, website, app version).
+> - **Folders and note management.** Create folders (with colours), rename/delete them, move notes
+>   between folders, and rename or delete notebooks. Folder metadata and membership live in
+>   `library.json` beside the `.bnote` files, so they travel with the notes folder. The default
+>   Android label is now **Notes folder** (no hardcoded “Syncthing folder”).
+> - **Cached note thumbnails.** First-page thumbnails are rendered in shared Blood code (paper
+>   template + vector ink; PDFium page + ink overlay) and cached as compact `.bt` files:
+>   `~/.cache/bloodnotes/thumbs/` on Linux and app-private `thumbs/` on Android. Cache entries are
+>   keyed by the notebook revision so edits refresh them automatically.
+> - **Page manager.** Tap the page indicator to open a Pages sheet: jump to a page, rename any
+>   page, delete pages (including PDF pages, with a persisted page→PDF-index mapping so remaining
+>   pages and export stay aligned), or add a page. The page indicator now grows with the number
+>   of digits instead of truncating with “…” on 100+ page notebooks.
+> - **Idle full-resolution PDF neighbours.** When the active viewport has settled and the
+>   background worker is idle, up to two adjacent/visible PDF pages are prefetched as full-page
+>   textures (up to 2048 px on the long side, one job at a time, LRU bounded to two pages). These
+>   replace the 800 px previews on neighbouring pages while scrolling; the cache is released when
+>   leaving the editor or changing zoom/page identity.
+> - **Editor polish.** Hiding the chrome on Android now enters immersive fullscreen, hiding the
+>   status/navigation bars until chrome returns. The right-edge page scrubber fills the available
+>   height and fades out 2.5 s after scroll/zoom activity like the zoom pill.
+> - 48 pure-Blood tests, lint/dead-code clean, 27 Lucide icons bundled.
+>
+> **v0.9.0 — stable async PDFs, transient zoom pill, page scrubber, finger draw mode and tap-to-hide chrome.**
 > - **No PDF flicker after zoom/scroll.** Uploaded PDF viewport textures are matched against the
 >   exact notebook, page and camera (zoom, pan, viewport, DPR, layout). A previous page's texture
 >   is never stretched across the stage; a same-page texture from an older camera is transformed
@@ -224,7 +250,7 @@ binary, so keep the folder together).
 ## Screenshots
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/home.png" width="30%" alt="Library screen with three sample notebooks, version link and update check">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/home.png" width="30%" alt="Notewise-inspired Notes library with search, folders and rendered note thumbnails">
   &nbsp;
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/editor.png" width="30%" alt="Editor: ruled page with variable-width ribbon ink and highlighter, color and size options, toolbar">
   &nbsp;
@@ -233,20 +259,22 @@ binary, so keep the folder together).
 <p align="center">
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pdf.png" width="30%" alt="Annotated PDF: highlighter and pen ink over a lecture PDF, exported banner">
   &nbsp;
-  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/plus.png" width="30%" alt="Plus menu: Handwritten note, Import PDF, Link file / Embed in note">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/plus.png" width="30%" alt="Plus menu: New note, New folder, Import PDF, Link file / Embed in note">
   &nbsp;
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/stress.png" width="30%" alt="Stress demo: 2,500 strokes rendered through the tiled ink cache">
 </p>
 <p align="center">
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/live.png" width="30%" alt="Live wet stroke with split head/tail and fading predicted tail">
   &nbsp;
-  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pages.png" width="30%" alt="Continuous PDF pages stacked vertically with neighbour previews and active-page ink">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pages.png" width="30%" alt="Continuous PDF pages stacked vertically with full-resolution neighbour pages, side scrubber and active-page ink">
   &nbsp;
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/templates.png" width="23%" alt="Template picker: Blank, Ruled, Grid, Dots">
   &nbsp;
-  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/folder.png" width="23%" alt="First-run folder chooser explaining plain .bnote files and Syncthing">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/folder.png" width="23%" alt="First-run Notes folder chooser explaining plain .bnote files">
   &nbsp;
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/highlight.png" width="23%" alt="Highlighter selected with its own palette and sizes">
+  &nbsp;
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/settings.png" width="23%" alt="Settings sheet: Notes folder, update check, website and version">
 </p>
 
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
@@ -254,10 +282,13 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.9.0
+## What works in v0.10.0
 
-- **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
-  state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
+- **Library, folders and thumbnails.** A Notewise-inspired home with search, folder cards (create,
+  rename, recolour, delete, move notes into), a responsive grid of rendered first-page note
+  thumbnails (cached per platform, invalidated by notebook revision), ••• note/folder action
+  sheets, rename/delete notes, and a Settings sheet for the Notes folder, updates and website.
+  Template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
   Single / Vertical / Horizontal page layouts (PDFs default to vertical continuous; layout choice
   persists per notebook).
 - **Vector ink.** Pen and highlighter strokes store sampled points with pressure; eraser removes
@@ -266,12 +297,17 @@ refreshed only for major visual releases, not for every app release.
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
   The zoom pill is transient: it appears above the bottom bar after scroll/zoom activity and
   fades out 1.2 s after the last pan, fling, pinch or navigation. Desktop zooms with Ctrl/Cmd +
-  wheel or Ctrl/Cmd + `=` / `-` / `0`.
+  wheel or Ctrl/Cmd + `=` / `-` / `0`. The page pill number opens the page manager (jump,
+  rename, delete, add); 100+ page notebooks grow the indicator instead of truncating it.
 - **Touch modes and chrome.** The hand/pencil icon at the right of the bottom toolbar toggles
   finger scrolling (default) and finger drawing/erasing; holding it shows a tooltip. In draw
-  mode two fingers still pan and zoom. A single finger tap toggles all editor chrome; a finger
-  tap in draw mode cancels the pending stroke instead of leaving a dot. Continuous layouts get a
-  draggable right-edge page scrubber (top = first page, bottom = last).
+  mode two fingers still pan and zoom. A single finger tap toggles all editor chrome; on Android
+  hiding chrome also enters immersive fullscreen (status and navigation bars hidden). A finger
+  tap in draw mode cancels the pending stroke instead of leaving a dot. Continuous layouts get
+  a full-height right-edge page scrubber (top = first page, bottom = last) that fades out 2.5 s
+  after activity. The page indicator opens a **Pages** sheet for jumping to, renaming and
+  deleting pages (paper or PDF, with stable PDF page mapping) and grows for 100+ pages instead
+  of truncating.
 - **Stylus support.** On Android the patched host forwards `MotionEvent` pressure/tool type,
   consumes every coalesced historical sample in time order, pressure changes pen width, the
   stylus eraser button erases, and a stylus landing while a finger/palm is down cancels the
@@ -279,10 +315,13 @@ refreshed only for major visual releases, not for every app release.
   according to the bottom-bar mode toggle; stylus input always draws/erases. Desktop uses a
   constant 0.55 pressure.
 - **Plain-file storage v2 and Syncthing.** One `.bnote` ZIP archive per notebook in the chosen
-  folder: `notebook.json` metadata, one DEFLATE-compressed `pages/NNNNN.ink` per page, optional
-  `embedded.pdf`. Opening the library inflates metadata only; opening a page inflates that page
-  only; saving keeps untouched compressed entries byte-for-byte and rewrites metadata + loaded
-  pages. Android writes through the persisted SAF tree permission; Linux writes atomically.
+  folder: `notebook.json` metadata, one DEFLATE-compressed `pages/NNNNN.ink` per page (including
+  optional page title), optional `embedded.pdf`, plus a shared `library.json` for folder
+  definitions and notebook→folder assignments. Opening the library inflates metadata only;
+  opening a page inflates that page only; saving keeps untouched compressed entries
+  byte-for-byte and rewrites metadata + loaded pages. Home thumbnails are cached outside the
+  notes folder (Linux `~/.cache/bloodnotes/thumbs`, Android app-private `thumbs/`) so they do
+  not sync or clutter the folder. Android writes through the persisted SAF tree permission; Linux writes atomically.
   Opening the library reloads the folder, so edits synced from another device appear.
 - **PDF notebooks.** Every `.pdf` in the notes folder that no notebook references yet becomes a
   PDF-backed notebook (one ink page per PDF page) whose logical page size matches the PDF's
@@ -298,7 +337,10 @@ refreshed only for major visual releases, not for every app release.
   resolution. Because rendering is asynchronous, only the current page's viewport texture is
   drawn (transformed while its camera is older than the view) and a previous page's texture is
   never stretched across the stage, so zooming or scrolling does not flash the wrong page.
-  Cached PDFium document/page handles are reused. **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original
+  Cached PDFium document/page handles are reused. When the active view and background worker
+  are idle, up to two adjacent/visible PDF pages are prefetched as full-page high-resolution
+  textures (max 2048 px, LRU 2) so neighbouring pages stay crisp while scrolling without
+  blocking interactive work. **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original
   PDF plus every stroke as real PDF path objects (pressure widths for pen, translucent Multiply
   highlighter), so text stays selectable and links survive. Exported `*-annotated.pdf` files are
   not auto-imported as notebooks.
@@ -402,7 +444,8 @@ predictor; and the eraser is whole-stroke (stale tiles rebuild on release, not p
   example one Syncthing manages). The app keeps read/write permission across restarts.
   `Change` in the library footer opens the picker again; returning home reloads the folder.
   Dropping a `.pdf` into the folder creates a PDF notebook on the next library reload.
-- Linux: `~/Bloodnotes` by default, or `--folder DIR`.
+- Linux: `~/Notes` by default (`~/Bloodnotes` is used when that legacy folder already exists),
+  or `--folder DIR`.
 - File names are readable slugs plus the notebook id (`lecture-notes-1.bnote`). A `.bnote` file
   copied twice is repaired on load (the duplicate gets a fresh id).
 - Sync semantics are last-writer-wins per file, as with any file sync. Don't edit the same
@@ -466,10 +509,11 @@ gesture (preview tiles + catch-up) without a touch screen.
 
 ```
 core/                 bncore — pure Blood model, state, ink, UI, demos, agent, tests
-  model.blood         Page/Stroke/Notebook/Doc, templates, palettes, library helpers
+  model.blood         Page/Stroke/Notebook/Doc, folders, library.json model, templates, palettes
   archive.blood       v2 .bnote ZIP, lazy page inflate helpers, PDF import archive helper
   state.blood         domain state structs (view/input/history/pdf/ink/host/update) + helpers
-  layout.blood        fit/zoom/pan geometry, continuous layout scroll, limits
+  layout.blood        fit/zoom/pan geometry, continuous layout scroll, side-scrubber mapping, limits
+  thumbs.blood        shared note-thumbnail geometry, RGBA cache encoding, paper+ink rasterizer
   updater.blood       release tag parsing/comparison
   edit/
     update.blood      Msg dispatcher: tools, ink capture/erase, undo/redo, pages, layout
@@ -492,17 +536,20 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    43 host tests
+  core_tests.blood    48 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
 hostkit/              bnhost — shared host runtime: async PDF request/poll/upload state,
-                      low-res gesture sheet, continuous page thumbnails and PDF export prep
+                      low-res gesture sheet, continuous thumbs, idle hi-res neighbour prefetch,
+                      shared note-thumbnail builder and PDF export prep; thumbs.blood owns the
+                      library-thumbnail upload/cache pipeline
 app/                  bn_android — NativeActivity cdylib
   main.blood          AndroidApp.h exports, folder/PDF load + save, updater bridge, event loop
   android/host/       vendored Blood 0.0.30 C23 host + local patches (HOST_PATCH.md)
   android/java/       UpdateBridge/UpdateReceiver (copied from Set) and StorageBridge/
-                      BloodnotesActivity (SAF folder/PDF picker, .bnote/.pdf read/write)
+                      BloodnotesActivity (SAF folder/PDF picker, .bnote/.pdf/.json read/write,
+                      delete note)
 linux/                bn_linux — desktop window, folder/PDF load + save, agent CLI, headless
 site/                 VitePress website
 tools/icons/          build-time Lucide → base64 alpha masks (pkg/svg)
@@ -550,7 +597,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 43 tests
+blood test                                   # 48 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)

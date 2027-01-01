@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.9.0"
+pub const APP_VERSION: str = "0.10.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -32,7 +32,21 @@ pub const TOOLKIND_UNKNOWN: u8 = 0u8
 pub const TOOLKIND_FINGER: u8 = 1u8
 pub const TOOLKIND_ERASER: u8 = 4u8
 
-@derive(Copy, Show)
+/// Home-screen and editor overlays share one overlay slot.
+pub const OVERLAY_NONE: u64 = 0u64
+pub const OVERLAY_SETTINGS: u64 = 1u64
+pub const OVERLAY_NOTE_MENU: u64 = 2u64
+pub const OVERLAY_FOLDER_MENU: u64 = 3u64
+pub const OVERLAY_RENAME_NOTE: u64 = 4u64
+pub const OVERLAY_MOVE_NOTE: u64 = 5u64
+pub const OVERLAY_DELETE_NOTE: u64 = 6u64
+pub const OVERLAY_NEW_FOLDER: u64 = 7u64
+pub const OVERLAY_RENAME_FOLDER: u64 = 8u64
+pub const OVERLAY_DELETE_FOLDER: u64 = 9u64
+pub const OVERLAY_RENAME_PAGE: u64 = 10u64
+pub const OVERLAY_DELETE_PAGE: u64 = 11u64
+
+@derive(Show)
 pub enum Msg {
     NewNotebook
     CreateNotebook(u8)
@@ -79,6 +93,36 @@ pub enum Msg {
     ScrollDragEnd
     ZoomHintTick
     PressAt { page: u64, mode: u8, x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
+    // --- library / home / folders -------------------------------------------
+    SetSearchText(str)
+    OpenFolder(u64)
+    LeaveFolder
+    OpenSettings
+    CloseOverlay
+    OpenNoteMenu(u64)
+    OpenFolderMenu(u64)
+    OpenRenameNote(u64)
+    OpenMoveNote(u64)
+    OpenDeleteNote(u64)
+    OpenNewFolder
+    OpenRenameFolder(u64)
+    OpenDeleteFolder(u64)
+    ChooseFolderColor(u64)
+    SetDialogText(str)
+    CreateFolder
+    SaveFolderName
+    ConfirmDeleteFolder
+    SaveNoteTitle
+    ConfirmDeleteNote
+    MoveNoteTo(u64)
+    // --- page manager / rename / delete -------------------------------------
+    OpenPageManager
+    ClosePageManager
+    GoToPage(u64)
+    OpenRenamePage(u64)
+    OpenDeletePage(u64)
+    SavePageTitle
+    ConfirmDeletePage
 }
 
 /// Full-page low-res PDF preview for a visible non-active page in continuous layout.
@@ -89,6 +133,28 @@ pub struct PdfThumb {
     pub w: u32 = 0u32
     pub h: u32 = 0u32
     pub last_used: u64 = 0u64
+}
+
+/// Full-page high-resolution texture prefetched for an adjacent/visible PDF page while the
+/// background worker is idle (bounded LRU of two pages).
+@derive(Copy)
+pub struct PdfHiPage {
+    pub page_ix: u64 = 0u64
+    pub image: u32 = 0u32
+    pub w: u32 = 0u32
+    pub h: u32 = 0u32
+    pub tried_w: u32 = 0u32
+    pub tried_h: u32 = 0u32
+    pub last_used: u64 = 0u64
+}
+
+/// One in-flight idle-prefetch high-resolution PDF page request.
+@derive(Copy)
+pub struct PdfHiPending {
+    pub page_ix: u64 = 0u64
+    pub req: u64 = 0u64
+    pub w: u32 = 0u32
+    pub h: u32 = 0u32
 }
 
 /// One timestamped camera position during a pan gesture (used for velocity estimation).
@@ -197,6 +263,9 @@ pub struct PdfCamera {
     pub ah: f32 = 0.0
     pub dpr: f32 = 0.0
     pub layout: u8 = 255u8
+    /// Bumped when page structure changes (delete/reorder) so in-flight renders of the old
+    /// page occupy no position can never be mistaken for the new page at the same index.
+    pub epoch: u64 = 0u64
 }
 
 /// One in-flight background PDF thumbnail request.
@@ -215,6 +284,8 @@ pub struct PdfState {
     pub g0_scale: f32 = 0.0
     pub g0_x: f32 = 0.0
     pub g0_y: f32 = 0.0
+    /// Incremented whenever page identities change; part of the camera signature.
+    pub page_epoch: u64 = 0u64
     /// Background PDF worker document generation (0 = none) and the notebook/PDF it belongs to.
     pub worker_gen: u64 = 0u64
     pub doc_file: str = ""
@@ -237,6 +308,13 @@ pub struct PdfState {
     pub thumbs_tick: u64 = 0u64
     /// In-flight background PDF thumbnail requests.
     pub thumb_reqs: Vec<PdfThumbPending> = []
+    /// Bounded full-resolution neighbor-page prefetch cache (only while idle/settled).
+    pub hi_pages: Vec<PdfHiPage> = []
+    pub hi_reqs: Vec<PdfHiPending> = []
+    pub hi_nb: u64 = 0u64
+    pub hi_file: str = ""
+    pub hi_epoch: u64 = 0u64
+    pub hi_tick: u64 = 0u64
 }
 
 /// Dry-ink runtime: revisions, incremental append metadata, tile grid and ink previews.
@@ -301,6 +379,14 @@ pub struct HostState {
     pub updater_dir: str = ""
     pub updater_api: str = ""
     pub open_url_requested: bool = false
+    /// UI mutated folder metadata (`library.json`); host should persist it.
+    pub library_dirty: bool = false
+    /// UI asked the host to delete `delete_file` (a `.bnote` archive) from the notes folder.
+    pub delete_requested: bool = false
+    pub delete_file: str = ""
+    pub delete_thumb_id: u64 = 0u64
+    /// UI is about to edit page structure/titles; host should inflate every lazy page first.
+    pub load_all_pages_requested: bool = false
 }
 
 /// Updater banner state and one-shot installer requests.
@@ -340,14 +426,26 @@ pub struct State {
     pub zoom_hint_visible: bool = false
     pub zoom_hint_until_ns: u64 = 0u64
     pub zoom_hint_tick_pending: bool = false
+    /// Transient right-edge scroll scrubber visibility after scroll/zoom activity.
+    pub side_hint_visible: bool = false
+    pub side_hint_until_ns: u64 = 0u64
     /// True while the finger-mode icon is held down (shows its descriptive tooltip).
     pub finger_tip_visible: bool = false
+    // --- home/library UI state ----------------------------------------------
+    pub home_folder: u64 = 0u64
+    pub search_text: str = ""
+    pub overlay: u64 = OVERLAY_NONE
+    pub overlay_id: u64 = 0u64
+    pub overlay_text: str = ""
+    pub overlay_color: u64 = 0u64
+    pub pages_open: bool = false
     // --- domain state -------------------------------------------------------
     pub view: ViewState = ViewState {}
     pub input: InputState = InputState {}
     pub history: HistoryState = HistoryState {}
     pub pdf: PdfState = PdfState {}
     pub ink: InkState = InkState {}
+    pub library: LibraryState = LibraryState {}
     pub host: HostState = HostState {}
     pub update: UpdateState = UpdateState {}
 }
@@ -394,6 +492,16 @@ pub fn State.pdf_page_active(s: State) -> bool {
     page_has_pdf(s.doc.notebooks[ni], pi)
 }
 
+/// Cached high-resolution full-page texture for a non-active PDF page, if prefetched.
+pub fn State.pdf_hi_image(s: State, pi: u64) -> u32 {
+    if s.pdf.hi_epoch != s.pdf.page_epoch { return 0u32 }
+    for i in 0..s.pdf.hi_pages.len() {
+        let p = s.pdf.hi_pages[i]
+        if p.page_ix == pi && p.image != 0u32 { return p.image }
+    }
+    0u32
+}
+
 /// True when the uploaded PDF viewport texture was rendered for the current camera and the
 /// given notebook/page identity.
 pub fn State.pdf_view_current(s: State, nb_id: u64, pi: u64) -> bool {
@@ -402,6 +510,7 @@ pub fn State.pdf_view_current(s: State, nb_id: u64, pi: u64) -> bool {
     if sig.pan_x != s.view.pan_x || sig.pan_y != s.view.pan_y { return false }
     let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
     if sig.aw != s.view.width || sig.ah != s.view.height || sig.dpr != dpr { return false }
+    if sig.epoch != s.pdf.page_epoch { return false }
     sig.layout == s.view.page_layout
 }
 
@@ -432,7 +541,21 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.chrome_hidden = false
     s.zoom_hint_visible = false
     s.zoom_hint_until_ns = 0u64
+    s.side_hint_visible = false
+    s.side_hint_until_ns = 0u64
     s.finger_tip_visible = false
+    s.home_folder = 0u64
+    s.search_text = ""
+    s.overlay = OVERLAY_NONE
+    s.overlay_id = 0u64
+    s.overlay_text = ""
+    s.pages_open = false
+    s.library.thumbs.clear()
+    s.host.library_dirty = false
+    s.host.delete_requested = false
+    s.host.delete_file = ""
+    s.host.delete_thumb_id = 0u64
+    s.host.load_all_pages_requested = false
     s.host.save_requested = false
     s.host.save_id = 0u64
     s.host.dirty = false

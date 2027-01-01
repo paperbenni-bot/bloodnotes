@@ -55,7 +55,17 @@ fn page_pill(mut v: ui.View<Msg>, s: State, total: u64) {
         w: .Hug, h: .Fixed(38.0), style: st, align: .Center, gap: 0.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 }
     }) { mut v =>
         pill_button(mut v, s, "prev", ICON_CHEVRON_LEFT, s.page_ix > 0u64, Msg.PrevPage)
-        v.row("num_box", ui.Box { w: .Fixed(42.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+        let num_st = v.style(ui.Style {
+            bg: .Some(rgba(0xFFFFFF, 0.0))
+            hover_bg: .Some(COL_HOVER)
+            pressed_bg: .Some(COL_PRESSED)
+            radius: 10.0
+        })
+        v.row("num_box", ui.Box {
+            w: .Hug, h: .Fixed(28.0), align: .Center, justify: .Center, style: num_st,
+            pad: ui.Insets.xy(9.0, 0.0)
+        }) { mut v =>
+            v.on_click(Msg.OpenPageManager)
             v.text("num", "${s.page_ix + 1u64} / $total", num_style)
         }
         pill_button(mut v, s, "next", ICON_CHEVRON_RIGHT, s.page_ix + 1u64 < total, Msg.NextPage)
@@ -297,7 +307,7 @@ fn side_scroll_pill(mut v: ui.View<Msg>, s: State, area_h: f32) {
     let top_pad = editor_chrome_top(s) + 8.0
     let bottom_pad = editor_chrome_bottom(s) + 8.0
     let avail = std.num.max<f32>(80.0, area_h - top_pad - bottom_pad)
-    let track_h = std.num.min<f32>(avail, std.num.max<f32>(150.0, avail * 0.55))
+    let track_h = avail
     let progress = scroll_progress(s)
     let thumb_h = std.num.max<f32>(34.0, track_h * scroll_visible_fraction(s))
     let thumb_y = progress * (track_h - thumb_h)
@@ -307,8 +317,9 @@ fn side_scroll_pill(mut v: ui.View<Msg>, s: State, area_h: f32) {
         bg: .Some(if s.input.scroll_drag_active { rgba(0x4C5BF5, 0.72) } else { rgba(0x747987, 0.55) })
         radius: 4.0
     })
+    let wrap_st = v.style(ui.Style { fade_enter: true, fade_exit: true, animate: true })
     v.col("side_scroll_wrap", ui.Box {
-        w: .Fill, h: .Fill, align: .End, justify: .Center,
+        w: .Fill, h: .Fill, align: .End, justify: .Center, style: wrap_st,
         pad: ui.Insets { left: 0.0, top: top_pad, right: 4.0, bottom: bottom_pad }
     }) { mut v =>
         v.stack("side_scroll_track", ui.Box { w: .Fixed(26.0), h: .Fixed(track_h) }) { mut v =>
@@ -358,6 +369,129 @@ fn pdf_thumb_image(s: State, pi: u64) -> u32 {
         if s.pdf.thumbs[i].page_ix == pi && s.pdf.thumbs[i].image != 0u32 { return s.pdf.thumbs[i].image }
     }
     0u32
+}
+
+/// Best available full-page PDF preview for a non-active page: the idle high-resolution
+/// neighbor prefetch when ready, else the small cached thumbnail.
+fn pdf_page_preview_image(s: State, pi: u64) -> u32 {
+    let hi = s.pdf_hi_image(pi)
+    if hi != 0u32 { hi } else { pdf_thumb_image(s, pi) }
+}
+
+@derive(Copy, Eq)
+priv enum PageBtnKind { Rename, Delete, DeleteDisabled }
+
+fn page_small_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, kind: PageBtnKind, move msg: Msg) {
+    let danger = kind != .Rename
+    let enabled = kind != .DeleteDisabled
+    let st = v.style(ui.Style {
+        bg: .Some(if danger { COL_DANGER_SOFT } else { COL_CHIP_OFF })
+        hover_bg: .Some(if danger { COL_DANGER_SOFT } else { COL_HOVER })
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 15.0
+        opacity: if enabled { 1.0 } else { 0.28 }
+    })
+    v.row(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(icon, false))
+    }
+}
+
+fn pages_overlay(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let .Some((ni, _)) = s.page_slot() else { return }
+    let nb = s.doc.notebooks[ni]
+    let total = nb.pages.len()
+    scrim(mut v, "pages_scrim", Msg.ClosePageManager)
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 24.0
+        shadow_blur: 30.0
+        shadow_dy: 12.0
+        shadow_alpha: 0.18
+        pad: ui.Insets.all(12.0)
+    })
+    let w = std.num.min<f32>(430.0, vp.w - 24.0)
+    let h = std.num.min<f32>(640.0, vp.h - s.view.safe_top - s.view.safe_bottom - 40.0)
+    let title_st = v.style(text_style(font(19.0, ui.FACE_BOLD), COL_INK))
+    let sub_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_MUTED))
+    let num_st = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_INK))
+    let row_st = v.style(ui.Style { bg: .Some(COL_SURFACE), hover_bg: .Some(COL_MENU_HOVER), radius: 14.0 })
+    let chip_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 9.0 })
+    v.col("pages_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        pad: ui.Insets { left: 12.0, top: s.view.safe_top + 12.0, right: 12.0, bottom: s.view.safe_bottom + 12.0 }
+    }) { mut v =>
+        v.col("pages_card", ui.Box { w: .Fixed(w), h: .Fixed(h), style: card_st, gap: 8.0 }) { mut v =>
+            v.row("pages_head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 6.0, top: 4.0, right: 2.0, bottom: 2.0 } }) { mut v =>
+                v.col("page_titles", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("t", "Pages", title_st)
+                    v.text("s", "$total ${if total == 1u64 { "page" } else { "pages" }} · tap a page to jump there", sub_st)
+                }
+                v.row("close", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 16.0 }), align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.ClosePageManager)
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_X, false))
+                }
+            }
+            v.scroll("pages_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("pages_list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    for i in 0..total {
+                        let page = nb.pages[i]
+                        let is_pdf = page_has_pdf(nb, i)
+                        let default_label = if is_pdf { "PDF page ${page.pdf_ix + 1i32}" } else { template_name(page_template(nb, page)) }
+                        let ptitle = if page.title.len() > 0u64 { page.title.clone() } else { default_label.clone() }
+                        let type_label = if page.title.len() > 0u64 { default_label.clone() } else { "" }
+                        v.row("prow_$i", ui.Box {
+                            w: .Fill, h: .Fixed(52.0), style: row_st, align: .Center, gap: 6.0,
+                            pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }
+                        }) { mut v =>
+                            v.row("go", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, gap: 8.0 }) { mut v =>
+                                v.on_click(Msg.GoToPage(i))
+                                v.row("num_box", ui.Box { w: .Fixed(34.0), h: .Fixed(30.0), style: if i == s.page_ix { v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 10.0 }) } else { chip_st }, align: .Center, justify: .Center }) { mut v =>
+                                    v.text("n", "${i + 1u64}", num_st)
+                                }
+                                v.col("pt", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                                    v.text("t", ptitle, v.style(text_style(font(13.0, ui.FACE_SEMIBOLD), COL_INK)))
+                                    if type_label.len() > 0u64 {
+                                        v.text("ty", type_label, v.style(text_style(font(10.5, ui.FACE_MEDIUM), COL_MUTED)))
+                                    }
+                                }
+                                if i == s.page_ix {
+                                    v.text("cur", "Current", v.style(text_style(font(10.5, ui.FACE_SEMIBOLD), COL_ACCENT)))
+                                }
+                            }
+                            page_small_button(mut v, s, "ren_$i", ICON_PENCIL, PageBtnKind.Rename, Msg.OpenRenamePage(i))
+                            page_small_button(mut v, s, "del_$i", ICON_TRASH, if total > 1u64 { PageBtnKind.Delete } else { PageBtnKind.DeleteDisabled }, Msg.OpenDeletePage(i))
+                        }
+                    }
+                }
+            }
+            v.row("pages_foot", ui.Box {
+                w: .Fill, h: .Fixed(44.0), style: v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 13.0 }),
+                align: .Center, justify: .Center, gap: 6.0
+            }) { mut v =>
+                v.on_click(Msg.AddPage)
+                v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(ICON_PLUS, false))
+                v.text("t", "Add page", v.style(text_style(font(13.0, ui.FACE_BOLD), COL_ACCENT)))
+            }
+        }
+    }
+}
+
+fn page_dialog(mut v: ui.View<Msg>, s: State) {
+    if s.overlay == OVERLAY_RENAME_PAGE {
+        dialog_shell(mut v, s, "Rename page", Msg.CloseOverlay) { mut v, s =>
+            dialog_field(mut v, s, "Page name")
+            dialog_buttons(mut v, s, "Save", false, Msg.SavePageTitle)
+        }
+    } else if s.overlay == OVERLAY_DELETE_PAGE {
+        let n = s.overlay_id + 1u64
+        dialog_shell(mut v, s, "Delete page?", Msg.CloseOverlay) { mut v, s =>
+            let b_st = v.style(text_style(font(13.0, ui.FACE_REGULAR), COL_MUTED))
+            v.text_box("msg", "Page $n will be removed from this notebook. Ink on the page is lost; the original PDF file is never changed.", .Fill, .Hug, b_st)
+            dialog_buttons(mut v, s, "Delete", true, Msg.ConfirmDeletePage)
+        }
+    }
 }
 
 fn editor_screen(mut v: ui.View<Msg>, s: State) {
@@ -457,7 +591,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                             v.end_memo(move memo_g)
                         }
                     } else if continuous && pi != page_pi {
-                        let raw = pdf_thumb_image(s, pi)
+                        let raw = pdf_page_preview_image(s, pi)
                         if raw != 0u32 {
                             page_box(mut v, "pdf_thumb_$pi", pg, area_w, area_h) { mut v =>
                                 v.image("img", ui.Size { w: pg.w, h: pg.h }, ui.ImageId { raw })
@@ -471,7 +605,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             // for this page, else an already-cached thumbnail, else a clean white placeholder.
             if pdf_on && !crisp {
                 let lo_ok = s.pdf.lo_image != 0u32 && s.pdf.lo_id == active_nb_id && s.pdf.lo_page == page_pi
-                let fallback = if lo_ok { s.pdf.lo_image } else { pdf_thumb_image(s, page_pi) }
+                let fallback = if lo_ok { s.pdf.lo_image } else { pdf_page_preview_image(s, page_pi) }
                 if fallback != 0u32 {
                     page_box(mut v, "pdf_fallback", g, area_w, area_h) { mut v =>
                         v.image("img", ui.Size { w: g.w, h: g.h }, ui.ImageId { raw: fallback })
@@ -675,7 +809,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, Msg.ZoomReset)
         v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.ZoomReset)
         if !s.chrome_hidden {
-            if show_side_scroll(s) {
+            if show_side_scroll(s) && (s.side_hint_visible || s.input.scroll_drag_active) {
                 side_scroll_pill(mut v, s, area_h)
             }
             v.col("top_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
@@ -691,6 +825,12 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                 finger_tooltip_overlay(mut v, s)
             }
             banner_overlay(mut v, s)
+        }
+        if s.pages_open && !s.chrome_hidden {
+            pages_overlay(mut v, s)
+        }
+        if (s.overlay == OVERLAY_RENAME_PAGE || s.overlay == OVERLAY_DELETE_PAGE) && !s.chrome_hidden {
+            page_dialog(mut v, s)
         }
     }
 }

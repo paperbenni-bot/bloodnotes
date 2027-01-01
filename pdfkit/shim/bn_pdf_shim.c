@@ -401,6 +401,51 @@ static int bn_render_page_rgba(
     return 1;
 }
 
+// Synchronous full-page thumbnail render used for home/library thumbnails on cache misses.
+// Caller allocates `out_w * out_h * 4` bytes and passes the exact capacity; pixels are RGBA8
+// over white (full page, no transparent margins). Serialized by the same global PDFium mutex.
+uint64_t bn_pdf_render_page_rgba(
+    const uint8_t *data,
+    uint64_t len,
+    int32_t page_ix,
+    uint32_t out_w,
+    uint32_t out_h,
+    uint8_t *out,
+    uint64_t cap
+) {
+    if (data == NULL || len == 0u || out == NULL || out_w == 0u || out_h == 0u) return 0uLL;
+    uint64_t need = (uint64_t)out_w * (uint64_t)out_h * 4uLL;
+    if (cap < need || need > 64uLL * 1024uLL * 1024uLL) return 0uLL;
+    pthread_mutex_lock(&g_pdf_mu);
+    FPDF_DOCUMENT doc = FPDF_LoadMemDocument((const void *)data, (int)len, NULL);
+    if (doc == NULL) {
+        pthread_mutex_unlock(&g_pdf_mu);
+        return 0uLL;
+    }
+    FPDF_PAGE page = FPDF_LoadPage(doc, page_ix);
+    uint64_t got = 0uLL;
+    if (page != NULL) {
+        double pw = FPDF_GetPageWidth(page);
+        double ph = FPDF_GetPageHeight(page);
+        if (pw > 0.0 && ph > 0.0) {
+            // Letterbox/fit the PDF page into the requested thumbnail bounds (aspect is
+            // normally exact, but clamp to the smaller scale if rounding differs).
+            float sx = (float)out_w / (float)pw;
+            float sy = (float)out_h / (float)ph;
+            float sc = sx < sy ? sx : sy;
+            int ok = bn_render_page_rgba(
+                page, out, out_w, out_h, 0.0f, 0.0f, sc, 1.0f,
+                (float)pw, (float)ph
+            );
+            if (ok) got = need;
+        }
+        FPDF_ClosePage(page);
+    }
+    FPDF_CloseDocument(doc);
+    pthread_mutex_unlock(&g_pdf_mu);
+    return got;
+}
+
 static BnPdfSlot *bn_find_slot_locked(uint64_t id) {
     if (id == 0uLL) return NULL;
     for (uint32_t i = 0u; i < BN_PDF_MAX_SLOTS; i++) {

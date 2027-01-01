@@ -18,6 +18,7 @@ pub const COL_ACCENT_DEEP: ui.Color = ui.Color.from_rgb(0x3443CCu32, 1.0)
 pub const COL_ACCENT_SOFT_PRESSED: ui.Color = ui.Color.from_rgb(0xE0E3FFu32, 1.0)
 pub const COL_WHITE: ui.Color = ui.Color.from_rgb(0xFFFFFFu32, 1.0)
 pub const COL_DANGER_SOFT: ui.Color = ui.Color.from_rgb(0xFFF0F0u32, 1.0)
+pub const COL_DANGER: ui.Color = ui.Color.from_rgb(0xE5484Du32, 1.0)
 
 /// Shared neutral interaction states (buttons, chips, list rows).
 pub const COL_HOVER: ui.Color = ui.Color.from_rgb(0xF1F2F6u32, 1.0)

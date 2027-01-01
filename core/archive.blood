@@ -21,6 +21,9 @@ pub struct NotebookMeta {
     pub pdf_embedded: bool = false
     pub layout: u8 = 255u8
     pub file: str = ""
+    /// Page-index -> PDF page-index mapping (0xFFFFFFFF for paper pages). Empty on legacy
+    /// archives, where the leading `pdf_pages` pages are the PDF pages in order.
+    pub pdf_page_ids: Vec<u32> = []
 }
 
 fn zip_options() -> zip.Options {
@@ -55,6 +58,13 @@ pub fn page_entry_name(ix: u64) -> str {
 }
 
 pub fn meta_from_notebook(nb: Notebook) -> NotebookMeta {
+    let pdf_ids: Vec<u32> = []
+    if nb.pdf_pages > 0u32 {
+        for i in 0..nb.pages.len() {
+            let ix = nb.pages[i].pdf_ix
+            if ix >= 0i32 { pdf_ids.push(ix.to_u32()) } else { pdf_ids.push(0xFFFF_FFFFu32) }
+        }
+    }
     NotebookMeta {
         id: nb.id
         title: nb.title.clone()
@@ -69,6 +79,7 @@ pub fn meta_from_notebook(nb: Notebook) -> NotebookMeta {
         pdf_embedded: nb.pdf_embedded
         layout: nb.layout
         file: nb.file.clone()
+        pdf_page_ids: pdf_ids
     }
 }
 
@@ -98,17 +109,27 @@ fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
     if meta.id == 0u64 || meta.pages == 0u32 || meta.pages > 100000u32 { return .None }
     let pages: Vec<Page> = []
     let n = meta.pages.to_u64()
+    let have_ids = meta.pdf_page_ids.len() == n && n > 0u64
     let i = 0u64
     while i < n {
-        // PDF-backed pages are the leading `meta.pdf_pages` pages. Any later pages are paper
-        // pages added to the PDF notebook; without per-page metadata yet, default them to ruled
-        // until their page entry is inflated (which carries the exact template override).
-        let template = if meta.pdf_pages > 0u32 && i >= meta.pdf_pages.to_u64() {
+        // New PDF notebooks persist an explicit page -> PDF page mapping so deleting a PDF
+        // page keeps the remaining pages aligned. Legacy archives use the leading pdf_pages.
+        let pdf_ix: i32 = if have_ids {
+            let raw = meta.pdf_page_ids[i]
+            if raw == 0xFFFF_FFFFu32 { -1i32 } else { raw.to_i32() }
+        } else if meta.pdf_pages > 0u32 && i < meta.pdf_pages.to_u64() {
+            i.to_i32()
+        } else {
+            -1i32
+        }
+        let template = if pdf_ix >= 0i32 {
+            PAGE_TEMPLATE_INHERIT
+        } else if meta.pdf_pages > 0u32 {
             TEMPLATE_RULED
         } else {
             PAGE_TEMPLATE_INHERIT
         }
-        pages.push(Page { loaded: false, template })
+        pages.push(Page { loaded: false, template, pdf_ix })
         i += 1u64
     }
     let w = if meta.page_w >= 50.0 && meta.page_w <= 10000.0 { meta.page_w } else { PAGE_W }
@@ -146,7 +167,11 @@ pub fn notebook_from_bnote(bytes: [u8], load_pages: bool) -> Option<Notebook> {
     if !load_pages { return .Some(move nb0) }
     let nb = nb0.clone()
     for i in 0..nb.pages.len() {
-        if page_from_archive(bytes, i) is .Some(p) { nb.pages[i] = move p }
+        if page_from_archive(bytes, i) is .Some(p) {
+            let pg = p
+            pg.pdf_ix = nb.pages[i].pdf_ix
+            nb.pages[i] = move pg
+        }
     }
     .Some(move nb)
 }
@@ -158,7 +183,7 @@ pub fn page_from_archive(bytes: [u8], ix: u64) -> Option<Page> {
     let text = std.text.from_utf8_slice(raw.view_of()) ?? return .None
     let data: PageData = std.json.decode<PageData>(text) ?? return .None
     let template = if data.template <= TEMPLATE_DOTS { data.template } else { PAGE_TEMPLATE_INHERIT }
-    .Some(Page { strokes: data.strokes, loaded: true, template })
+    .Some(Page { strokes: data.strokes, loaded: true, template, title: data.title, pdf_ix: -1i32 })
 }
 
 pub fn embedded_pdf_from_archive(bytes: [u8]) -> Vec<u8> {
@@ -195,13 +220,25 @@ pub fn notebook_to_archive(nb: Notebook, prev_archive: [u8] = [], embedded_pdf: 
     } else {
         zip.Archive.new()
     }
+    // Page deleting shrinks the list; drop old entries beyond the new page count so they
+    // cannot reappear when a future page is added.
+    let stale: Vec<str> = []
+    for e in zip.Archive.entries(a) {
+        let p = e.path
+        if p.starts_with("pages/") && p.ends_with(".ink") && p.len() >= 15u64 {
+            let digits = p[6u64..11u64]
+            let ix = std.num.parse_u64(digits) ?? 0u64
+            if ix >= nb.pages.len() { stale.push(p.clone()) }
+        }
+    }
+    for i in 0..stale.len() { let _ = zip.Archive.remove(mut a, stale[i]) }
     let meta = meta_from_notebook(nb)
     let meta_json = std.json.encode(meta)
     if !put_entry(mut a, "notebook.json", std.bytes.of_str(meta_json), true) { return .None }
     for i in 0..nb.pages.len() {
         let page = nb.pages[i]
         if page.loaded {
-            let pd = PageData { strokes: page.strokes.clone(), template: page.template }
+            let pd = PageData { strokes: page.strokes.clone(), template: page.template, title: page.title.clone() }
             let json = std.json.encode(pd)
             if !put_entry(mut a, page_entry_name(i), std.bytes.of_str(json), true) { return .None }
         }
@@ -270,7 +307,9 @@ pub fn inflate_visible_pages(mut s: State) -> bool {
     while p <= hi && p < total {
         if !s.doc.notebooks[ni].pages[p].loaded {
             if page_from_archive(s.host.nb_archive.view_of(), p) is .Some(page) {
-                s.doc.notebooks[ni].pages[p] = move page
+                let pg = page
+                pg.pdf_ix = s.doc.notebooks[ni].pages[p].pdf_ix
+                s.doc.notebooks[ni].pages[p] = move pg
                 any = true
             }
         }
@@ -301,7 +340,9 @@ pub fn inflate_all_pages(mut s: State) -> bool {
     for p in 0..total {
         if !s.doc.notebooks[ni].pages[p].loaded {
             if page_from_archive(s.host.nb_archive.view_of(), p) is .Some(page) {
-                s.doc.notebooks[ni].pages[p] = move page
+                let pg = page
+                pg.pdf_ix = s.doc.notebooks[ni].pages[p].pdf_ix
+                s.doc.notebooks[ni].pages[p] = move pg
                 any = true
             }
         }

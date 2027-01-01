@@ -786,6 +786,11 @@ test "PDF viewport texture is crisp only for its exact notebook, page and camera
     s.pdf.sig.dpr = 2.0
     s.pdf.sig.layout = PAGE_LAYOUT_VERTICAL
     assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig.layout = s.view.page_layout
+    s.pdf.sig.epoch = s.pdf.page_epoch
+    assert s.pdf_view_current(id, 0u64)
+    s.pdf.page_epoch += 1u64
+    assert !s.pdf_view_current(id, 0u64)
 }
 
 test "side scroll pill scrubs absolute page position and settles the active page" {
@@ -811,6 +816,141 @@ test "side scroll pill scrubs absolute page position and settles the active page
     assert scroll_progress(s) == 1.0
     fire(mut s, Msg.ScrollDragEnd)
     assert s.page_ix == 1u64
+}
+
+test "side scrubber shows transiently on continuous activity and stays while dragged" {
+    let s = new_editor()
+    assert !s.side_hint_visible
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
+    assert s.side_hint_visible
+    assert !update_side_hint(mut s, s.side_hint_until_ns - 1u64)
+    assert update_side_hint(mut s, s.side_hint_until_ns)
+    assert !s.side_hint_visible
+    fire(mut s, Msg.ScrollDrag { ratio: 0.5 })
+    assert s.side_hint_visible && s.input.scroll_drag_active
+    assert !update_side_hint(mut s, s.side_hint_until_ns + 1u64)
+    fire(mut s, Msg.ScrollDragEnd)
+    assert s.side_hint_visible && !s.input.scroll_drag_active
+    assert update_side_hint(mut s, s.side_hint_until_ns + 1u64)
+    assert !s.side_hint_visible
+    toggle_chrome(mut s)
+    assert s.chrome_hidden && !s.side_hint_visible
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden && s.side_hint_visible
+}
+
+test "library folders create, rename, move notes and persist through library.json" {
+    let s = new_editor()
+    let nb_id = s.doc.notebooks[0].id
+    fire(mut s, Msg.OpenNewFolder)
+    assert s.overlay == OVERLAY_NEW_FOLDER && s.overlay_text == "New folder"
+    fire(mut s, Msg.SetDialogText("School"))
+    fire(mut s, Msg.ChooseFolderColor(2u64))
+    fire(mut s, Msg.CreateFolder)
+    assert s.doc.folders.len() == 1u64
+    let fid = s.doc.folders[0].id
+    assert s.doc.folders[0].name == "School" && s.doc.folders[0].color == 2u32
+    assert s.host.library_dirty
+    fire(mut s, Msg.OpenMoveNote(nb_id))
+    fire(mut s, Msg.MoveNoteTo(fid))
+    assert s.doc.notebooks[0].folder == fid
+    fire(mut s, Msg.OpenRenameFolder(fid))
+    fire(mut s, Msg.SetDialogText("Work"))
+    fire(mut s, Msg.ChooseFolderColor(4u64))
+    fire(mut s, Msg.SaveFolderName)
+    assert s.doc.folders[0].name == "Work" && s.doc.folders[0].color == 4u32
+    let json = library_index_json(s.doc)
+    let idx = library_index_from_json(json) ?? return
+    let d = Doc {}
+    let nb = s.doc.notebooks[0].clone()
+    add_library_notebook(mut d, move nb, "x.bnote")
+    apply_library_index(mut d, idx)
+    assert d.folders.len() == 1u64 && d.folders[0].id == fid
+    assert d.folders[0].name == "Work" && d.notebooks[0].folder == fid
+    // Removing the folder moves its note back to the root.
+    fire(mut s, Msg.OpenDeleteFolder(fid))
+    fire(mut s, Msg.ConfirmDeleteFolder)
+    assert s.doc.folders.len() == 0u64 && s.doc.notebooks[0].folder == 0u64
+}
+
+test "note menu renames and deletes notebooks with host cleanup flags" {
+    let s = new_editor()
+    let nb = s.doc.notebooks[0]
+    let nb_id = nb.id
+    let file = nb.file.clone()
+    fire(mut s, Msg.OpenRenameNote(nb_id))
+    assert s.overlay == OVERLAY_RENAME_NOTE
+    fire(mut s, Msg.SetDialogText("Algebra notes"))
+    fire(mut s, Msg.SaveNoteTitle)
+    assert s.doc.notebooks[0].title == "Algebra notes"
+    assert s.host.save_requested && s.host.save_id == nb_id
+    fire(mut s, Msg.OpenDeleteNote(nb_id))
+    fire(mut s, Msg.ConfirmDeleteNote)
+    assert s.doc.notebooks.len() == 0u64
+    assert s.host.delete_requested && s.host.delete_file == file
+    assert s.host.delete_thumb_id == nb_id
+    assert s.screen == SCREEN_HOME && s.open_id == 0u64
+}
+
+test "pages can be renamed and deleted, and deleting a PDF page preserves remaining mapping" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.OpenRenamePage(1u64))
+    assert s.overlay == OVERLAY_RENAME_PAGE && s.overlay_id == 1u64
+    fire(mut s, Msg.SetDialogText("Scratch"))
+    fire(mut s, Msg.SavePageTitle)
+    assert s.doc.notebooks[0].pages[1].title == "Scratch"
+    fire(mut s, Msg.OpenDeletePage(0u64))
+    fire(mut s, Msg.ConfirmDeletePage)
+    assert s.doc.notebooks[0].pages.len() == 1u64
+    assert s.doc.notebooks[0].pages[0].title == "Scratch"
+    assert s.page_ix == 0u64
+    // PDF page deletion keeps the remaining pages mapped to their original PDF indices.
+    let s2 = State.new()
+    let pid = add_pdf_notebook(mut s2.doc, "paper.pdf", 3u32, 612.0, 792.0, false, 10u64)
+    s2.open_id = pid
+    s2.page_ix = 0u64
+    for i in 0..s2.doc.notebooks[0].pages.len() { s2.doc.notebooks[0].pages[i].loaded = true }
+    fire(mut s2, Msg.OpenDeletePage(0u64))
+    fire(mut s2, Msg.ConfirmDeletePage)
+    assert s2.doc.notebooks[0].pages.len() == 2u64
+    assert s2.doc.notebooks[0].pages[0].pdf_ix == 1i32
+    assert s2.doc.notebooks[0].pages[1].pdf_ix == 2i32
+    let nb = s2.doc.notebooks[0].clone()
+    assert page_has_pdf(nb, 0u64) && page_has_pdf(nb, 1u64)
+    let arch = notebook_to_archive(nb, [], []) ?? return
+    let reloaded = notebook_from_bnote(arch.view_of(), false) ?? return
+    assert reloaded.pages.len() == 2u64
+    assert reloaded.pages[0].pdf_ix == 1i32 && reloaded.pages[1].pdf_ix == 2i32
+    assert page_has_pdf(reloaded, 0u64) && page_has_pdf(reloaded, 1u64)
+    let idx = meta_from_notebook(reloaded)
+    assert idx.pdf_page_ids.len() == 2u64 && idx.pdf_page_ids[0] == 1u32 && idx.pdf_page_ids[1] == 2u32
+}
+
+test "library thumbnail cache round-trips and paper thumbnails render ink" {
+    let s = new_editor()
+    fire(mut s, Msg.SetColor(1u64))
+    draw_line(mut s, 80.0, 120.0, 420.0, 160.0)
+    let page = page_of(s)
+    let dims = library_thumb_dims(595.0, 842.0)
+    assert dims.w > 0u32 && dims.h > dims.w
+    let rgba = render_paper_thumbnail(TEMPLATE_RULED, page, 595.0, 842.0, dims.w, dims.h)
+    assert rgba.len() == dims.w.to_u64() * dims.h.to_u64() * 4u64
+    // The blue pen stroke must leave blue-ish pixels in the rendered thumbnail.
+    let blue = 0u64
+    for i in 0..(dims.w.to_u64() * dims.h.to_u64()) {
+        let o = i * 4u64
+        if rgba[o + 2u64].to_u64() > rgba[o].to_u64() + 40u64 { blue += 1u64 }
+    }
+    assert blue > 20u64
+    let enc = thumb_cache_encode(777u64, dims.w, dims.h, rgba.view_of())
+    let img = thumb_cache_decode(enc.view_of(), 777u64) ?? return
+    assert img.w == dims.w && img.h == dims.h && img.pixels.len() == rgba.len()
+    assert thumb_cache_decode(enc.view_of(), 778u64) is .None
+    let s2 = new_editor()
+    assert s2.library_thumb_image(1u64, 777u64) == 0u32
+    assert !s2.library_thumb_known(1u64, 777u64)
 }
 
 test "pure-Blood fling starts from a fast pan, decays, and stops at the edge" {

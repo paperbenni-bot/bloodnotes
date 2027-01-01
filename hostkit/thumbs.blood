@@ -1,0 +1,106 @@
+/// Shared home/library thumbnail pipeline: state bookkeeping over `bn.LibraryState`, paper and
+/// PDF thumbnail builders, and image upload/release. Platform hosts only provide cache-file
+/// and archive/PDF byte I/O.
+namespace bnhost
+
+/// First notebook in the library that has neither a cached thumbnail nor a failed attempt for
+/// its current revision. Hosts generate one per tick so large libraries never block a frame.
+pub fn home_thumb_missing(s: bn.State) -> Option<u64> {
+    if s.screen != bn.SCREEN_HOME || !s.host.folder_ready { return .None }
+    for i in 0..s.doc.notebooks.len() {
+        let nb = s.doc.notebooks[i]
+        if nb.id != 0u64 && !s.library_thumb_known(nb.id, nb.updated_ns) {
+            return .Some(nb.id)
+        }
+    }
+    .None
+}
+
+pub fn home_thumbs_pending(s: bn.State) -> bool {
+    home_thumb_missing(s) is .Some(_)
+}
+
+fn release_thumb_entry(mut s: bn.State, host: u64, nb_id: u64) needs { ui.WindowHost } {
+    let i = 0u64
+    while i < s.library.thumbs.len() {
+        if s.library.thumbs[i].nb_id == nb_id {
+            let old = s.library.thumbs[i].image
+            if old != 0u32 { let _ = ui.WindowHost.release_image(host, old.to_u64()) }
+            let _ = s.library.thumbs.remove(i) ?? bn.LibraryThumb {}
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Releases every uploaded library thumbnail image (folder reload / app exit).
+pub fn release_library_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+    for i in 0..s.library.thumbs.len() {
+        let img = s.library.thumbs[i].image
+        if img != 0u32 { let _ = ui.WindowHost.release_image(host, img.to_u64()) }
+    }
+    s.library.thumbs.clear()
+}
+
+/// Stores a fresh thumbnail for `nb_id` at `updated_ns` and uploads it to the window host.
+pub fn put_library_thumb(
+    mut s: bn.State,
+    host: u64,
+    nb_id: u64,
+    updated_ns: u64,
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+) needs { ui.WindowHost } {
+    let old_image = 0u32
+    let found = for i in 0..s.library.thumbs.len() {
+        if s.library.thumbs[i].nb_id == nb_id {
+            old_image = s.library.thumbs[i].image
+            break true
+        }
+    } else { false }
+    let raw = ui.WindowHost.image(host, old_image.to_u64(), rgba, w.to_u64(), h.to_u64()).to_u32()
+    if found {
+        for i in 0..s.library.thumbs.len() {
+            if s.library.thumbs[i].nb_id == nb_id {
+                s.library.thumbs[i].updated_ns = updated_ns
+                s.library.thumbs[i].image = raw
+                s.library.thumbs[i].w = w
+                s.library.thumbs[i].h = h
+                return
+            }
+        }
+    }
+    s.library.thumbs.push(bn.LibraryThumb { nb_id, updated_ns, image: raw, w, h })
+}
+
+/// Marks a notebook revision as attempted with no image so a broken/missing note is not
+/// retried every tick; the next edit (new `updated_ns`) triggers another attempt.
+pub fn mark_library_thumb_missing(mut s: bn.State, host: u64, nb_id: u64, updated_ns: u64) needs { ui.WindowHost } {
+    release_thumb_entry(mut s, host, nb_id)
+    s.library.thumbs.push(bn.LibraryThumb { nb_id, updated_ns, image: 0u32, w: 0u32, h: 0u32 })
+}
+
+/// Dims of the home thumbnail for `nb`.
+pub fn library_thumb_dims(nb: bn.Notebook) -> bn.ThumbDims {
+    bn.library_thumb_dims(nb.page_w, nb.page_h)
+}
+
+/// Builds a paper-page thumbnail (template base + ink overlay) in memory.
+pub fn build_paper_thumb(nb: bn.Notebook, page: bn.Page, dims: bn.ThumbDims) -> Vec<u8> {
+    let tpl = bn.page_template(nb, page)
+    bn.render_paper_thumbnail(tpl, page, nb.page_w, nb.page_h, dims.w, dims.h)
+}
+
+/// Builds a PDF-page thumbnail synchronously (mutex-serialized; call once per idle tick on a
+/// cache miss) and overlays the page's ink annotations.
+pub fn build_pdf_thumb(
+    pdf_data: [u8],
+    pdf_ix: i32,
+    nb: bn.Notebook,
+    page: bn.Page,
+    dims: bn.ThumbDims,
+) -> Option<Vec<u8>> needs { bnpdf.Pdfium } {
+    let base = bnpdf.render_page_thumbnail(pdf_data, pdf_ix, dims.w, dims.h) ?? return .None
+    .Some(bn.thumb_overlay_ink(base.view_of(), dims.w, dims.h, page, nb.page_w, nb.page_h))
+}

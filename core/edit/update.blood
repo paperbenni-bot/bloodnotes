@@ -12,6 +12,8 @@ pub fn mark_dirty(mut s: State) {
 
 /// How long the transient zoom pill stays visible after the last scroll/zoom activity.
 pub const ZOOM_HINT_SHOW_NS: u64 = 1_200_000_000u64;
+/// How long the right-edge page scrubber stays visible after scroll/zoom activity.
+pub const SIDE_HINT_SHOW_NS: u64 = 2_500_000_000u64;
 const TAP_MAX_NS: u64 = 300_000_000u64;
 const TAP_SLOP_DP: f32 = 8.0;
 
@@ -22,6 +24,18 @@ pub fn note_zoom_activity(mut s: State) {
     let now = std.perf.now_ns()
     s.zoom_hint_visible = true
     s.zoom_hint_until_ns = now + ZOOM_HINT_SHOW_NS
+    if is_continuous_layout(s) && layout_page_count(s) > 1u64 {
+        s.side_hint_visible = true
+        s.side_hint_until_ns = now + SIDE_HINT_SHOW_NS
+    }
+}
+
+/// Briefly reveals the page scrubber (used when a continuous notebook opens or chrome returns).
+pub fn show_side_hint(mut s: State) {
+    if s.screen != SCREEN_EDITOR || s.chrome_hidden { return }
+    if !is_continuous_layout(s) || layout_page_count(s) <= 1u64 { return }
+    s.side_hint_visible = true
+    s.side_hint_until_ns = std.perf.now_ns() + SIDE_HINT_SHOW_NS
 }
 
 /// Called by hosts on frame/timer ticks: hides the zoom pill after its inactivity deadline.
@@ -42,13 +56,42 @@ pub fn update_zoom_hint(mut s: State, now_ns: u64) -> bool {
     false
 }
 
+/// Called by hosts on frame/timer ticks: hides the transient page scrubber once idle.
+pub fn update_side_hint(mut s: State, now_ns: u64) -> bool {
+    if !s.side_hint_visible { return false }
+    if s.chrome_hidden || !is_continuous_layout(s) || layout_page_count(s) <= 1u64 {
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
+        return true
+    }
+    if s.input.scroll_drag_active { return false }
+    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
+    if now >= s.side_hint_until_ns {
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
+        return true
+    }
+    false
+}
+
+/// Advances both transient editor hints (zoom pill + page scrubber).
+pub fn update_editor_hints(mut s: State, now_ns: u64) -> bool {
+    let a = update_zoom_hint(mut s, now_ns)
+    let b = update_side_hint(mut s, now_ns)
+    a || b
+}
+
 /// Toggles hidden editor chrome (all bars, pills, banners and the side scroll handle).
 pub fn toggle_chrome(mut s: State) {
     s.chrome_hidden = !s.chrome_hidden
     if s.chrome_hidden {
         s.zoom_hint_visible = false
         s.zoom_hint_until_ns = 0u64
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
         s.finger_tip_visible = false
+    } else {
+        show_side_hint(mut s)
     }
 }
 
@@ -208,8 +251,16 @@ pub fn create_notebook(mut s: State, template: u8) {
     s.chrome_hidden = false
     s.zoom_hint_visible = false
     s.zoom_hint_until_ns = 0u64
+    s.side_hint_visible = false
+    s.side_hint_until_ns = 0u64
     s.finger_tip_visible = false
     s.screen = SCREEN_EDITOR
+    if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(ni_f) {
+        let _ = ni_f
+        if notebook_index(s.doc, id) is .Some(nbi) { s.doc.notebooks[nbi].folder = s.home_folder }
+    }
+    s.overlay = OVERLAY_NONE
+    s.pages_open = false
     s.host.save_id = id
     mark_dirty(mut s)
 }
@@ -232,12 +283,39 @@ pub fn open_notebook(mut s: State, id: u64) {
         s.chrome_hidden = false
         s.zoom_hint_visible = false
         s.zoom_hint_until_ns = 0u64
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
         s.finger_tip_visible = false
+        s.pages_open = false
+        s.overlay = OVERLAY_NONE
         s.screen = SCREEN_EDITOR
+        show_side_hint(mut s)
     }
 }
 
 pub fn go_back(mut s: State) {
+    if s.screen == SCREEN_HOME {
+        if s.overlay != OVERLAY_NONE {
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+            return
+        }
+        if s.home_folder != 0u64 {
+            s.home_folder = 0u64
+            s.search_text = ""
+            return
+        }
+    } else if s.screen == SCREEN_EDITOR {
+        if s.overlay != OVERLAY_NONE {
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+            return
+        }
+        if s.pages_open {
+            s.pages_open = false
+            return
+        }
+    }
     stop_fling_for_touch(mut s)
     if s.screen == SCREEN_EDITOR {
         if s.input.gesture == GESTURE_DRAW { s.input.current = Stroke {} }
@@ -250,7 +328,11 @@ pub fn go_back(mut s: State) {
         s.chrome_hidden = false
         s.zoom_hint_visible = false
         s.zoom_hint_until_ns = 0u64
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
         s.finger_tip_visible = false
+        s.pages_open = false
+        s.overlay = OVERLAY_NONE
         s.input.scroll_drag_active = false
         s.input.pan_gesture_active = false
         s.input.zoom_gesture_active = false
@@ -608,6 +690,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 let old_y = s.view.pan_y
                 scroll_to_ratio(mut s, ratio)
                 if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
+                s.side_hint_visible = true
+                s.side_hint_until_ns = std.perf.now_ns() + SIDE_HINT_SHOW_NS
             }
         }
         .ScrollDragEnd => {
@@ -617,11 +701,13 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.input.zoom_gesture_active = false
                 clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
                 sync_active_page(mut s)
+                s.side_hint_visible = true
+                s.side_hint_until_ns = std.perf.now_ns() + SIDE_HINT_SHOW_NS
             }
         }
         .ZoomHintTick => {
             s.zoom_hint_tick_pending = false
-            let _ = update_zoom_hint(mut s, std.perf.now_ns())
+            let _ = update_editor_hints(mut s, std.perf.now_ns())
         }
         .Cancel => {
             if s.input.scroll_drag_active {
@@ -673,6 +759,252 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     else { PAGE_LAYOUT_SINGLE }
                 let _ = on(mut s, Msg.SetLayout(next), ui.Cmds.new<Msg>())
             }
+        }
+        .SetSearchText(text) => {
+            s.search_text = text.clone()
+        }
+        .SetDialogText(text) => {
+            s.overlay_text = text.clone()
+        }
+        .OpenFolder(id) => {
+            if id == 0u64 || folder_index(s.doc, id) is .Some(_) {
+                s.home_folder = id
+                s.search_text = ""
+                s.overlay = OVERLAY_NONE
+                s.plus_menu_open = false
+            }
+        }
+        .LeaveFolder => {
+            s.home_folder = 0u64
+            s.search_text = ""
+            s.overlay = OVERLAY_NONE
+        }
+        .OpenSettings => {
+            s.overlay = OVERLAY_SETTINGS
+            s.overlay_id = 0u64
+            s.plus_menu_open = false
+        }
+        .CloseOverlay => {
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+        }
+        .OpenNoteMenu(id) => {
+            if notebook_index(s.doc, id) is .Some(_) {
+                s.overlay = OVERLAY_NOTE_MENU
+                s.overlay_id = id
+                s.plus_menu_open = false
+            }
+        }
+        .OpenFolderMenu(id) => {
+            if folder_index(s.doc, id) is .Some(_) {
+                s.overlay = OVERLAY_FOLDER_MENU
+                s.overlay_id = id
+                s.plus_menu_open = false
+            }
+        }
+        .OpenRenameNote(id) => {
+            if notebook_index(s.doc, id) is .Some(ni) {
+                s.overlay = OVERLAY_RENAME_NOTE
+                s.overlay_id = id
+                s.overlay_text = s.doc.notebooks[ni].title.clone()
+            }
+        }
+        .OpenMoveNote(id) => {
+            if notebook_index(s.doc, id) is .Some(_) {
+                s.overlay = OVERLAY_MOVE_NOTE
+                s.overlay_id = id
+            }
+        }
+        .OpenDeleteNote(id) => {
+            if notebook_index(s.doc, id) is .Some(_) {
+                s.overlay = OVERLAY_DELETE_NOTE
+                s.overlay_id = id
+            }
+        }
+        .OpenNewFolder => {
+            s.overlay = OVERLAY_NEW_FOLDER
+            s.overlay_id = 0u64
+            s.overlay_text = "New folder"
+            s.overlay_color = s.doc.folders.len() % 6u64
+            s.plus_menu_open = false
+        }
+        .OpenRenameFolder(id) => {
+            if folder_index(s.doc, id) is .Some(fi) {
+                s.overlay = OVERLAY_RENAME_FOLDER
+                s.overlay_id = id
+                s.overlay_text = s.doc.folders[fi].name.clone()
+                s.overlay_color = s.doc.folders[fi].color.to_u64() % 6u64
+            }
+        }
+        .OpenDeleteFolder(id) => {
+            if folder_index(s.doc, id) is .Some(_) {
+                s.overlay = OVERLAY_DELETE_FOLDER
+                s.overlay_id = id
+            }
+        }
+        .ChooseFolderColor(ix) => {
+            s.overlay_color = ix % 6u64
+        }
+        .CreateFolder => {
+            let raw = std.text.trim(s.overlay_text)
+            let name = if raw.len() > 0u64 { raw.clone() } else { "New folder" }
+            let _ = add_folder(mut s.doc, name, s.overlay_color.to_u32())
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+            s.host.library_dirty = true
+        }
+        .SaveFolderName => {
+            if folder_index(s.doc, s.overlay_id) is .Some(fi) {
+                let raw = std.text.trim(s.overlay_text)
+                if raw.len() > 0u64 { s.doc.folders[fi].name = raw.clone() }
+                s.doc.folders[fi].color = s.overlay_color.to_u32()
+                s.host.library_dirty = true
+            }
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+        }
+        .ConfirmDeleteFolder => {
+            if remove_folder(mut s.doc, s.overlay_id) {
+                s.host.library_dirty = true
+                if s.home_folder == s.overlay_id { s.home_folder = 0u64 }
+            }
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+        }
+        .SaveNoteTitle => {
+            if notebook_index(s.doc, s.overlay_id) is .Some(ni) {
+                let raw = std.text.trim(s.overlay_text)
+                let title = if raw.len() > 0u64 { raw.clone() } else { "Untitled notebook" }
+                s.doc.notebooks[ni].title = title
+                s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+                mark_dirty(mut s)
+            }
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+        }
+        .MoveNoteTo(folder) => {
+            if notebook_index(s.doc, s.overlay_id) is .Some(ni) {
+                if folder == 0u64 || folder_index(s.doc, folder) is .Some(_) {
+                    s.doc.notebooks[ni].folder = folder
+                    s.host.library_dirty = true
+                }
+            }
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+        }
+        .ConfirmDeleteNote => {
+            if notebook_index(s.doc, s.overlay_id) is .Some(ni) {
+                let nb = s.doc.notebooks[ni]
+                let nid = nb.id
+                let file = nb.file.clone()
+                let _ = s.doc.notebooks.remove(ni) ?? Notebook {}
+                s.host.delete_requested = true
+                s.host.delete_file = file
+                s.host.delete_thumb_id = nid
+                s.host.library_dirty = true
+                if s.open_id == nid {
+                    s.open_id = 0u64
+                    s.page_ix = 0u64
+                    s.screen = SCREEN_HOME
+                }
+                if s.doc.last_open == nid { s.doc.last_open = 0u64 }
+                if s.host.save_id == nid {
+                    s.host.save_id = 0u64
+                    s.host.save_requested = false
+                    s.host.dirty = false
+                }
+            }
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+        }
+        .OpenPageManager => {
+            if s.screen == SCREEN_EDITOR && s.page_slot() is .Some(_) {
+                s.pages_open = true
+                s.overlay = OVERLAY_NONE
+                s.overlay_id = 0u64
+                if has_unloaded_pages(s) { s.host.load_all_pages_requested = true }
+            }
+        }
+        .GoToPage(ix) => {
+            if s.page_slot() is .Some((ni, _)) {
+                if s.input.gesture == GESTURE_NONE && ix < s.doc.notebooks[ni].pages.len() {
+                    stop_fling_for_touch(mut s)
+                    if is_continuous_layout(s) { scroll_to_page(mut s, ix) }
+                    else { s.page_ix = ix; reset_view(mut s) }
+                    reset_history(mut s)
+                    s.pages_open = false
+                    s.overlay = OVERLAY_NONE
+                    note_zoom_activity(mut s)
+                }
+            }
+        }
+        .ClosePageManager => {
+            s.pages_open = false
+            if s.overlay == OVERLAY_RENAME_PAGE || s.overlay == OVERLAY_DELETE_PAGE {
+                s.overlay = OVERLAY_NONE
+                s.overlay_id = 0u64
+            }
+        }
+        .OpenRenamePage(ix) => {
+            if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
+                if has_unloaded_pages(s) {
+                    s.host.load_all_pages_requested = true
+                } else {
+                    s.overlay = OVERLAY_RENAME_PAGE
+                    s.overlay_id = ix
+                    s.overlay_text = s.doc.notebooks[ni].pages[ix].title.clone()
+                }
+            }
+        }
+        .OpenDeletePage(ix) => {
+            if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
+                if has_unloaded_pages(s) {
+                    s.host.load_all_pages_requested = true
+                } else if s.doc.notebooks[ni].pages.len() > 1u64 {
+                    s.overlay = OVERLAY_DELETE_PAGE
+                    s.overlay_id = ix
+                } else {
+                    set_notice(mut s, "A notebook needs at least one page.")
+                }
+            }
+        }
+        .SavePageTitle => {
+            if s.page_slot() is .Some((ni, _)) && s.overlay_id < s.doc.notebooks[ni].pages.len() {
+                if has_unloaded_pages(s) {
+                    s.host.load_all_pages_requested = true
+                } else {
+                    s.doc.notebooks[ni].pages[s.overlay_id].title = std.text.trim(s.overlay_text).clone()
+                    s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+                    mark_dirty(mut s)
+                }
+            }
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
+        }
+        .ConfirmDeletePage => {
+            if s.page_slot() is .Some((ni, _)) && s.overlay_id < s.doc.notebooks[ni].pages.len() {
+                if has_unloaded_pages(s) {
+                    s.host.load_all_pages_requested = true
+                } else if s.doc.notebooks[ni].pages.len() > 1u64 {
+                    let target = s.overlay_id
+                    let _ = s.doc.notebooks[ni].pages.remove(target) ?? Page {}
+                    if s.page_ix >= s.doc.notebooks[ni].pages.len() {
+                        s.page_ix = s.doc.notebooks[ni].pages.len() - 1u64
+                    } else if s.page_ix > target {
+                        s.page_ix -= 1u64
+                    }
+                    s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+                    s.pdf.page_epoch += 1u64
+                    if s.pdf.lo_req != 0u64 { s.pdf.lo_req_page = 0xFFFF_FFFFu64 }
+                    invalidate_ink_cache(mut s)
+                    s.content_rev += 1u64
+                    reset_history(mut s)
+                    if is_continuous_layout(s) { scroll_to_page(mut s, s.page_ix) }
+                    mark_dirty(mut s)
+                }
+            }
+            s.overlay = OVERLAY_NONE
+            s.overlay_id = 0u64
         }
         .DismissUpdate => {
             s.update.stage = UPDATE_NONE

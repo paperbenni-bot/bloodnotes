@@ -139,6 +139,57 @@ fn run_cmd(mut s: State, cmd: str) {
     } else if cmd.starts_with("erase ") {
         let vals = parse_f32_list(cmd[6u64..cmd.len])
         if vals.len() >= 2u64 { agent_erase(mut s, vals[0], vals[1]) }
+    } else if cmd.starts_with("folder ") {
+        let name = std.text.trim(cmd[7u64..cmd.len])
+        if name.len() > 0u64 {
+            let cid = (s.doc.folders.len() % 6u64).to_u32()
+            let _ = add_folder(mut s.doc, name, cid)
+            s.host.library_dirty = true
+        }
+    } else if cmd.starts_with("assign ") {
+        let rest = std.text.trim(cmd[7u64..cmd.len])
+        let sp = rest.find(" ") ?? 0u64
+        if sp > 0u64 {
+            let ix = std.num.parse_u64(rest[0u64..sp]) ?? 0u64
+            let fname = std.text.trim(rest[sp..rest.len])
+            if ix < s.doc.notebooks.len() {
+                for fi in 0..s.doc.folders.len() {
+                    if s.doc.folders[fi].name == fname {
+                        s.doc.notebooks[ix].folder = s.doc.folders[fi].id
+                        s.host.library_dirty = true
+                    }
+                }
+            }
+        }
+    } else if cmd.starts_with("search ") {
+        s.search_text = std.text.trim(cmd[7u64..cmd.len]).clone()
+    } else if cmd == "settings" {
+        s.overlay = OVERLAY_SETTINGS
+    } else if cmd == "pages" {
+        if s.screen == SCREEN_EDITOR { s.pages_open = true }
+    } else if cmd.starts_with("rename-page ") {
+        let rest = std.text.trim(cmd[12u64..cmd.len])
+        let sp = rest.find(" ") ?? 0u64
+        if sp > 0u64 && s.page_slot() is .Some((ni, _)) {
+            let pi = (std.num.parse_u64(rest[0u64..sp]) ?? 1u64)
+            let title = std.text.trim(rest[sp..rest.len])
+            let ix = if pi > 0u64 { pi - 1u64 } else { 0u64 }
+            if ix < s.doc.notebooks[ni].pages.len() {
+                s.doc.notebooks[ni].pages[ix].title = title.clone()
+                s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+                mark_dirty(mut s)
+            }
+        }
+    } else if cmd.starts_with("delete-page ") {
+        let n = std.num.parse_u64(std.text.trim(cmd[12u64..cmd.len])) ?? 1u64
+        if n > 0u64 && s.page_slot() is .Some((ni, ix)) {
+            let _ = ix
+            let target = n - 1u64
+            if target < s.doc.notebooks[ni].pages.len() && s.doc.notebooks[ni].pages.len() > 1u64 {
+                fire(mut s, Msg.OpenDeletePage(target))
+                fire(mut s, Msg.ConfirmDeletePage)
+            }
+        }
     }
 }
 
