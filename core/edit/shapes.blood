@@ -1,4 +1,4 @@
-/// Parametric line/ellipse/rectangle generation for the shape drawing tools. Shapes are
+/// Parametric line/ellipse/rectangle/triangle generation for the shape drawing tools. Shapes are
 /// committed as ordinary pen strokes (sampled polylines) so persistence, PDF export,
 /// thumbnails, erasing and selection all share the existing vector-ink pipeline.
 namespace bn
@@ -75,6 +75,43 @@ pub fn shape_points(tool: u8, ax: f32, ay: f32, bx: f32, by: f32) -> Vec<Pt> {
             let u = k4.to_f32() / sub.to_f32()
             out.push(Pt { x: x0 + (cx - x0) * u, y: y0, p: SHAPE_PRESSURE })
             k4 += 1u64
+        }
+        return move out
+    }
+    if tool == TOOL_TRIANGLE {
+        if x1 - x0 < 1.5 || y1 - y0 < 1.5 { return move out }
+        // Start/close at the middle of the base edge so the rounded Catmull join sits on a
+        // straight run; subdivide each side so corners stay crisp.
+        let sub = 18u64
+        let cx = (x0 + x1) * 0.5
+        out.push(Pt { x: cx, y: y1, p: SHAPE_PRESSURE })
+        // base: mid -> bottom-right
+        let k0 = 1u64
+        while k0 <= sub {
+            let u = k0.to_f32() / sub.to_f32()
+            out.push(Pt { x: cx + (x1 - cx) * u, y: y1, p: SHAPE_PRESSURE })
+            k0 += 1u64
+        }
+        // right side: bottom-right -> apex (top-centre)
+        let k1 = 1u64
+        while k1 <= sub {
+            let u = k1.to_f32() / sub.to_f32()
+            out.push(Pt { x: x1 + (cx - x1) * u, y: y1 + (y0 - y1) * u, p: SHAPE_PRESSURE })
+            k1 += 1u64
+        }
+        // left side: apex -> bottom-left
+        let k2 = 1u64
+        while k2 <= sub {
+            let u = k2.to_f32() / sub.to_f32()
+            out.push(Pt { x: cx + (x0 - cx) * u, y: y0 + (y1 - y0) * u, p: SHAPE_PRESSURE })
+            k2 += 1u64
+        }
+        // base: bottom-left -> mid
+        let k3 = 1u64
+        while k3 <= sub {
+            let u = k3.to_f32() / sub.to_f32()
+            out.push(Pt { x: x0 + (cx - x0) * u, y: y1, p: SHAPE_PRESSURE })
+            k3 += 1u64
         }
         return move out
     }

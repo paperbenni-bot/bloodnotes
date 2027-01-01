@@ -93,12 +93,18 @@ fn run_cmd(mut s: State, cmd: str) {
         fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
     } else if cmd == "tool eraser" || cmd == "eraser" {
         fire(mut s, Msg.SetTool(TOOL_ERASER))
+    } else if cmd == "eraser-mode partial" || cmd == "eraser-partial" {
+        fire(mut s, Msg.SetEraserPartial(true))
+    } else if cmd == "eraser-mode whole" || cmd == "eraser-whole" {
+        fire(mut s, Msg.SetEraserPartial(false))
     } else if cmd == "tool line" || cmd == "line-tool" {
         fire(mut s, Msg.SetTool(TOOL_LINE))
     } else if cmd == "tool ellipse" || cmd == "tool circle" {
         fire(mut s, Msg.SetTool(TOOL_ELLIPSE))
     } else if cmd == "tool rect" || cmd == "tool rectangle" {
         fire(mut s, Msg.SetTool(TOOL_RECT))
+    } else if cmd == "tool triangle" || cmd == "tool tri" {
+        fire(mut s, Msg.SetTool(TOOL_TRIANGLE))
     } else if cmd == "tool lasso" {
         fire(mut s, Msg.SetTool(TOOL_LASSO))
     } else if cmd == "tool select-rect" || cmd == "tool rect-select" {
@@ -133,10 +139,11 @@ fn run_cmd(mut s: State, cmd: str) {
             }
         }
     } else if cmd.starts_with("shape ") || cmd.starts_with("line ") || cmd.starts_with("ellipse ")
-        || cmd.starts_with("rectangle ") {
+        || cmd.starts_with("rectangle ") || cmd.starts_with("triangle ") {
         let text = if cmd.starts_with("shape ") { cmd[6u64..cmd.len] }
             else if cmd.starts_with("line ") { cmd[5u64..cmd.len] }
             else if cmd.starts_with("ellipse ") { cmd[8u64..cmd.len] }
+            else if cmd.starts_with("triangle ") { cmd[9u64..cmd.len] }
             else { cmd[10u64..cmd.len] }
         agent_shape(mut s, parse_f32_list(text).view_of())
     } else if cmd.starts_with("select-rect ") {
@@ -285,7 +292,7 @@ fn run_cmd(mut s: State, cmd: str) {
     } else if cmd == "hand" {
         fire(mut s, Msg.ToggleHandTool)
     } else if cmd == "hand-hold" {
-        fire(mut s, Msg.HandToolPress)
+        fire(mut s, Msg.HoldTipStart { tip: TIP_HAND, x: 330.0, y: 800.0, w: 36.0, h: 36.0 })
     } else if cmd == "settings" {
         s.overlay = Overlay.Settings
     } else if cmd == "chrome" {

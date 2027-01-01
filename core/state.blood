@@ -2,8 +2,34 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.15.1"
+pub const APP_VERSION: str = "0.16.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
+
+// Press-and-hold tooltip identifiers (UI-only, not persisted).
+pub const TIP_NONE: u8 = 0u8
+pub const TIP_BACK: u8 = 1u8
+pub const TIP_SEARCH: u8 = 2u8
+pub const TIP_EXPORT: u8 = 3u8
+pub const TIP_PEN: u8 = 4u8
+pub const TIP_HIGHLIGHTER: u8 = 5u8
+pub const TIP_ERASER: u8 = 6u8
+pub const TIP_TEXT_TOOL: u8 = 7u8
+pub const TIP_SHAPES: u8 = 8u8
+pub const TIP_SELECT: u8 = 9u8
+pub const TIP_UNDO: u8 = 10u8
+pub const TIP_REDO: u8 = 11u8
+pub const TIP_HAND: u8 = 12u8
+pub const TIP_LINE: u8 = 13u8
+pub const TIP_ELLIPSE: u8 = 14u8
+pub const TIP_RECT: u8 = 15u8
+pub const TIP_TRIANGLE: u8 = 16u8
+pub const TIP_LASSO: u8 = 17u8
+pub const TIP_SELECT_RECT: u8 = 18u8
+pub const TIP_DELETE_SELECTION: u8 = 19u8
+pub const TIP_DELETE_TEXT: u8 = 20u8
+pub const TIP_DONE_TEXT: u8 = 21u8
+pub const TIP_ERASER_WHOLE: u8 = 22u8
+pub const TIP_ERASER_PARTIAL: u8 = 23u8
 
 @derive(Copy, Eq, Show)
 pub enum Screen {
@@ -131,9 +157,12 @@ pub enum Msg {
     CycleLayout
     SetLayout(PageLayout)
     ToggleHandTool
-    HandToolPress
-    HandToolRelease { moved: bool }
-    HandToolCancel
+    /// Press-and-hold tooltip lifecycle: `Start` anchors the tooltip to the pressed button's
+    /// screen rect; the button's own action message (or `HoldTipCancel` when dragged away)
+    /// dismisses it. Every other message clears the tip, so stale tips cannot survive actions.
+    HoldTipStart { tip: u8, x: f32, y: f32, w: f32, h: f32 }
+    HoldTipCancel
+    EditorWheel { dy: f32 }
     ScrollDrag { ratio: f32 }
     ScrollDragEnd
     ZoomHintTick
@@ -182,6 +211,7 @@ pub enum Msg {
     ScrollHostEnd { cancel: bool, t_ns: u64 = 0u64 }
     ScrollTick { area: ScrollArea }
     ToggleSelAspect
+    SetEraserPartial(bool)
     DeleteSelection
 }
 
@@ -269,6 +299,9 @@ pub struct InputState {
     pub current: Stroke = Stroke {}
     pub pending_page: Page = Page {}
     pub pending_valid: bool = false
+    /// Whole-object eraser targets accumulated during the current gesture (previewed in red
+    /// and removed on release). Empty in partial mode.
+    pub erase_targets: Vec<u64> = []
     pub pan_last_x: f32 = 0.0
     pub pan_last_y: f32 = 0.0
     /// Pointer-down anchor/timestamp and movement slop for tap-to-toggle-chrome detection.
@@ -285,6 +318,8 @@ pub struct InputState {
     pub pan_gesture_active: bool = false
     /// Accumulated vertical two-finger scroll at fit zoom (turns pages past the threshold).
     pub gesture_accum_y: f32 = 0.0
+    /// Accumulated desktop wheel delta for single-page prev/next ticks at fit zoom.
+    pub wheel_accum_y: f32 = 0.0
     // --- pure-Blood kinetic fling (camera inertia) ---------------------------
     /// Recent camera positions while a pan gesture is active (up to 16 samples).
     pub pan_samples: Vec<PanSample> = []
@@ -362,6 +397,42 @@ pub struct PdfCamera {
     /// Bumped when page structure changes (delete/reorder) so in-flight renders of the old
     /// page occupy no position can never be mistaken for the new page at the same index.
     pub epoch: u64 = 0u64
+    /// Canonical page geometry (`editor_page_geom`) used for this render. Including it in the
+    /// camera signature means any chrome/IME/safe-inset change that moves or scales ink/text
+    /// necessarily invalidates the PDF viewport texture too, so layers can never drift apart.
+    pub gx: f32 = 0.0
+    pub gy: f32 = 0.0
+    pub gscale: f32 = 0.0
+}
+
+/// The single camera description for the open PDF page. Both the shared host renderer and the
+/// staleness check compare against this exact value; geometry comes from `editor_page_geom` so
+/// PDF, ink and text share one placement calculation.
+pub fn pdf_camera_now(s: State, nb_id: u64, pi: u64) -> PdfCamera {
+    let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
+    let g = editor_page_geom(s, s.view.width, s.view.height)
+    PdfCamera {
+        id: nb_id
+        page: pi
+        zoom: s.view.zoom
+        pan_x: s.view.pan_x
+        pan_y: s.view.pan_y
+        aw: s.view.width
+        ah: s.view.height
+        dpr
+        layout: s.view.page_layout
+        epoch: s.pdf.page_epoch
+        gx: g.x
+        gy: g.y
+        gscale: g.scale
+    }
+}
+
+pub fn same_pdf_camera(a: PdfCamera, b: PdfCamera) -> bool {
+    a.id == b.id && a.page == b.page && a.zoom == b.zoom && a.pan_x == b.pan_x
+        && a.pan_y == b.pan_y && a.aw == b.aw && a.ah == b.ah && a.dpr == b.dpr
+        && a.layout == b.layout && a.epoch == b.epoch
+        && a.gx == b.gx && a.gy == b.gy && a.gscale == b.gscale
 }
 
 /// One in-flight background PDF thumbnail request.
@@ -577,6 +648,9 @@ pub struct State {
     /// Selection transform option: lock aspect ratio during corner scaling. Freed scaling
     /// (default) snaps back to uniform when the drag stays near the selection diagonal.
     pub sel_keep_aspect: bool = false
+    /// Eraser mode: false = whole-object (preview targets, remove on release); true =
+    /// partial-object (trim/split strokes continuously where the eraser touches them).
+    pub eraser_partial: bool = false
     pub pen_color: u32 = 0x23262D
     pub hl_color: u32 = 0xFFE066
     pub size_ix: u8 = 1u8
@@ -596,8 +670,13 @@ pub struct State {
     /// Transient right-edge scroll scrubber visibility after scroll/zoom activity.
     pub side_hint_visible: bool = false
     pub side_hint_until_ns: u64 = 0u64
-    /// True while the hand-tool button is held down (shows its anchored tooltip).
-    pub hand_tip_visible: bool = false
+    /// Active press-and-hold tooltip id (`TIP_NONE` when hidden) and the pressed button's
+    /// screen rect used to anchor it above/below the button.
+    pub hold_tip: u8 = TIP_NONE
+    pub hold_tip_x: f32 = 0.0
+    pub hold_tip_y: f32 = 0.0
+    pub hold_tip_w: f32 = 0.0
+    pub hold_tip_h: f32 = 0.0
     // --- home/library UI state ----------------------------------------------
     pub home_folder: u64 = 0u64
     pub search_text: str = ""
@@ -697,13 +776,7 @@ pub fn State.pdf_hi_image(s: State, pi: u64) -> u32 {
 /// True when the uploaded PDF viewport texture was rendered for the current camera and the
 /// given notebook/page identity.
 pub fn State.pdf_view_current(s: State, nb_id: u64, pi: u64) -> bool {
-    let sig = s.pdf.sig
-    if sig.id != nb_id || sig.page != pi || sig.zoom != s.view.zoom { return false }
-    if sig.pan_x != s.view.pan_x || sig.pan_y != s.view.pan_y { return false }
-    let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
-    if sig.aw != s.view.width || sig.ah != s.view.height || sig.dpr != dpr { return false }
-    if sig.epoch != s.pdf.page_epoch { return false }
-    sig.layout == s.view.page_layout
+    same_pdf_camera(s.pdf.sig, pdf_camera_now(s, nb_id, pi))
 }
 
 /// `(notebook index, page index)` for the open notebook with a valid page.
@@ -736,7 +809,7 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
     s.hand_active = false
-    s.hand_tip_visible = false
+    s.hold_tip = TIP_NONE
     s.home_folder = 0u64
     s.search_text = ""
     s.search = SearchState {}
@@ -750,6 +823,8 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.input.selection.clear()
     s.input.select_path.clear()
     s.input.move_changed = false
+    s.input.erase_targets.clear()
+    s.input.wheel_accum_y = 0.0
     reset_page_scroll(mut s)
     s.library.thumbs.clear()
     s.page_thumbs.items.clear()

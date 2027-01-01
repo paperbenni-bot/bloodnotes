@@ -168,6 +168,149 @@ pub fn raster_tri(mut px: Vec<f32>, w: u64, h: u64, t: InkTri) {
     }
 }
 
+/// Max-blends one triangle's interpolated alpha into a single-channel coverage buffer.
+/// Used by highlighter union rendering so shared triangle edges and self-overlaps contribute
+/// their coverage once instead of source-over compositing twice.
+fn raster_tri_alpha_max(mut cov: Vec<f32>, w: u64, h: u64, t: InkTri) {
+    let ax = t.ax
+    let ay = t.ay
+    let bx0 = t.bx
+    let by0 = t.by
+    let cx0 = t.cx
+    let cy0 = t.cy
+    let a0 = t.c0.a
+    let a1 = t.c1.a
+    let a2 = t.c2.a
+    let bx = bx0
+    let by = by0
+    let cx = cx0
+    let cy = cy0
+    let aa = a1
+    let ab = a2
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    if area < 0.0 {
+        bx = cx0; by = cy0
+        cx = bx0; cy = by0
+        aa = a2; ab = a1
+        area = -area
+    }
+    if !(area > 1.0e-7) { return }
+    let min_x = std.num.min<f32>(ax, std.num.min<f32>(bx, cx))
+    let max_x = std.num.max<f32>(ax, std.num.max<f32>(bx, cx))
+    let min_y = std.num.min<f32>(ay, std.num.min<f32>(by, cy))
+    let max_y = std.num.max<f32>(ay, std.num.max<f32>(by, cy))
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    if max_x < 0.0 || max_y < 0.0 || min_x > wf || min_y > hf { return }
+    let x0 = std.num.max<f32>(std.f32.floor(min_x), 0.0)
+    let x1 = std.num.min<f32>(std.f32.ceil(max_x), wf)
+    let y0 = std.num.max<f32>(std.f32.floor(min_y), 0.0)
+    let y1 = std.num.min<f32>(std.f32.ceil(max_y), hf)
+    if !(x1 > x0 && y1 > y0) { return }
+    let ix0 = x0.to_u64()
+    let ix1 = x1.to_u64()
+    let iy0 = y0.to_u64()
+    let iy1 = y1.to_u64()
+    let inv_area = 1.0 / area
+    let e0_dx = -(cy - by)
+    let e1_dx = -(ay - cy)
+    let e2_dx = -(by - ay)
+    let y = iy0
+    while y < iy1 {
+        let py = y.to_f32() + 0.5
+        let px0 = ix0.to_f32() + 0.5
+        let w0 = (cx - bx) * (py - by) - (cy - by) * (px0 - bx)
+        let w1 = (ax - cx) * (py - cy) - (ay - cy) * (px0 - cx)
+        let w2 = (bx - ax) * (py - ay) - (by - ay) * (px0 - ax)
+        let x = ix0
+        while x < ix1 {
+            if w0 >= -0.00001 && w1 >= -0.00001 && w2 >= -0.00001 {
+                let l0 = w0 * inv_area
+                let l1 = w1 * inv_area
+                let l2 = w2 * inv_area
+                let sa = a0 * l0 + aa * l1 + ab * l2
+                let o = y * w + x
+                if sa > cov[o] { cov[o] = sa }
+            }
+            w0 += e0_dx
+            w1 += e1_dx
+            w2 += e2_dx
+            x += 1u64
+        }
+        y += 1u64
+    }
+}
+
+/// Composites one settled highlighter stroke into the premultiplied linear tile buffer as a
+/// single coverage union. Every triangle of the stroke contributes to one max-coverage mask
+/// (reused `cov` scratch, sized at least `w * h`) which is blended once at `ink`'s colour.
+/// This removes the self-overlap darkening that translucent ribbon source-over produces on
+/// curves and at shared triangle edges. Wet GPU ink intentionally stays on the regular path;
+/// only settled (CPU-baked tile/preview/thumbnail/export) highlighters use this.
+pub fn raster_highlighter_stroke(mut px: Vec<f32>, mut cov: Vec<f32>, w: u64, h: u64, tris: [InkTri], ink: ui.Color) {
+    if tris.len() == 0u64 || w == 0u64 || h == 0u64 { return }
+    if cov.len() < w * h { cov = Vec.filled<f32>(w * h, 0.0) }
+    // Whole-stroke bounds so only the covered scratch rectangle is cleared/composited.
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let min_x: f32 = wf
+    let min_y: f32 = hf
+    let max_x: f32 = 0.0
+    let max_y: f32 = 0.0
+    let any = false
+    for i in 0..tris.len() {
+        let t = tris[i]
+        let tmin_x = std.num.min<f32>(t.ax, std.num.min<f32>(t.bx, t.cx))
+        let tmax_x = std.num.max<f32>(t.ax, std.num.max<f32>(t.bx, t.cx))
+        let tmin_y = std.num.min<f32>(t.ay, std.num.min<f32>(t.by, t.cy))
+        let tmax_y = std.num.max<f32>(t.ay, std.num.max<f32>(t.by, t.cy))
+        if tmax_x < 0.0 || tmax_y < 0.0 || tmin_x > wf || tmin_y > hf { continue }
+        if !any {
+            min_x = tmin_x; max_x = tmax_x; min_y = tmin_y; max_y = tmax_y
+            any = true
+        } else {
+            min_x = std.num.min<f32>(min_x, tmin_x)
+            max_x = std.num.max<f32>(max_x, tmax_x)
+            min_y = std.num.min<f32>(min_y, tmin_y)
+            max_y = std.num.max<f32>(max_y, tmax_y)
+        }
+    }
+    if !any { return }
+    let bx0 = std.num.clamp<f32>(std.f32.floor(min_x), 0.0, wf)
+    let bx1 = std.num.clamp<f32>(std.f32.ceil(max_x), 0.0, wf)
+    let by0 = std.num.clamp<f32>(std.f32.floor(min_y), 0.0, hf)
+    let by1 = std.num.clamp<f32>(std.f32.ceil(max_y), 0.0, hf)
+    if !(bx1 > bx0 && by1 > by0) { return }
+    let ix0 = bx0.to_u64()
+    let ix1 = bx1.to_u64()
+    let iy0 = by0.to_u64()
+    let iy1 = by1.to_u64()
+    for y in iy0..iy1 {
+        for x in ix0..ix1 {
+            cov[y * w + x] = 0.0
+        }
+    }
+    for i in 0..tris.len() {
+        raster_tri_alpha_max(mut cov, w, h, tris[i])
+    }
+    let cr = ink.r
+    let cg = ink.g
+    let cb = ink.b
+    for y in iy0..iy1 {
+        for x in ix0..ix1 {
+            let sa = cov[y * w + x]
+            if sa > 0.0005 {
+                let o = (y * w + x) * 4u64
+                let k = 1.0 - sa
+                px[o] = cr * sa + px[o] * k
+                px[o + 1u64] = cg * sa + px[o + 1u64] * k
+                px[o + 2u64] = cb * sa + px[o + 2u64] * k
+                px[o + 3u64] = sa + px[o + 3u64] * k
+            }
+        }
+    }
+}
+
 /// Rasterizes a triangle batch into a premultiplied linear RGBA float buffer (cleared first).
 pub fn raster_tris(mut px: Vec<f32>, w: u64, h: u64, tris: [InkTri]) {
     for i in 0..tris.len() { raster_tri(mut px, w, h, tris[i]) }

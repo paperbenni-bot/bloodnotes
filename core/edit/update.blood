@@ -89,7 +89,7 @@ pub fn toggle_chrome(mut s: State) {
         s.zoom_hint_until_ns = 0u64
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
-        s.hand_tip_visible = false
+        s.hold_tip = TIP_NONE
     } else {
         show_side_hint(mut s)
     }
@@ -147,6 +147,8 @@ pub fn reset_history(mut s: State) {
     s.input.pending_page = Page {}
     s.input.current = Stroke {}
     s.input.gesture = Gesture.Idle
+    s.input.erase_targets.clear()
+    s.input.wheel_accum_y = 0.0
     clear_selection(mut s)
 }
 
@@ -198,6 +200,164 @@ fn erase_at(mut s: State, x: f32, y: f32) {
     note_ink_structural(mut s)
     s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
     mark_dirty(mut s)
+}
+
+fn add_erase_targets(mut s: State, x: f32, y: f32) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let page = s.doc.notebooks[ni].pages[pi]
+    for i in 0..page.strokes.len() {
+        if !erase_hit(page.strokes[i], x, y) { continue }
+        let present = for k in 0..s.input.erase_targets.len() {
+            if s.input.erase_targets[k] == i { break true }
+        } else { false }
+        if !present { s.input.erase_targets.push(i) }
+    }
+}
+
+/// Removes the strokes collected by the whole-object eraser preview. Call on release.
+fn commit_whole_erase(mut s: State) -> bool {
+    let n_targets = s.input.erase_targets.len()
+    if n_targets == 0u64 { return false }
+    let .Some((ni, pi)) = s.page_slot() else {
+        s.input.erase_targets.clear()
+        return false
+    }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let kept: Vec<Stroke> = []
+    for i in 0..page.strokes.len() {
+        let skip = for k in 0..n_targets {
+            if s.input.erase_targets[k] == i { break true }
+        } else { false }
+        if !skip { kept.push(page.strokes[i].clone()) }
+    }
+    if kept.len() == page.strokes.len() {
+        s.input.erase_targets.clear()
+        return false
+    }
+    commit_pending(mut s)
+    s.doc.notebooks[ni].pages[pi].strokes = move kept
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    mark_dirty(mut s)
+    s.input.erase_targets.clear()
+    true
+}
+
+fn lerp_pt(a: Pt, b: Pt, t: f32) -> Pt {
+    Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, p: a.p + (b.p - a.p) * t }
+}
+
+fn close_erase_piece(mut out: Vec<Stroke>, st: Stroke, mut cur: Vec<Pt>) {
+    if cur.len() == 0u64 { return }
+    let pts = std.mem.replace(mut cur, [])
+    out.push(Stroke { tool: st.tool, color: st.color, size: st.size, points: move pts })
+}
+
+/// Cuts one stroke around an eraser disc, appending the surviving pieces to `out`. The stroke
+/// is replaced by zero, one or more smaller strokes split at the circle boundary; a stroke
+/// whose centreline never enters the disc is re-emitted unchanged. Returns true if it changed.
+fn erase_partial_stroke(st: Stroke, x: f32, y: f32, mut out: Vec<Stroke>) -> bool {
+    let r = ERASER_RADIUS + st.size * 0.5
+    let r2 = r * r
+    let n = st.points.len()
+    if n == 0u64 { return false }
+    if n == 1u64 {
+        let p0 = st.points[0]
+        let dx = p0.x - x
+        let dy = p0.y - y
+        if dx * dx + dy * dy <= r2 { return true }
+        out.push(st.clone())
+        return false
+    }
+    let changed = false
+    let cur: Vec<Pt> = []
+    for i in 1..n {
+        let a = st.points[i - 1u64]
+        let b = st.points[i]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let fx = a.x - x
+        let fy = a.y - y
+        let A = dx * dx + dy * dy
+        let C = fx * fx + fy * fy - r2
+        let has_inside = false
+        let s_t: f32 = 0.0
+        let e_t: f32 = 1.0
+        if A < 1.0e-9 {
+            if C <= 0.0 { has_inside = true }
+        } else {
+            let B = 2.0 * (fx * dx + fy * dy)
+            let disc = B * B - 4.0 * A * C
+            if disc > 0.0 {
+                let sq = std.f32.sqrt(disc)
+                let r1 = (-B - sq) / (2.0 * A)
+                let r2b = (-B + sq) / (2.0 * A)
+                let lo = std.num.max<f32>(r1, 0.0)
+                let hi = std.num.min<f32>(r2b, 1.0)
+                if hi > lo {
+                    has_inside = true
+                    s_t = lo
+                    e_t = hi
+                }
+            }
+        }
+        if !has_inside {
+            if cur.len() == 0u64 { cur.push(a) }
+            cur.push(b)
+        } else {
+            changed = true
+            // Prefix outside the disc (a..entry) becomes its own piece.
+            if s_t > 0.0001 {
+                if cur.len() == 0u64 { cur.push(a) }
+                cur.push(lerp_pt(a, b, s_t))
+                close_erase_piece(mut out, st, mut cur)
+            } else {
+                close_erase_piece(mut out, st, mut cur)
+            }
+            // Suffix outside the disc (exit..b) starts a fresh piece.
+            if e_t < 0.9999 {
+                cur.push(lerp_pt(a, b, e_t))
+                cur.push(b)
+            }
+        }
+    }
+    close_erase_piece(mut out, st, mut cur)
+    changed
+}
+
+fn erase_partial_at(mut s: State, x: f32, y: f32) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let kept: Vec<Stroke> = []
+    let any = false
+    for i in 0..page.strokes.len() {
+        let st = page.strokes[i]
+        if !erase_hit(st, x, y) {
+            kept.push(st.clone())
+        } else if erase_partial_stroke(st, x, y, mut kept) {
+            any = true
+        } else {
+            kept.push(st.clone())
+        }
+    }
+    if !any { return }
+    commit_pending(mut s)
+    s.doc.notebooks[ni].pages[pi].strokes = move kept
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    mark_dirty(mut s)
+}
+
+/// Applies one eraser sample according to the selected mode. Whole-object mode only collects
+/// preview targets until release; partial mode trims/splits strokes immediately.
+fn erase_point(mut s: State, x: f32, y: f32) {
+    if s.eraser_partial {
+        erase_partial_at(mut s, x, y)
+    } else {
+        add_erase_targets(mut s, x, y)
+    }
 }
 
 fn append_point(mut s: State, x: f32, y: f32, p: f32) {
@@ -259,7 +419,7 @@ pub fn create_notebook(mut s: State, template: u8) {
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
     s.hand_active = false
-    s.hand_tip_visible = false
+    s.hold_tip = TIP_NONE
     s.screen = Screen.Editor
     if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(ni_f) {
         let _ = ni_f
@@ -292,7 +452,7 @@ pub fn open_notebook(mut s: State, id: u64) {
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
         s.hand_active = false
-        s.hand_tip_visible = false
+        s.hold_tip = TIP_NONE
         s.pages_open = false
         s.overlay = Overlay.Closed
         s.search.open = false
@@ -362,7 +522,7 @@ pub fn go_back(mut s: State) {
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
         s.hand_active = false
-        s.hand_tip_visible = false
+        s.hold_tip = TIP_NONE
         s.pages_open = false
         s.overlay = Overlay.Closed
         s.input.scroll_drag_active = false
@@ -438,7 +598,7 @@ pub fn agent_select_lasso(mut s: State, xs: [f32]) {
     fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 + n * 1_000_000u64 })
 }
 
-/// Draws the active line/ellipse/rectangle tool between normalized drag corners.
+/// Draws the active line/ellipse/rectangle/triangle tool between normalized drag corners.
 pub fn agent_shape(mut s: State, xs: [f32]) {
     if xs.len() < 4u64 || s.page_slot() is .None || !is_shape_tool(s.tool) { return }
     snapshot_page(mut s)
@@ -462,7 +622,11 @@ pub fn agent_erase(mut s: State, nx: f32, ny: f32) {
     if s.page_slot() is .None { return }
     let (pw, ph) = s.page_size()
     snapshot_page(mut s)
-    erase_at(mut s, nx * pw, ny * ph)
+    if s.eraser_partial {
+        erase_partial_at(mut s, nx * pw, ny * ph)
+    } else {
+        erase_at(mut s, nx * pw, ny * ph)
+    }
     s.input.pending_valid = false
     s.input.pending_page = Page {}
 }
@@ -493,7 +657,8 @@ pub fn set_stylus_button(mut s: State, down: bool) {
             if s.page_slot() is .Some(_) {
                 snapshot_page(mut s)
                 s.input.gesture = Gesture.Erase
-                if s.input.tool_kind != PointerKind.Finger { erase_at(mut s, x, y) }
+                s.input.erase_targets.clear()
+                if s.input.tool_kind != PointerKind.Finger { erase_point(mut s, x, y) }
             } else {
                 s.input.gesture = Gesture.Idle
             }
@@ -530,6 +695,7 @@ fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -
     s.input.press_t_ns = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
     s.input.gesture_moved = false
     s.input.scroll_drag_active = false
+    s.input.wheel_accum_y = 0.0
     stop_fling_for_touch(mut s)
     if mode == Gesture.Text {
         s.input.gesture = Gesture.Idle
@@ -548,7 +714,7 @@ fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -
         pan_record(mut s, t_ns)
         return false
     }
-    let pg = editor_page_geom(s, canvas_area_w(s), canvas_area_h(s))
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
     s.input.gesture_slop = TAP_SLOP_DP / std.num.max<f32>(pg.scale, 0.05)
     s.input.pan_gesture_active = false
     if s.page_slot() is .None { return false }
@@ -564,9 +730,10 @@ fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -
     } else if mode == Gesture.Erase {
         snapshot_page(mut s)
         s.input.gesture = Gesture.Erase
+        s.input.erase_targets.clear()
         // A finger eraser waits for movement past the tap slop so a still finger tap can
-        // toggle chrome without deleting a stroke; stylus/mouse erasers erase immediately.
-        if s.input.tool_kind != PointerKind.Finger { erase_at(mut s, x, y) }
+        // toggle chrome without deleting a stroke; stylus/mouse erasers respond immediately.
+        if s.input.tool_kind != PointerKind.Finger { erase_point(mut s, x, y) }
     } else if mode == Gesture.Shape {
         snapshot_page(mut s)
         s.input.gesture = Gesture.Shape
@@ -616,12 +783,17 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
         return false
     }
     if s.input.gesture == Gesture.Erase {
+        let tap = is_finger_tap(s, t_ns)
+        if !tap && !s.eraser_partial {
+            let _ = commit_whole_erase(mut s)
+        }
+        s.input.erase_targets.clear()
         if s.input.pending_valid {
             s.input.pending_valid = false
             s.input.pending_page = Page {}
         }
         s.input.gesture = Gesture.Idle
-        if is_finger_tap(s, t_ns) {
+        if tap {
             toggle_chrome(mut s)
             return false
         }
@@ -699,6 +871,12 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    // Any action dismisses a held tooltip; only the press-start message keeps/opens one.
+    let keep_tip = match msg {
+        .HoldTipStart { .. } => true,
+        _ => false
+    }
+    if !keep_tip { s.hold_tip = TIP_NONE }
     match move msg {
         .NewNotebook => {
             s.plus_menu_open = false
@@ -718,7 +896,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .SetTool(tool) => {
             if tool <= TOOL_MAX && s.input.gesture == Gesture.Idle {
                 s.hand_active = false
-                s.hand_tip_visible = false
+                s.hold_tip = TIP_NONE
                 if s.text.active && tool != TOOL_TEXT { finish_text_edit(mut s, true) }
                 if tool != s.tool {
                     if !(is_select_tool(tool) && is_select_tool(s.tool)) {
@@ -731,18 +909,20 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .ToggleHandTool => {
-            s.hand_tip_visible = false
+            s.hold_tip = TIP_NONE
             toggle_hand_tool(mut s)
         }
-        .HandToolPress => {
-            if !s.chrome_hidden { s.hand_tip_visible = true }
+        .HoldTipStart { tip, x, y, w, h } => {
+            if !s.chrome_hidden && tip != TIP_NONE {
+                s.hold_tip = tip
+                s.hold_tip_x = x
+                s.hold_tip_y = y
+                s.hold_tip_w = w
+                s.hold_tip_h = h
+            }
         }
-        .HandToolRelease { moved } => {
-            s.hand_tip_visible = false
-            if !moved { toggle_hand_tool(mut s) }
-        }
-        .HandToolCancel => {
-            s.hand_tip_visible = false
+        .HoldTipCancel => {
+            s.hold_tip = TIP_NONE
         }
         .SetColor(ix) => {
             if s.tool == TOOL_HIGHLIGHT {
@@ -761,6 +941,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ToggleSelAspect => {
             if s.input.gesture == Gesture.Idle {
                 s.sel_keep_aspect = !s.sel_keep_aspect
+            }
+        }
+        .SetEraserPartial(partial) => {
+            if s.input.gesture == Gesture.Idle {
+                s.eraser_partial = partial
             }
         }
         .SetTextDraft(text) => {
@@ -940,7 +1125,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             } else if s.input.gesture == Gesture.Erase {
                 track_gesture_move(mut s, x, y)
                 if s.input.tool_kind != PointerKind.Finger || s.input.gesture_moved {
-                    erase_at(mut s, x, y)
+                    erase_point(mut s, x, y)
                 }
             } else if s.input.gesture == Gesture.Pan {
                 let old_x = s.view.pan_x
@@ -972,6 +1157,49 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .TileTick => {
             s.input.tile_tick_pending = false
+        }
+        .EditorWheel { dy } => {
+            if s.screen == Screen.Editor && std.f32.is_finite(dy) && dy != 0.0
+                && s.input.gesture == Gesture.Idle && !s.input.fling_active {
+                if s.text.active { finish_text_edit(mut s, true) }
+                if is_continuous_layout(s) {
+                    let old_x = s.view.pan_x
+                    let old_y = s.view.pan_y
+                    if s.view.page_layout == PageLayout.Horizontal {
+                        s.view.pan_x -= dy
+                    } else {
+                        s.view.pan_y -= dy
+                    }
+                    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+                    if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
+                    sync_active_page(mut s)
+                } else if s.view.zoom > 1.01 {
+                    let old_y = s.view.pan_y
+                    s.view.pan_y -= dy
+                    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+                    if s.view.pan_y != old_y { note_zoom_activity(mut s) }
+                } else {
+                    s.input.wheel_accum_y += dy
+                    let threshold = 60.0
+                    if s.input.wheel_accum_y >= threshold {
+                        s.input.wheel_accum_y = 0.0
+                        if s.page_slot() is .Some((ni, _)) {
+                            if s.page_ix + 1u64 < s.doc.notebooks[ni].pages.len() {
+                                s.page_ix += 1u64
+                                reset_view(mut s)
+                                reset_history(mut s)
+                            }
+                        }
+                    } else if s.input.wheel_accum_y <= -threshold {
+                        s.input.wheel_accum_y = 0.0
+                        if s.page_ix > 0u64 {
+                            s.page_ix -= 1u64
+                            reset_view(mut s)
+                            reset_history(mut s)
+                        }
+                    }
+                }
+            }
         }
         .ScrollDrag { ratio } => {
             if s.screen == Screen.Editor && is_continuous_layout(s) {
@@ -1026,9 +1254,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.input.select_path.clear()
             } else if s.input.gesture == Gesture.MoveSelection {
                 finish_selection_transform(mut s, false)
-            } else if s.input.gesture == Gesture.Erase && s.input.pending_valid {
-                s.input.pending_valid = false
-                s.input.pending_page = Page {}
+            } else if s.input.gesture == Gesture.Erase {
+                s.input.erase_targets.clear()
+                if s.input.pending_valid {
+                    s.input.pending_valid = false
+                    s.input.pending_page = Page {}
+                }
             } else if s.input.gesture == Gesture.Pan {
                 stop_fling_for_touch(mut s)
                 s.input.pan_gesture_active = false

@@ -26,8 +26,11 @@
    under `~/.cache/bloodnotes/thumbs` on Linux or app-private storage on Android. A notebook
    opens and is saved as `<slug>-<id>.bnote`.
 3. **Write, draw, add text and select.** Pen and highlighter have their own palettes and three
-   sizes. The shapes button shares the pen colour/size palette and offers **Line**, **Ellipse**
-   and **Rectangle** tools with a live drag preview; shapes are saved as ordinary pen strokes.
+   sizes. The shapes button shares the pen colour/size palette and offers **Line**, **Ellipse**,
+   **Rectangle** and **Triangle** tools with a live drag preview; shapes are saved as ordinary
+   pen strokes. The eraser options pill switches between **Whole** (strokes under the eraser
+   are tinted red as a preview and removed on release; Cancel discards) and **Partial** (the
+   eraser trims/splits strokes around its disc with a live preview while dragging).
    The select button offers **Lasso** and **Rectangle** selection: loop or box around strokes
    and text boxes (selected objects are tinted with a bounding box, three compact scale handles
    per corner/axis and a rotate knob; text-only selections hide the rotate knob). Drag inside
@@ -35,8 +38,10 @@
    aspect ratio when dragged near the diagonal); drag a side midpoint to scale only that axis;
    tap **Aspect** in the options pill to lock the aspect ratio for uniform scaling from the
    opposite corner/edge; or drag the knob to rotate (strokes only). Everything is page-clamped,
-   previewed cheaply, and committed as one undo step; press Delete to remove the selection. Tap
-   empty space, switch tools or press Back to clear. The **T** text tool places editable text
+   previewed cheaply, and committed as one undo step; press the icon-only trash button (hold it
+   for the Delete selection tooltip) to remove the selection. Tap empty space, switch tools or
+   press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
+   tooltip; the top bar order is Back, then Search. The **T** text tool places editable text
    boxes: tap empty page space to create one or tap an existing box to edit it inline on the
    page — the wrapped draft and caret render in place and the Android keyboard opens as soon as
    the box starts editing (or desktop keys type). Pick a pen colour and text size in the
@@ -44,9 +49,14 @@
    box. Text wraps to its box width, appears in thumbnails/page previews, and is exported to
    PDF as real selectable text. If you use a stylus, holding its barrel button
    temporarily turns the pen into an eraser (including mid-stroke) and releasing returns to the
-   selected pen/highlighter. Undo/redo keeps 40 steps per page. Pen width follows
-   stylus pressure and each stroke is drawn as a smooth filled ribbon; the eraser removes whole
-   strokes. The top page pill changes pages,
+   selected pen/highlighter. On Linux graphics tablets, pressure, eraser tip and barrel button
+   come from readable evdev tablet devices (`/dev/input/event*`, normally granted to the active
+   desktop session by udev/logind ACLs or the `input` group); X11/XWayland forwards the
+   stylus as pointer events, while native Wayland tablet-v2 events need support in `pkg/ui`'s
+   Linux shell. A mouse uses 0.55 pressure.
+   Undo/redo keeps 40 steps per page. Pen width follows stylus pressure and each stroke is
+   drawn as a smooth filled ribbon; settled highlighter curves render as one clean alpha layer.
+   The top page pill changes pages,
    adds a page and cycles the layout: **Single page → Vertical stack → Horizontal side by side**
    (PDFs default to vertical; the choice is saved in notebook metadata). Tapping the page
    number opens the **Pages** sheet: a virtualized, kinetic-scrolling grid that renders and
@@ -55,9 +65,15 @@
    original PDF file is untouched) or add a page; the indicator grows for 100+ page notebooks. The zoom pill (50–3200%; tap the percentage to fit) is
    transient: it sits above the bottom colour bar on the right, appears after an actual scroll
    or zoom (drag, fling, pinch, page jump or scrubber), and fades out 1.2 s after activity stops.
-   On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit. Drag with a finger to pan by default, or enable the
+   On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit;
+   plain mouse wheel scrolls continuous layouts, pans a zoomed page, or turns pages at fit zoom.
+   Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z undo/redo, Esc goes back and Delete/Backspace removes the
+   selection. Drag with a finger to pan by default, or enable the
    hand tool to pan with a stylus, finger or mouse when zoomed; with a stylus and the hand tool
-   off, drag on paper to write. Committed ink is cached in tiles, so pages
+   off, drag on paper to write. The current `pkg/ui` Linux shell does not provide touch or
+   two-finger pinch events, so Linux desktop touchscreens are not supported; touchscreen
+   tablets with a stylus work through the evdev pressure/eraser/barrel bridge under the same
+   mouse/pointer events. Committed ink is cached in tiles, so pages
    packed with handwriting and scribble fills stay responsive.
    In continuous layouts just scroll to the next page; the page nearest the centre becomes active
    and crisp, neighbours show low-res previews, and pressing a stylus on any visible page writes
@@ -70,15 +86,18 @@
    The **hand tool** at the right of the bottom toolbar turns dragging with a stylus, finger or
    left mouse button into scrolling/panning; tap it again to return to whichever tool you were
    using before (pen, eraser, selection, text, shapes). Press and hold the hand button to see a
-   tooltip anchored directly above (or below) the button itself. Fingers otherwise pan by
+   tooltip anchored directly above (or below) the button itself — the same reusable hold
+   tooltip works on every toolbar tool, subtool, mode chip, Delete and top-bar action. Fingers otherwise pan by
    default while a stylus draws, and two fingers always pan and zoom simultaneously (pinch
    deadzone filtering keeps two-finger scrolling from jittering the zoom). A single finger tap
    in the editor hides or shows all UI chrome. On Android hiding chrome also enters immersive
    fullscreen and hides the status and navigation bars; hiding chrome frees the top/bottom
    editor bars so 100% fit fills the newly available content area and showing chrome shrinks it
-   back, with ink and camera kept aligned to the same geometry. Stylus taps always draw or erase
-   when the hand tool is off. The search button at the far left of the top bar
-   (before Back) opens an in-notebook search panel: matches in page titles, typed text boxes
+   back, with ink and camera kept aligned to the same geometry (shrinking/hiding chrome or
+   Android keyboard insets invalidate the PDF camera too, so PDF and ink can never drift apart).
+   Stylus taps always draw or erase
+   when the hand tool is off. The search button at the left of the top bar, immediately right of
+   Back, opens an in-notebook search panel: matches in page titles, typed text boxes
    and PDF text show snippets, tapping a result jumps to that page, and dragging the result
    list scrolls it with kinetic fling instead of drawing on the page.
 4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
@@ -179,6 +198,15 @@ notebooks.
 - **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
   time order with its pressure. Capture distance adapts to zoom and pressure gets a
   distance-adaptive low-pass filter.
+- **Input on Linux.** `linux/host_linux.c` watches readable evdev graphics tablets for
+  pressure, pen/eraser tool type and barrel buttons, and reports the live window viewport so
+  resizing updates the shared camera; wheel scrolling, Ctrl/Cmd+wheel zoom, keyboard zoom/
+  undo/redo, Esc and Delete/Backspace cover desktop navigation. Touchscreen/two-finger gesture
+  events are not exposed by the current `pkg/ui` Linux shell.
+- **Shared Android/Linux host flows.** `hostkit/runtime.blood` implements archive/page byte
+  loading via host callbacks, folder load/save, PDF open/export, search indexing, home/page
+  thumbnails and lazy-page followups once for both hosts; platform packages supply only
+  storage, update-install and UI-shell adapters.
 - **Benchmarks from the Linux headless build (lavapipe, 411×860@2x, cold):** `home` 0.28 s;
   `stress` (2,500 strokes / 30,000 points) 0.49 s; `flood` (10,000 strokes / 120,000 points)
   0.71 s; 88-tile 1600×2560 @ 400% flood page 1.24 s; flood at 800% with 40 pan increments and
@@ -188,8 +216,9 @@ notebooks.
 - **PDF gesture sheet:** every PDF page has a cached full-page low-resolution texture (max side
   1024 px) drawn under the transformed viewport texture while panning/zooming, so long pans
   never expose blank PDF margins.
-- **Limits:** in-app highlighter compositing is translucent source-over (no multiply blend mode
-  in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch, ink
+- **Limits:** wet highlighter compositing is translucent source-over (no multiply blend mode
+  in `pkg/ui`; settled dry tiles/previews/thumbnails composite each stroke as one max-coverage
+  union and PDF export uses Multiply), tessellation runs on CPU into one GPU batch, ink
   preview/tile rasterization still runs on the UI thread (budgeted per frame; PDF rasterization
   runs on its background worker), non-active pages show previews/thumbnails while scrolling and
   upgrade to full-resolution ink tiles after settle, the full tile cache is per visible page,
@@ -214,7 +243,7 @@ Commands: `demo <name>` (`home`, `editor`, `highlight`, `eraser`, `zoom`, `page2
 `dots`, `templates`, `empty`, `folder`, `plus`, `stress`, `flood`, `live`), `home`, `templates`,
 `new <blank|ruled|grid|dots>`, `open <index>`,
 `title <text>`, `page <n>`, `prev-page`, `next-page`, `add-page`,
-`tool <pen|highlighter|eraser|line|ellipse|rect|lasso|select-rect|text>`, `color <i>`,
+`tool <pen|highlighter|eraser|line|ellipse|rect|triangle|lasso|select-rect|text>`, `color <i>`, `triangle x0,y0,x1,y1`, `eraser-mode <whole|partial>`,
 `size <i>`, `zoom <f>`, `pan <x> <y>`, `layout <single|vertical|horizontal>`,
 `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`, `stroke x,y,p ...` (normalized page
 coordinates), `erase x,y`, `text <nx> <ny> <content...>` (places a committed text box),
@@ -236,9 +265,10 @@ vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
 
 ## Roadmap
 
-- **Next** — velocity-aware tile prefetch; share sheet on Android; partial-stroke eraser; PDF
-  outlines; richer text fonts; per-page tile cache persistence across long jumps.
-- **Later** — true multiply-blended highlighters in-app; images, handwriting OCR, shapes, tape,
+- **Next** — velocity-aware tile prefetch; share sheet on Android; PDF outlines; richer text
+  fonts; per-page tile cache persistence across long jumps; Linux touch/two-finger input when
+  `pkg/ui`'s Linux shell supports it.
+- **Later** — true multiply-blended wet highlighters in-app; images, handwriting OCR, tape,
   audio, optional infinite canvas, scribble-to-fill shapes.
 
 ## Building

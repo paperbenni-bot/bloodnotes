@@ -135,14 +135,17 @@ fn size_chip(mut v: ui.View<Msg>, key: str, ix: u64, selected: bool) {
 }
 
 fn shape_tool_icon(tool: u8) -> u64 {
-    if tool == TOOL_ELLIPSE { ICON_ELLIPSE } else if tool == TOOL_RECT { ICON_RECTANGLE } else { ICON_LINE }
+    if tool == TOOL_ELLIPSE { ICON_ELLIPSE }
+    else if tool == TOOL_RECT { ICON_RECTANGLE }
+    else if tool == TOOL_TRIANGLE { ICON_TRIANGLE }
+    else { ICON_LINE }
 }
 
 fn select_tool_icon(tool: u8) -> u64 {
     if tool == TOOL_SELECT_RECT { ICON_SELECT_RECT } else { ICON_LASSO }
 }
 
-fn subtool_chip(mut v: ui.View<Msg>, s: State, key: str, icon: u64, selected: bool, move msg: Msg) {
+fn subtool_chip(mut v: ui.View<Msg>, s: State, key: str, icon: u64, tip: u8, selected: bool, move msg: Msg) {
     let st = v.style(ui.Style {
         bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
         hover_bg: .Some(COL_HOVER)
@@ -152,8 +155,26 @@ fn subtool_chip(mut v: ui.View<Msg>, s: State, key: str, icon: u64, selected: bo
         border: .Some(if selected { COL_ACCENT } else { COL_LINE })
     })
     v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: st, align: .Center, justify: .Center }) { mut v =>
-        v.on_click(move msg)
+        v.on_click(msg.clone())
+        attach_hold_tip(mut v, tip, move msg)
         v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(icon, false))
+    }
+}
+
+fn eraser_mode_chip(mut v: ui.View<Msg>, s: State, key: str, label: str, tip: u8, selected: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 10.0
+        border_w: if selected { 1.2 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    v.row(key, ui.Box { w: .Fixed(60.0), h: .Fixed(30.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        attach_hold_tip(mut v, tip, move msg)
+        v.describe_label(label)
+        v.text("t", label, v.style(text_style(font(11.5, ui.FACE_BOLD), if selected { COL_ACCENT } else { COL_MUTED })))
     }
 }
 
@@ -171,10 +192,11 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
         if s.hand_active {
             v.text("hint", "Hand tool — drag to scroll", hint_st)
         } else if s.tool == TOOL_ERASER || s.input.stylus_button_down {
-            v.text("hint", "Drag across ink to erase whole strokes", hint_st)
+            eraser_mode_chip(mut v, s, "erase_whole", "Whole", TIP_ERASER_WHOLE, !s.eraser_partial, Msg.SetEraserPartial(false))
+            eraser_mode_chip(mut v, s, "erase_part", "Partial", TIP_ERASER_PARTIAL, s.eraser_partial, Msg.SetEraserPartial(true))
         } else if is_select_tool(s.tool) {
-            subtool_chip(mut v, s, "t_lasso", ICON_LASSO, s.tool == TOOL_LASSO, Msg.SetTool(TOOL_LASSO))
-            subtool_chip(mut v, s, "t_rectsel", ICON_SELECT_RECT, s.tool == TOOL_SELECT_RECT, Msg.SetTool(TOOL_SELECT_RECT))
+            subtool_chip(mut v, s, "t_lasso", ICON_LASSO, TIP_LASSO, s.tool == TOOL_LASSO, Msg.SetTool(TOOL_LASSO))
+            subtool_chip(mut v, s, "t_rectsel", ICON_SELECT_RECT, TIP_SELECT_RECT, s.tool == TOOL_SELECT_RECT, Msg.SetTool(TOOL_SELECT_RECT))
             v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
             vdivider(mut v, "vsep", 20.0)
             v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
@@ -201,15 +223,15 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                     bg: .Some(COL_DANGER_SOFT)
                     hover_bg: .Some(rgba(0xE5484D, 0.18))
                     pressed_bg: .Some(rgba(0xE5484D, 0.26))
-                    radius: 10.0
+                    radius: 13.0
                 })
                 v.row("sel_del", ui.Box {
-                    w: .Hug, h: .Fixed(30.0), style: del_st, align: .Center, justify: .Center, gap: 4.0,
-                    pad: ui.Insets.xy(10.0, 0.0)
+                    w: .Fixed(26.0), h: .Fixed(26.0), style: del_st, align: .Center, justify: .Center
                 }) { mut v =>
                     v.on_click(Msg.DeleteSelection)
-                    v.image("i", ui.Size { w: 14.0, h: 14.0 }, s.icon_image(ICON_TRASH, false))
-                    v.text("t", "Delete", v.style(text_style(font(12.0, ui.FACE_BOLD), COL_DANGER)))
+                    attach_hold_tip(mut v, TIP_DELETE_SELECTION, Msg.DeleteSelection)
+                    v.describe_label("Delete selection")
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_TRASH, false))
                 }
             } else {
                 let hint = if s.tool == TOOL_LASSO { "Draw around ink or text to select" } else { "Drag a box around ink or text" }
@@ -217,9 +239,10 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
             }
         } else if compact {
             if !is_text_tool {
-                subtool_chip(mut v, s, "t_line", ICON_LINE, s.tool == TOOL_LINE, Msg.SetTool(TOOL_LINE))
-                subtool_chip(mut v, s, "t_ellipse", ICON_ELLIPSE, s.tool == TOOL_ELLIPSE, Msg.SetTool(TOOL_ELLIPSE))
-                subtool_chip(mut v, s, "t_rect", ICON_RECTANGLE, s.tool == TOOL_RECT, Msg.SetTool(TOOL_RECT))
+                subtool_chip(mut v, s, "t_line", ICON_LINE, TIP_LINE, s.tool == TOOL_LINE, Msg.SetTool(TOOL_LINE))
+                subtool_chip(mut v, s, "t_ellipse", ICON_ELLIPSE, TIP_ELLIPSE, s.tool == TOOL_ELLIPSE, Msg.SetTool(TOOL_ELLIPSE))
+                subtool_chip(mut v, s, "t_rect", ICON_RECTANGLE, TIP_RECT, s.tool == TOOL_RECT, Msg.SetTool(TOOL_RECT))
+                subtool_chip(mut v, s, "t_tri", ICON_TRIANGLE, TIP_TRIANGLE, s.tool == TOOL_TRIANGLE, Msg.SetTool(TOOL_TRIANGLE))
                 v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
                 vdivider(mut v, "vsep", 20.0)
                 v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
@@ -249,6 +272,7 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                 })
                 v.row("text_del", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: del_st, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(Msg.DeleteText)
+                    attach_hold_tip(mut v, TIP_DELETE_TEXT, Msg.DeleteText)
                     v.describe_label("Delete text")
                     v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_TRASH, false))
                 }
@@ -260,6 +284,7 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                 })
                 v.row("text_done", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: done_st, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(Msg.CommitText)
+                    attach_hold_tip(mut v, TIP_DONE_TEXT, Msg.CommitText)
                     v.describe_label("Done editing text")
                     v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_CHECK, true))
                 }
@@ -281,8 +306,8 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
 }
 
 /// Bottom-bar hand tool: drag with a stylus, finger or mouse to scroll/pan. Tapping toggles
-/// it on/off and restores whichever drawing/selection tool was active before. Press-and-hold
-/// shows an anchored tooltip above the button.
+/// it on/off and restores whichever drawing/selection tool was active before. Holding shows
+/// its reusable anchored tooltip above the button.
 fn hand_tool_button(mut v: ui.View<Msg>, s: State) {
     let active = s.hand_active
     let action_st = v.style(ui.Style {
@@ -293,25 +318,11 @@ fn hand_tool_button(mut v: ui.View<Msg>, s: State) {
         animate: true
         transition: .Curve(motion.SETTLE.enter)
     })
-    v.stack("hand_tool", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }) { mut v =>
-        v.button_box("action", "", .Fill, .Fill, action_st, Msg.ToggleHandTool)
+    v.row("hand_tool", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), style: action_st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(Msg.ToggleHandTool)
+        attach_hold_tip(mut v, TIP_HAND, Msg.ToggleHandTool)
         v.describe_label(if active { "Hand tool active" } else { "Hand tool" })
-        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
-            match ev.kind {
-                .Start => .Some(Msg.HandToolPress)
-                .End => .Some(Msg.HandToolRelease {
-                    moved: std.f32.abs(ev.dx) > 12.0 || std.f32.abs(ev.dy) > 12.0
-                })
-                .Cancel => .Some(Msg.HandToolCancel)
-                .Move => .None
-            }
-        })
-        v.stack("visual", ui.Box.fill()) { mut v =>
-            v.decorative()
-            v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(ICON_HAND, active))
-            }
-        }
+        v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(ICON_HAND, active))
     }
 }
 
@@ -329,19 +340,19 @@ fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
     v.row("toolbar", ui.Box {
         w: .Hug, h: .Fixed(50.0), style: st, align: .Center, gap: 1.0, pad: ui.Insets.xy(5.0, 0.0)
     }) { mut v =>
-        tool_button(mut v, s, "pen", ICON_PEN, if !s.hand_active && !held_erase && s.tool == TOOL_PEN { .Active } else { .Idle }, Msg.SetTool(TOOL_PEN))
-        tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if !s.hand_active && !held_erase && s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, Msg.SetTool(TOOL_HIGHLIGHT))
-        tool_button(mut v, s, "er", ICON_ERASER, if !s.hand_active && (held_erase || s.tool == TOOL_ERASER) { .Active } else { .Idle }, Msg.SetTool(TOOL_ERASER))
-        tool_button(mut v, s, "text", ICON_TEXT, if !s.hand_active && !held_erase && s.tool == TOOL_TEXT { .Active } else { .Idle }, Msg.SetTool(TOOL_TEXT))
+        tool_button(mut v, s, "pen", ICON_PEN, if !s.hand_active && !held_erase && s.tool == TOOL_PEN { .Active } else { .Idle }, TIP_PEN, Msg.SetTool(TOOL_PEN))
+        tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if !s.hand_active && !held_erase && s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, TIP_HIGHLIGHTER, Msg.SetTool(TOOL_HIGHLIGHT))
+        tool_button(mut v, s, "er", ICON_ERASER, if !s.hand_active && (held_erase || s.tool == TOOL_ERASER) { .Active } else { .Idle }, TIP_ERASER, Msg.SetTool(TOOL_ERASER))
+        tool_button(mut v, s, "text", ICON_TEXT, if !s.hand_active && !held_erase && s.tool == TOOL_TEXT { .Active } else { .Idle }, TIP_TEXT_TOOL, Msg.SetTool(TOOL_TEXT))
         let shape_icon = if is_shape_tool(s.tool) { shape_tool_icon(s.tool) } else { shape_tool_icon(s.last_shape_tool) }
-        tool_button(mut v, s, "shapes", shape_icon, if !s.hand_active && !held_erase && is_shape_tool(s.tool) { .Active } else { .Idle }, Msg.SetTool(s.last_shape_tool))
+        tool_button(mut v, s, "shapes", shape_icon, if !s.hand_active && !held_erase && is_shape_tool(s.tool) { .Active } else { .Idle }, TIP_SHAPES, Msg.SetTool(s.last_shape_tool))
         let sel_icon = if is_select_tool(s.tool) { select_tool_icon(s.tool) } else { select_tool_icon(s.last_select_tool) }
-        tool_button(mut v, s, "select", sel_icon, if !s.hand_active && !held_erase && is_select_tool(s.tool) { .Active } else { .Idle }, Msg.SetTool(s.last_select_tool))
+        tool_button(mut v, s, "select", sel_icon, if !s.hand_active && !held_erase && is_select_tool(s.tool) { .Active } else { .Idle }, TIP_SELECT, Msg.SetTool(s.last_select_tool))
         v.spacer("g1", .Fixed(2.0), .Fixed(1.0))
         vdivider(mut v, "sep1", 22.0)
         v.spacer("g2", .Fixed(2.0), .Fixed(1.0))
-        tool_button(mut v, s, "undo", ICON_UNDO, if can_undo { .Idle } else { .Disabled }, Msg.Undo)
-        tool_button(mut v, s, "redo", ICON_REDO, if can_redo { .Idle } else { .Disabled }, Msg.Redo)
+        tool_button(mut v, s, "undo", ICON_UNDO, if can_undo { .Idle } else { .Disabled }, TIP_UNDO, Msg.Undo)
+        tool_button(mut v, s, "redo", ICON_REDO, if can_redo { .Idle } else { .Disabled }, TIP_REDO, Msg.Redo)
         v.spacer("g3", .Fixed(2.0), .Fixed(1.0))
         vdivider(mut v, "sep2", 22.0)
         v.spacer("g4", .Fixed(2.0), .Fixed(1.0))
@@ -353,12 +364,13 @@ fn editor_top_bar(mut v: ui.View<Msg>, s: State, total: u64) {
     let pad_st = v.style(ui.Style {
         pad: ui.Insets { left: 12.0, top: s.view.safe_top + 9.0, right: 12.0, bottom: 9.0 }
     })
-    // Back at the left, page pill optically centred with a balancing 42 pt spacer on the right.
+    // Back first, then Search, at the left; page pill optically centred with a balancing
+    // 42 pt spacer on the right.
     v.row("topbar", ui.Box {
         w: .Fill, h: .Fixed(s.view.safe_top + EDITOR_TOP_H), style: pad_st, align: .Center, justify: .Start, gap: 6.0
     }) { mut v =>
-        icon_circle(mut v, s, "search", ICON_SEARCH, s.search.open, Msg.OpenSearch)
-        icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, Msg.Back)
+        icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, TIP_BACK, Msg.Back)
+        icon_circle(mut v, s, "search", ICON_SEARCH, s.search.open, TIP_SEARCH, Msg.OpenSearch)
         v.spacer("grow_l", .Fill, .Fixed(1.0))
         page_pill(mut v, s, total)
         v.spacer("grow_r", .Fill, .Fixed(1.0))
@@ -377,7 +389,10 @@ fn editor_top_bar(mut v: ui.View<Msg>, s: State, total: u64) {
             opacity: if export_enabled { 1.0 } else { 0.28 }
         })
         v.row("export", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), style: export_st, align: .Center, justify: .Center }) { mut v =>
-            if export_enabled { v.on_click(Msg.ExportPdf) }
+            if export_enabled {
+                v.on_click(Msg.ExportPdf)
+                attach_hold_tip(mut v, TIP_EXPORT, Msg.ExportPdf)
+            }
             v.describe_label("Export annotated PDF")
             v.image("i", ui.Size { w: 19.0, h: 19.0 }, s.icon_image(ICON_SHARE, false))
         }
@@ -409,14 +424,43 @@ fn zoom_hint_overlay(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// Toolbar width with the current fixed button/spacer/divider set; used to anchor the hand
-/// tooltip directly above its button instead of at the screen edge.
-const TOOLBAR_W: f32 = 358.0;
+/// Human-readable label for the active press-and-hold tooltip.
+fn hold_tip_label(s: State) -> str {
+    match s.hold_tip {
+        TIP_BACK => "Back"
+        TIP_SEARCH => "Search this notebook"
+        TIP_EXPORT => "Export annotated PDF"
+        TIP_PEN => "Pen"
+        TIP_HIGHLIGHTER => "Highlighter"
+        TIP_ERASER => "Eraser"
+        TIP_TEXT_TOOL => "Text"
+        TIP_SHAPES => "Shapes"
+        TIP_SELECT => "Select"
+        TIP_UNDO => "Undo"
+        TIP_REDO => "Redo"
+        TIP_HAND => if s.hand_active { "Hand tool active — tap to switch back" } else { "Hand tool — drag to scroll" }
+        TIP_LINE => "Line"
+        TIP_ELLIPSE => "Ellipse"
+        TIP_RECT => "Rectangle"
+        TIP_TRIANGLE => "Triangle"
+        TIP_LASSO => "Lasso select"
+        TIP_SELECT_RECT => "Box select"
+        TIP_DELETE_SELECTION => "Delete selection"
+        TIP_DELETE_TEXT => "Delete text"
+        TIP_DONE_TEXT => "Done editing text"
+        TIP_ERASER_WHOLE => "Eraser: erase whole strokes (previews targets)"
+        TIP_ERASER_PARTIAL => "Eraser: erase parts of strokes"
+        _ => ""
+    }
+}
 
-/// Tooltip shown while the hand-tool button is held down. It may overlay other UI (pills,
-/// options) because it only exists while held, and is anchored directly above (or below, if a
-/// button ever sits near the top edge) at the button's own screen position.
-fn hand_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
+/// Tooltip shown while any tool button is held down. It overlays other UI because it only
+/// exists while held, and is anchored directly above (or below, if the button sits near the
+/// top edge) using the pressed button's own screen rect.
+fn hold_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
+    if s.hold_tip == TIP_NONE { return }
+    let text = hold_tip_label(s)
+    if text.len() == 0u64 { return }
     let vp = v.vp()
     let wrap_st = v.style(ui.Style { fade_enter: true, fade_exit: true, animate: true })
     let tip_st = v.style(ui.Style {
@@ -428,41 +472,33 @@ fn hand_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
         pad: ui.Insets.xy(10.0, 6.0)
     })
     let lbl = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_WHITE))
-    let text = if s.hand_active {
-        "Hand tool active — tap to switch back"
-    } else {
-        "Hand tool — drag to scroll"
-    }
-    // Toolbar is centered; the hand button is the rightmost 36 dp button inside 5 dp padding.
-    let hand_cx = vp.w * 0.5 + TOOLBAR_W * 0.5 - 5.0 - 18.0
+    let center_x = s.hold_tip_x + s.hold_tip_w * 0.5
     let box_w = std.num.min<f32>(280.0, std.num.max<f32>(120.0, vp.w - 16.0))
-    let box_left = std.num.clamp<f32>(hand_cx - box_w * 0.5, 8.0, std.num.max<f32>(8.0, vp.w - box_w - 8.0))
-    // Bottom bar sits above safe_bottom+8; the 36 dp hand button is vertically centered in
-    // the 50 dp toolbar row.
-    let hand_top = s.view.height - s.view.safe_bottom - 51.0
-    let hand_bottom = hand_top + 36.0
-    let above = hand_top >= 72.0
+    let box_left = std.num.clamp<f32>(center_x - box_w * 0.5, 8.0, std.num.max<f32>(8.0, vp.w - box_w - 8.0))
+    let anchor_top = s.hold_tip_y
+    let anchor_bottom = s.hold_tip_y + s.hold_tip_h
+    let above = anchor_top >= 72.0
     if above {
-        let bottom_pad = std.num.max<f32>(0.0, s.view.height - (hand_top - 8.0))
-        v.col("hand_tip_wrap", ui.Box {
+        let bottom_pad = std.num.max<f32>(0.0, vp.h - (anchor_top - 8.0))
+        v.col("hold_tip_wrap", ui.Box {
             w: .Fill, h: .Fill, align: .Start, justify: .End, style: wrap_st,
             pad: ui.Insets { left: box_left, top: 0.0, right: 0.0, bottom: bottom_pad }
         }) { mut v =>
-            v.col("hand_tip_center", ui.Box { w: .Fixed(box_w), h: .Hug, align: .Center }) { mut v =>
-                v.row("hand_tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
+            v.col("hold_tip_center", ui.Box { w: .Fixed(box_w), h: .Hug, align: .Center }) { mut v =>
+                v.row("hold_tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
                     v.decorative()
                     v.text("t", text, lbl)
                 }
             }
         }
     } else {
-        let top_pad = std.num.clamp<f32>(hand_bottom + 8.0, 0.0, std.num.max<f32>(0.0, s.view.height - 1.0))
-        v.col("hand_tip_wrap", ui.Box {
+        let top_pad = std.num.clamp<f32>(anchor_bottom + 8.0, 0.0, std.num.max<f32>(0.0, vp.h - 1.0))
+        v.col("hold_tip_wrap", ui.Box {
             w: .Fill, h: .Fill, align: .Start, justify: .Start, style: wrap_st,
             pad: ui.Insets { left: box_left, top: top_pad, right: 0.0, bottom: 0.0 }
         }) { mut v =>
-            v.col("hand_tip_center", ui.Box { w: .Fixed(box_w), h: .Hug, align: .Center }) { mut v =>
-                v.row("hand_tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
+            v.col("hold_tip_center", ui.Box { w: .Fixed(box_w), h: .Hug, align: .Center }) { mut v =>
+                v.row("hold_tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
                     v.decorative()
                     v.text("t", text, lbl)
                 }
@@ -1200,14 +1236,19 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let texture_here = pdf_on && s.pdf.image != 0u32
         && s.pdf.sig.id == active_nb_id && s.pdf.sig.page == page_pi
     let crisp = texture_here && s.pdf_view_current(active_nb_id, page_pi)
-    let stale = texture_here && !crisp
-    let k = if stale && s.pdf.g0_scale > 0.0001 { g.scale / s.pdf.g0_scale } else { 1.0 }
-    let tx = if stale { g.x - k * s.pdf.g0_x } else { 0.0 }
-    let ty = if stale { g.y - k * s.pdf.g0_y } else { 0.0 }
-    let bx = area_w * 0.5 * (1.0 - k)
-    let by = area_h * 0.5 * (1.0 - k)
-    let px = if stale { tx - bx } else { 0.0 }
-    let py = if stale { ty - by } else { 0.0 }
+    // The uploaded viewport texture covers the stage of the camera it was rendered for
+    // (`sig.aw` × `sig.ah`) with page geometry `g0`. Map that old stage rectangle through the
+    // same page transform the ink uses: a texture pixel at normalized (u,v) projects to
+    // `g.x + (u*sig.aw - g0_x) * k`, so draw the image at the exact mapped rect. This keeps
+    // PDF and ink aligned even while a stale texture is on screen during a keyboard/IME,
+    // chrome-hide or window resize, and it handles crisp textures identically (k=1, tx=ty=0).
+    let k = if s.pdf.g0_scale > 0.0001 { g.scale / s.pdf.g0_scale } else { 1.0 }
+    let tx = g.x - k * s.pdf.g0_x
+    let ty = g.y - k * s.pdf.g0_y
+    let pw_old = if s.pdf.sig.aw > 0.0 { s.pdf.sig.aw } else { area_w }
+    let ph_old = if s.pdf.sig.ah > 0.0 { s.pdf.sig.ah } else { area_h }
+    let pw_new = k * pw_old
+    let ph_new = k * ph_old
     v.stack("editor_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(COL_DESK) }) }) { mut v =>
         v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: stage_bg }) { mut v =>
             // Paper sheets (or low-res PDF thumbnails for neighbouring pages) for every visible
@@ -1274,23 +1315,25 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             // high-resolution render is available it is the better uniform page image while
             // scrolling/flinging. Crisp viewport textures still draw on top once ready.
             if texture_here && !(pdf_on && !crisp && pdf_hi_fallback != 0u32) {
-                // Full-stage texture scaled about its centre and shifted with non-negative
-                // padding (align End/justify End realizes negative shifts too). For a crisp
-                // current texture k=1/px=py=0, because stale is false.
-                let x_align = if px >= 0.0 { ui.Align.Start } else { ui.Align.End }
-                let y_just = if py >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
-                let x_pad = ui.Insets { left: std.num.max<f32>(px, 0.0), top: 0.0, right: std.num.max<f32>(-px, 0.0), bottom: 0.0 }
-                let y_pad = ui.Insets { left: 0.0, top: std.num.max<f32>(py, 0.0), right: 0.0, bottom: std.num.max<f32>(-py, 0.0) }
+                // Place the mapped old-stage rectangle with non-negative padding (align
+                // End/justify End realizes negative offsets too). For crisp current textures
+                // this is exactly the full stage at (0, 0).
+                let x_align = if tx >= 0.0 { ui.Align.Start } else { ui.Align.End }
+                let y_just = if ty >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
+                let x_pad = ui.Insets { left: std.num.max<f32>(tx, 0.0), top: 0.0, right: std.num.max<f32>(-tx, 0.0), bottom: 0.0 }
+                let y_pad = ui.Insets { left: 0.0, top: std.num.max<f32>(ty, 0.0), right: 0.0, bottom: std.num.max<f32>(-ty, 0.0) }
                 v.col("pdf_x", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h), align: x_align, pad: x_pad }) { mut v =>
                     v.col("pdf_y", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h), justify: y_just, pad: y_pad }) { mut v =>
-                        let img_st = v.style(ui.Style { scale: k, anchor_x: 0.5, anchor_y: 0.5 })
-                        v.image_styled("pdf_bg", ui.Size { w: area_w, h: area_h }, ui.ImageId { raw: s.pdf.image }, img_st)
+                        v.image("pdf_bg", ui.Size { w: pw_new, h: ph_new }, ui.ImageId { raw: s.pdf.image })
                     }
                 }
             }
             if has_page {
                 let nb = s.doc.notebooks[page_ni]
                 let page = nb.pages[page_pi]
+                // During partial-object erasing the active page draws its live vector state so
+                // trimmed strokes disappear immediately; cached tiles stay frozen until release.
+                let live_partial_erase = s.input.gesture == Gesture.Erase && s.eraser_partial
                 // Every visible page gets exactly one ink layer: its crisp tile grid when ready,
                 // otherwise its low-res preview (and the active-page vector fallback when no
                 // host tile cache exists). Never compositing a preview underneath tiles avoids
@@ -1299,7 +1342,8 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                 while pi_ink <= vhi {
                     if pi_ink < nb.pages.len() {
                         let pgd = if continuous { continuous_page_geom(s, pi_ink, area_w, area_h) } else { g }
-                        let cix = ink_page_view_index(s, nb.id, pi_ink)
+                        let live_this = live_partial_erase && pi_ink == page_pi
+                        let cix = if live_this { -1i64 } else { ink_page_view_index(s, nb.id, pi_ink) }
                         if cix == 0i64 {
                             if s.ink.cache.view_active && s.ink.tile_active {
                                 draw_ink_tiles(
@@ -1328,7 +1372,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                                 oc.view_page_w, pgd, area_w, area_h,
                             )
                         } else if pi_ink == page_pi {
-                            if s.ink.tile_active {
+                            if s.ink.tile_active && !live_this {
                                 let araw = ink_preview_image(s, pi_ink, page.rev)
                                 if araw != 0u32 {
                                     page_box(mut v, "ink_prev_active", pgd, area_w, area_h) { mut v =>
@@ -1388,6 +1432,24 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                 } else if live_has {
                     v.col("live_ink", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
                         v.tris(live_upload)
+                    }
+                }
+                // Whole-object eraser preview: tint every stroke currently under the eraser so
+                // the user sees exactly what will disappear before lifting the pen.
+                if s.input.gesture == Gesture.Erase && !s.eraser_partial && s.input.erase_targets.len() > 0u64 {
+                    let etris: Vec<InkTri> = []
+                    let tint = ink_tint(0xE5484D, 0.62)
+                    for k in 0..s.input.erase_targets.len() {
+                        let idx = s.input.erase_targets[k]
+                        if idx < page.strokes.len() {
+                            stroke_tris_ink(mut etris, page.strokes[idx], xf, false, tint)
+                        }
+                    }
+                    if etris.len() > 0u64 {
+                        let eup = tris_upload(etris.view_of())
+                        v.col("erase_preview_mesh", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                            v.tris(eup)
+                        }
                     }
                 }
                 // Selection overlay: translucent accent tint over selected strokes plus a
@@ -1515,12 +1577,15 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                 ui.InputKind.Up { button: _ } => .Send(Msg.ReleaseAt { t_ns: ev.time_ns }),
                 ui.InputKind.Cancel => .Send(Msg.Cancel),
                 ui.InputKind.Wheel { dx: _, dy, precise: _ } => {
-                    // Desktop zoom gesture: Ctrl/Cmd + wheel. Plain wheel stays available to
-                    // enclosing scroll views; the editor stage does not consume it.
+                    // Desktop zoom gesture: Ctrl/Cmd + wheel. Plain wheel scrolls the page
+                    // strip (or pans a zoomed page) / turns pages at fit zoom, matching touch
+                    // scrolling and two-finger page swipes on Android.
                     if ev.mods.cmd || ev.mods.ctrl {
                         if dy < 0.0 { .Send(Msg.ZoomIn) }
                         else if dy > 0.0 { .Send(Msg.ZoomOut) }
                         else { .Pass }
+                    } else if dy != 0.0 {
+                        .Send(Msg.EditorWheel { dy })
                     } else {
                         .Pass
                     }
@@ -1538,6 +1603,14 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         v.key(ui.KeyIn.Char { ch: 45u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.ZoomOut)
         v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, Msg.ZoomReset)
         v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.ZoomReset)
+        // Desktop editing shortcuts mirror the toolbar/Android back actions.
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, Msg.Undo)
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.Undo)
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, Msg.Redo)
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, ctrl: true, shift: true }, Msg.Redo)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Back)
+        v.key(ui.KeyIn.Delete, ui.Mods {}, Msg.DeleteSelection)
+        v.key(ui.KeyIn.Backspace, ui.Mods {}, Msg.DeleteSelection)
         if !s.chrome_hidden {
             if show_side_scroll(s) && (s.side_hint_visible || s.input.scroll_drag_active) {
                 side_scroll_pill(mut v, s, area_h)
@@ -1551,8 +1624,8 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             if s.zoom_hint_visible {
                 zoom_hint_overlay(mut v, s)
             }
-            if s.hand_tip_visible {
-                hand_tooltip_overlay(mut v, s)
+            if s.hold_tip != TIP_NONE {
+                hold_tooltip_overlay(mut v, s)
             }
             banner_overlay(mut v, s)
         }

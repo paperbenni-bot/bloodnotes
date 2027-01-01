@@ -189,7 +189,7 @@ pub fn reset_doc_state(mut s: State) {
     s.view.page_layout_auto = true
     s.chrome_hidden = false
     s.hand_active = false
-    s.hand_tip_visible = false
+    s.hold_tip = TIP_NONE
     s.zoom_hint_visible = false
     s.zoom_hint_until_ns = 0u64
     s.zoom_hint_tick_pending = false

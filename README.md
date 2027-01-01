@@ -18,9 +18,9 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.15.1, arm64-v8a, Android 9+)** | [bloodnotes-0.15.1.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.1.apk) |
-| **Linux single file (v0.15.1, x86_64)** | [bloodnotes-0.15.1-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.1-linux-x86_64) |
-| **Linux bundle (v0.15.1, x86_64)** | [bloodnotes-0.15.1-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.1-linux-x86_64.tar.gz) |
+| **Android APK (v0.16.0, arm64-v8a, Android 9+)** | [bloodnotes-0.16.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.16.0.apk) |
+| **Linux single file (v0.16.0, x86_64)** | [bloodnotes-0.16.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.16.0-linux-x86_64) |
+| **Linux bundle (v0.16.0, x86_64)** | [bloodnotes-0.16.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.16.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -29,12 +29,22 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux: the single `bloodnotes-0.15.1-linux-x86_64` download is self-contained (PDFium is
+Linux: the single `bloodnotes-0.16.0-linux-x86_64` download is self-contained (PDFium is
 embedded and extracted to a per-user cache on launch); the `.tar.gz` contains the same
 single binary. The in-app updater replaces that one executable, so no sibling `libpdfium.so`
 is needed or moved around.
 
-> **Status: v0.15.1 — self-contained Linux binary (PDFium embedded), plus v0.15.0's hand tool, compact 8-handle anchored scaling, inline text keyboard fix, anchored tooltips, full-resolution ink on visible pages and PDF rendering during kinetic scrolling.**
+> **Status: v0.16.0 — one geometry/camera truth, Linux graphics tablets and shared host runtime, clean settled highlighters, triangle tool, dual-mode eraser with preview, reusable hold tooltips, and Back-then-Search top bar.**
+> - **Single geometry/camera truth.** PDF, ink, text and chrome all derive from the canonical `editor_page_geom`; the PDF camera signature includes that geometry (`gx/gy/gscale`), and a stale PDF texture is drawn at the exact old-stage rectangle mapped through the current page transform. Hiding chrome, Android keyboard/IME inset changes and desktop window resizes now move and scale PDF and ink identically; duplicated camera comparison logic is gone.
+> - **Linux desktop parity + graphics tablets.** `linux/host_linux.c` reads evdev tablet devices directly for pressure, eraser tip and stylus barrel button (falling back to 0.55 pressure for mouse input) and syncs the live window size into the shared camera. Plain mouse wheel scrolls/pans continuous pages or turns single pages at fit zoom; Ctrl/Cmd+wheel, keyboard zoom, Cmd/Ctrl+Z / Cmd/Ctrl+Shift+Z, Esc and Delete/Backspace work. Shared host flows now live in `hostkit/runtime.blood` (archive/page I/O with host callbacks, folder load/save, export, search indexing, PDF open, home/page thumbnails, page followups), used by both Android and Linux; platform crates keep only I/O and UI glue. Linux touchscreens/two-finger pinch remain unavailable in the current `pkg/ui` Linux shell (documented below).
+> - **Clean settled highlighters.** CPU dry-ink tile, preview and thumbnail rasterization composites each highlighter stroke as a coverage union (max alpha per stroke blended once), eliminating self-overlap darkening and shared-edge double-blending on curves; wet GPU ink intentionally stays on the fast source-over path until settled.
+> - **Triangle shape tool.** The shapes picker now has Line, Ellipse, Rectangle and Triangle (new Lucide triangle icon, 35 icons total); triangles are committed as sampled pen strokes like the other shapes.
+> - **Eraser modes + preview.** The eraser options pill switches between **Whole** and **Partial**. Whole-object mode tints every stroke under the eraser red before release and removes them on release (Cancel discards the preview). Partial mode clips strokes around the eraser disc, splitting/trimming them live with a vector preview on the active page while dragging.
+> - **Reusable hold tooltips + icon-only selection Delete.** Every toolbar tool, shape/select subtool, eraser mode chip, selection/text delete/done button and top-bar action uses one shared press-and-hold tooltip mechanism anchored to the pressed button's rect. The selection Delete button is now a compact icon-only trash button with a hold tooltip.
+> - **Top bar order.** Back is first on the left, then Search immediately to its right; the page pill stays optically centred.
+> - **Quality.** 73 pure-Blood tests, lint/dead-code clean, 35 Lucide icons bundled, signed APK and Linux build.
+
+> **v0.15.1 — self-contained Linux binary (PDFium embedded), plus v0.15.0's hand tool, compact 8-handle anchored scaling, inline text keyboard fix, anchored tooltips, full-resolution ink on visible pages and PDF rendering during kinetic scrolling.**
 > - **Self-contained Linux binary.** `build/bloodnotes-linux` is now a small launcher with the real
 >   executable and `libpdfium.so` appended. On launch it extracts both into a content-addressed
 >   per-user cache directory, points `LD_LIBRARY_PATH` at that directory and execs the real
@@ -70,7 +80,7 @@ is needed or moved around.
 >   ahead of low-res neighbor thumbnails), upload under a shared one-texture-per-frame budget
 >   and are displayed page-anchored as soon as ready even before the fling settles. The exact
 >   crisp viewport texture still takes over after settling.
-> - **Quality.** 68 pure-Blood tests, lint/dead-code clean, 34 Lucide icons bundled, signed
+> - **Quality.** 73 pure-Blood tests, lint/dead-code clean, 35 Lucide icons bundled, signed
 >   APK and Linux build.
 >
 > **v0.12.0 — virtualized, cached and kinetic page manager; line/ellipse/rectangle drawing tools; lasso and rectangle stroke selection.**
@@ -384,7 +394,7 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.15.1
+## What works in v0.16.0
 
 - **Library, folders and thumbnails.** A Notewise-inspired home with search, one mixed grid of
   nested folders and notes, cover-cropped first-page thumbnails on fixed-height cards (text above,
@@ -398,16 +408,19 @@ refreshed only for major visual releases, not for every app release.
   Single / Vertical / Horizontal page layouts (PDFs default to vertical continuous; layout choice
   persists per notebook).
 - **Vector ink and drawing tools.** Pen and highlighter strokes store sampled points with
-  pressure; eraser removes whole strokes; 40-step undo/redo per page; zoom (50–3200%), pan
-  (finger/mouse drag), fit reset. **Shapes:** Line, Ellipse and Rectangle tools render a live
-  drag preview and commit sampled pen strokes with pen colour/size. **Selection:** Lasso and
+  pressure; the eraser has **Whole** (red preview of target strokes, removed on release) and
+  **Partial** (splits/trims strokes around the eraser disc with live preview) modes in the
+  options pill; 40-step undo/redo per page; zoom (50–3200%), pan (finger/mouse drag), fit reset.
+  Settled highlighter strokes are rasterized as a max-coverage union per stroke so curves and
+  overlaps stay one clean alpha layer. **Shapes:** Line, Ellipse, Rectangle and Triangle tools
+  render a live drag preview and commit sampled pen strokes with pen colour/size. **Selection:** Lasso and
   Rectangle select tools tint selected strokes and text boxes with a bounding box, eight
   compact scale handles (corners + side midpoints) and a rotate knob. Scaling anchors the
   opposite corner/edge; corner handles scale freely with a 12° diagonal aspect snap, side
   handles scale one axis, and the `Aspect` chip locks the ratio. Drag inside to move, drag a
   handle to scale, drag the knob to rotate (strokes), all committed as one undo step and
-  clamped to the page; use Delete in the options pill to remove the selection.
-  Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
+  clamped to the page; use the icon-only Delete button (with hold tooltip) in the options pill
+  to remove the selection. Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
   The zoom pill is transient: it appears above the bottom bar after scroll/zoom activity and
   fades out 1.2 s after the last pan, fling, pinch or navigation. Desktop zooms with Ctrl/Cmd +
@@ -427,15 +440,17 @@ refreshed only for major visual releases, not for every app release.
   deletable with the selection tools. Text wraps to the box width, draws crisp with the real UI
   font at every zoom, appears in page thumbnails and page-manager previews through the shared
   bitmap preview rasterizer, and is written into annotated PDF exports as real selectable text.
-- **Search.** The home top bar searches the whole library and the editor search button (far
-  left of the top bar, before Back) searches the open notebook. Matches cover notebook/page
+- **Search.** The home top bar searches the whole library and the editor search button (left
+  side of the top bar, immediately right of Back) searches the open notebook. Matches cover notebook/page
   titles, typed text boxes, archived page text and PDF text extracted via PDFium; matching
   pages list a snippet and tapping one jumps to that page. Home and editor result lists share
   pure-Blood kinetic scrolling with the page manager, so touch drags/flings coast smoothly.
   Extraction is incremental on host ticks with per-notebook caches keyed by revision.
 - **Touch modes and chrome.** The bottom toolbar has a hand tool: dragging with a stylus, finger
   or left mouse button scrolls/pans the page; tapping it again restores the previous tool.
-  Holding the hand button shows a tooltip anchored at the button itself. Fingers otherwise pan
+  Holding any tool button (hand, pen, highlighter, eraser, text, shapes, select, undo/redo,
+  subtools, Delete and top-bar actions) shows a reusable hold tooltip anchored at that button.
+  Fingers otherwise pan
   by default for non-text tools; two-finger pan/zoom always works. A single finger tap toggles
   all editor chrome; on Android hiding chrome also enters immersive fullscreen (status and
   navigation bars hidden); 100% fit uses the newly available content area while chrome is
@@ -451,7 +466,25 @@ refreshed only for major visual releases, not for every app release.
   pen into an eraser (even mid-stroke) and releasing it returns to the selected pen/highlighter.
   Palm touches reported as `TOOL_TYPE_PALM` are ignored. Fingers pan by default; the hand
   tool makes stylus, finger and left mouse drags pan, while stylus input always draws/erases
-  when the hand tool is off. Desktop uses a constant 0.55 pressure.
+  when the hand tool is off. On Linux, `linux/host_linux.c` reads readable evdev tablet
+  devices (`/dev/input/event*`) for `ABS_PRESSURE`, pen/eraser tool type (`BTN_TOOL_PEN` /
+  `BTN_TOOL_RUBBER`) and barrel buttons (`BTN_STYLUS` / `BTN_STYLUS2`), feeding the same
+  pressure/tool/barrel state as Android; desktop sessions normally grant active-seat users
+  access via udev/logind ACLs (or membership in the `input` group). Without a readable tablet,
+  mouse/touchpad input uses 0.55 pressure. This bridge relies on the windowing system
+  delivering pointer events for the stylus (X11 / XWayland); native Wayland tablet-v2 events
+  would require tablet support in `pkg/ui`'s Linux shell. The same shell does not forward
+  touch or two-finger events, so touchscreens/pinch on Linux are not supported yet; use the
+  mouse wheel (scroll/pan/turn pages), Ctrl/Cmd+wheel or keyboard zoom, and the hand tool.
+- **Desktop/Linux parity audit.** Model/UI/ink/state/agent and host orchestration are shared:
+  both hosts call the same `bn`/`bnhost` code, and `hostkit/runtime.blood` owns the archive/page
+  loader, folder-load and save flows, PDF open/export, search indexing, home/page thumbnail
+  generation and lazy-page followups through inline host callbacks. Platform crates keep only
+  real platform differences: SAF/JNI vs filesystem and zenity, Android IME/system-bars/raw
+  touch vs Linux evdev tablet/window size, and update installation (Linux self-contained
+  launcher updater vs Android `UpdateBridge` Java shim for HTTP + `PackageInstaller`). Linux
+  additionally supports mouse-wheel page/pan scrolling, Ctrl/Cmd+wheel + keyboard zoom,
+  Cmd/Ctrl+Z / Cmd/Ctrl+Shift+Z undo/redo, Esc back and Delete/Backspace selection delete.
 - **Plain-file storage v2 and Syncthing.** One `.bnote` ZIP archive per notebook in the chosen
   folder: `notebook.json` metadata, one DEFLATE-compressed `pages/NNNNN.ink` per page (including
   optional page title), optional `embedded.pdf`, plus a shared `library.json` for folder
@@ -576,16 +609,19 @@ including start-up):**
 | `--demo flood --no-tiles` (old-style full vector mesh) | 10,000 / 120,000 | ~3.0 s |
 
 **Honest limits:** the ribbon tessellation runs on the CPU (one GPU triangle batch, not a
-geometry shader); highlighters use translucent source-over blending rather than true multiply
-blending because `pkg/ui` exposes no multiply blend mode (the exported PDF does use Multiply);
-preview tiles are deliberately soft while panning and sharpen after you stop; non-active pages
-in continuous layout show previews/thumbnails while scrolling and upgrade to full-resolution
-ink tiles (and background full-page PDF renders) after settle; full-resolution tile caches are
-kept per visible page and reused when pages become active at the same zoom; during pinch
-zoom-out old ink tiles may still show un-cached margins in single-page layout until new
-full-resolution tiles swap in; Android motion prediction is our own kinematic extrapolation
-rather than the AndroidX/system predictor; and the eraser is whole-stroke (stale tiles rebuild
-on release, not per-finger-move).
+geometry shader); highlighters are still translucent source-over while wet (the GPU path has
+no multiply/union blend mode), but settled dry tiles/previews/thumbnails composite each
+highlighter stroke as a max-coverage union so curves and self-overlaps stay one clean alpha
+layer (the exported PDF uses Multiply); preview tiles are deliberately soft while panning and
+sharpen after you stop; non-active pages in continuous layout show previews/thumbnails while
+scrolling and upgrade to full-resolution ink tiles (and background full-page PDF renders) after
+settle; full-resolution tile caches are kept per visible page and reused when pages become
+active at the same zoom; during pinch zoom-out old ink tiles may still show un-cached margins
+in single-page layout until new full-resolution tiles swap in; Android motion prediction is our
+own kinematic extrapolation rather than the AndroidX/system predictor; partial erasing renders
+the active page from its live vector ink while dragging and rebuilds tiles on release; and the
+`pkg/ui` Linux shell has no touch/two-finger input, so Linux desktop relies on its evdev
+tablet bridge for pressure/eraser/barrel and on wheel/keyboard/hand-tool navigation.
 
 ## Notes folder and Syncthing
 
@@ -632,7 +668,7 @@ on release, not per-finger-move).
 
 Commands (`;` or newline separated): `demo <name>`, `home`, `templates`, `new <blank|ruled|grid|dots>`,
 `open <index>`, `title <text>`, `page <n>`, `prev-page`, `next-page`, `add-page`,
-`tool <pen|highlighter|eraser|line|ellipse|rect|lasso|select-rect>`, `shape x0,y0,x1,y1`,
+`tool <pen|highlighter|eraser|line|ellipse|rect|triangle|lasso|select-rect>`, `shape x0,y0,x1,y1`, `triangle x0,y0,x1,y1`, `eraser-mode <whole|partial>`,
 `select-rect x0,y0,x1,y1`, `select-lasso x0,y0,...`, `delete-selection`, `color <i>`, `size <0|1|2>`, `zoom <f>`, `pan <x> <y>`,
 `layout <single|vertical|horizontal>`, `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`,
 `stroke x,y,p x,y,p ...` (normalized page coordinates + pressure), `erase <x,y>`.
@@ -648,9 +684,10 @@ gesture (preview tiles + catch-up) without a touch screen.
 
 ## Roadmap
 
-- **Next** — velocity-aware tile prefetch; share sheet on Android; partial-stroke eraser; PDF
-  outlines/bookmarks; richer text fonts; moving ink tile rasterization off the UI thread.
-- **Later** — true multiply-blended highlighter rendering; images; handwriting OCR; tape;
+- **Next** — velocity-aware tile prefetch; share sheet on Android; PDF outlines/bookmarks;
+  richer text fonts; moving ink tile rasterization off the UI thread; Linux touch/two-finger
+  input when `pkg/ui`'s Linux shell supports it.
+- **Later** — true multiply-blended wet highlighter rendering; images; handwriting OCR; tape;
   audio; optional infinite canvas; hand-drawn scribble-to-fill shapes.
 
 ## How it is built
@@ -666,7 +703,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
   updater.blood       release tag parsing/comparison
   edit/
     update.blood      Msg dispatcher: tools, ink capture/erase, undo/redo, pages, layout
-    shapes.blood      line/ellipse/rectangle parametric pen-stroke generation
+    shapes.blood      line/ellipse/rectangle/triangle parametric pen-stroke generation
     selection.blood   lasso/rect hit-testing, selection bbox/clear helpers
     fling.blood       Android LSQ2 velocity + SplineOverScroller decay, host tick scheduling
     gesture.blood     two-finger pan/zoom end/settle helpers
@@ -687,21 +724,23 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    56 host tests
+  core_tests.blood    73 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
-hostkit/              bnhost — shared host runtime: async PDF request/poll/upload state,
-                      low-res gesture sheet, continuous thumbs, idle hi-res neighbour prefetch,
-                      shared note-thumbnail builder and PDF export prep; thumbs.blood owns the
-                      library-thumbnail upload/cache pipeline
+hostkit/              bnhost — shared host runtime: runtime.blood owns callback-driven archive/
+                      page loading, folder load/save, PDF open/export, search indexing and
+                      home/page thumbnail flows used by both hosts; host.blood/pdf helpers own
+                      async PDF request/poll/upload, low-res gesture sheet, continuous thumbs,
+                      idle hi-res neighbour prefetch and shared thumbnail builders
 app/                  bn_android — NativeActivity cdylib
   main.blood          AndroidApp.h exports, folder/PDF load + save, updater bridge, event loop
   android/host/       vendored Blood 0.0.30 C23 host + local patches (HOST_PATCH.md)
   android/java/       UpdateBridge/UpdateReceiver (copied from Set) and StorageBridge/
                       BloodnotesActivity (SAF folder/PDF picker, .bnote/.pdf/.json read/write,
                       delete note)
-linux/                bn_linux — desktop window, folder/PDF load + save, agent CLI, headless
+linux/                bn_linux — desktop window, folder/PDF load + save, agent CLI, headless,
+                      host.blood + host_linux.c (evdev tablet bridge + window-size sync)
 site/                 VitePress website
 tools/icons/          build-time Lucide → base64 alpha masks (pkg/svg)
 examples/             lecture.typ + lecture.pdf sample used in screenshots and CI
@@ -743,7 +782,10 @@ scripts/              build-linux.sh, build-apk.sh, build-site.sh, linux-clang
   executable; the launcher extracts them into a per-user content-addressed runtime cache,
   supplies the library search path and execs the real binary. The real inner binary is also
   patched to rpath `$ORIGIN` when `patchelf` is available, and the updater replaces the outer
-  launcher via `BLOODNOTES_LAUNCHER`.
+  launcher via `BLOODNOTES_LAUNCHER`. `linux/host_linux.c` adds the evdev
+  graphics-tablet bridge (pressure, eraser tip, barrel button) and reports the live Scene
+  viewport size so resizing keeps PDF/ink camera geometry aligned; shared host flows live in
+  `hostkit/runtime.blood` so Android and Linux do not reimplement them.
 
 ## Build from source
 
@@ -752,7 +794,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 68 tests
+blood test                                   # 73 tests
 
 # Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3

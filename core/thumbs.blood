@@ -255,6 +255,7 @@ pub fn thumb_overlay_ink(base: [u8], w: u32, h: u32, page: Page, page_w: f32, pa
         let scale = w.to_f32() / page_w
         let xf = Xform { ox: 0.0, oy: 0.0, scale, feather: 0.5 }
         let scratch: Vec<InkTri> = []
+        let cov: Vec<f32> = []
         for pass in 0..2u64 {
             let want_hl = pass == 0u64
             for i in 0..page.strokes.len() {
@@ -262,7 +263,12 @@ pub fn thumb_overlay_ink(base: [u8], w: u32, h: u32, page: Page, page_w: f32, pa
                 if (st.tool == TOOL_HIGHLIGHT) != want_hl { continue }
                 scratch.clear()
                 stroke_tris(mut scratch, st, xf, false)
-                raster_tris(mut px, wu, hu, scratch.view_of())
+                if want_hl {
+                    if cov.len() < n { cov = Vec.filled<f32>(n, 0.0) }
+                    raster_highlighter_stroke(mut px, mut cov, wu, hu, scratch.view_of(), ink_color(st.color, st.tool))
+                } else {
+                    raster_tris(mut px, wu, hu, scratch.view_of())
+                }
             }
         }
         let ink = tile_rgba8(px.view_of(), wu, hu)

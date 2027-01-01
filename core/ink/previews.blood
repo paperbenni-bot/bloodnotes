@@ -28,6 +28,7 @@ fn build_ink_preview(
     if px.len() != n4 { px = Vec.filled<f32>(n4, 0.0) } else { for i in 0..n4 { px[i] = 0.0 } }
     let xf = Xform { ox: 0.0, oy: 0.0, scale: lsc, feather: 0.7 }
     let scratch: Vec<InkTri> = []
+    let cov: Vec<f32> = []
     for pass in 0..2u64 {
         let want_hl = pass == 0u64
         for i in 0..page.strokes.len() {
@@ -35,7 +36,12 @@ fn build_ink_preview(
             if (st.tool == TOOL_HIGHLIGHT) != want_hl { continue }
             scratch.clear()
             stroke_tris(mut scratch, st, xf, false)
-            raster_tris(mut px, lw, lh, scratch.view_of())
+            if want_hl {
+                if cov.len() < lw * lh { cov = Vec.filled<f32>(lw * lh, 0.0) }
+                raster_highlighter_stroke(mut px, mut cov, lw, lh, scratch.view_of(), ink_color(st.color, st.tool))
+            } else {
+                raster_tris(mut px, lw, lh, scratch.view_of())
+            }
         }
     }
     tile_rgba8_into(px.view_of(), lw, lh, mut rgba)

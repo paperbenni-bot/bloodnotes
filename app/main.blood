@@ -138,98 +138,25 @@ fn read_cache(handle: u64, name: str) -> Vec<u8> needs { AndroidCacheHost } {
     move buf
 }
 
-fn pdf_bytes_for_nb(handle: u64, s: bn.State, nb: bn.Notebook) -> Vec<u8> needs { AndroidStorageHost } {
-    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return [] }
-    if nb.pdf_embedded {
-        let arch = read_storage(handle, nb.file)
-        if arch.len() == 0u64 { return [] }
-        return bn.embedded_pdf_from_archive(arch.view_of())
-    }
-    read_storage(handle, nb.pdf)
-}
-
 /// Indexes one notebook for search (PDF text or archived typed text), then refreshes hits.
 fn index_one_search(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
-    let .Some((nb_id, is_pdf, updated)) = bn.next_search_target(app.state) else { return false }
-    let .Some(ni) = bn.notebook_index(app.state.doc, nb_id) else { return false }
-    let nb = app.state.doc.notebooks[ni].clone()
-    if is_pdf {
-        let data = pdf_bytes_for_nb(handle, app.state, nb)
-        bnhost.ingest_search_pdf(mut app.state, nb_id, updated, data.view_of())
-    } else {
-        let arch = read_storage(handle, nb.file)
-        bnhost.ingest_search_text(mut app.state, nb_id, updated, arch.view_of())
+    let changed = bnhost.index_one_search(mut app.state, |name| read_storage(handle, name))
+    if changed {
+        app.surface.inner.window.invalidate()
+        app.dirty = true
     }
-    app.surface.inner.window.invalidate()
-    app.dirty = true
-    true
+    changed
 }
 
 /// Generates or loads one home-screen notebook thumbnail (cache hit fast path; cache misses
 /// read the first page/PDF and render synchronously, then write the app-private cache).
 fn load_one_home_thumb(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, ui.WindowHost } {
-    let .Some(nbid) = bnhost.home_thumb_missing(app.state) else { return false }
-    let .Some(ni) = bn.notebook_index(app.state.doc, nbid) else { return false }
-    let nb = app.state.doc.notebooks[ni]
-    let cache_name = bn.thumb_cache_name(nbid)
-    let cached = read_cache(handle, cache_name)
-    if cached.len() > 0u64 {
-        if bn.thumb_cache_decode(cached.view_of(), nb.updated_ns) is .Some(img) {
-            bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, img.w, img.h, img.pixels)
-            return true
-        }
-    }
-    let dims = bnhost.library_thumb_dims(nb)
-    let page0 = if nb.pages.len() > 0u64 { nb.pages[0].clone() } else { bn.Page {} }
-    if bn.page_has_pdf(nb, 0u64) {
-        let pdf_page = page0.clone()
-        if !pdf_page.loaded {
-            let arch = read_storage(handle, nb.file)
-            if arch.len() > 0u64 {
-                if bn.page_from_archive(arch.view_of(), 0u64) is .Some(p) {
-                    let pg = p
-                    pg.pdf_ix = pdf_page.pdf_ix
-                    pdf_page = pg
-                }
-            }
-        }
-        let pdf = pdf_bytes_for_nb(handle, app.state, nb)
-        if pdf.len() > 0u64 {
-            if bnhost.build_pdf_thumb(pdf.view_of(), nb.pages[0].pdf_ix, nb, pdf_page, dims) is .Some(rgba) {
-                let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
-                let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cache_name), enc)
-                bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, dims.w, dims.h, rgba)
-                return true
-            }
-        }
-        bnhost.mark_library_thumb_missing(mut app.state, handle, nbid, nb.updated_ns)
-        return true
-    }
-    // Paper page: inflate page 0 from the archive when metadata was lazy.
-    let loaded_page = page0.clone()
-    if !loaded_page.loaded {
-        let arch = read_storage(handle, nb.file)
-        if arch.len() > 0u64 {
-            if bn.page_from_archive(arch.view_of(), 0u64) is .Some(p) {
-                let pg = p
-                pg.pdf_ix = loaded_page.pdf_ix
-                let rgba = bnhost.build_paper_thumb(nb, pg, dims)
-                let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
-                let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cache_name), enc)
-                bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, dims.w, dims.h, rgba)
-                return true
-            }
-        }
-        // No archive/page data: render the blank paper template so the card still looks real.
-        let rgba = bnhost.build_paper_thumb(nb, loaded_page, dims)
-        bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, dims.w, dims.h, rgba)
-        return true
-    }
-    let rgba = bnhost.build_paper_thumb(nb, loaded_page, dims)
-    let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
-    let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cache_name), enc)
-    bnhost.put_library_thumb(mut app.state, handle, nbid, nb.updated_ns, dims.w, dims.h, rgba)
-    true
+    bnhost.load_one_home_thumb_shared(
+        mut app.state, handle, true,
+        |name| read_storage(handle, name),
+        |name| read_cache(handle, name),
+        |name, data| AndroidCacheHost.write_cache(handle, std.bytes.of_str(name), data) != 0u64,
+    )
 }
 
 fn list_folder(handle: u64) -> Vec<bn.FolderNote> needs { AndroidStorageHost } {
@@ -245,221 +172,42 @@ fn list_folder(handle: u64) -> Vec<bn.FolderNote> needs { AndroidStorageHost } {
 }
 
 /// Reads the selected notebook's `.bnote` archive bytes into `state.host.nb_archive` (cached).
-fn ensure_archive(handle: u64, mut s: bn.State, nb_id: u64, file: str) -> bool needs { AndroidStorageHost } {
-    if s.host.nb_archive_id == nb_id && s.host.nb_archive.len() > 0u64 { return true }
-    let bytes = read_storage(handle, file)
-    if bytes.len() == 0u64 { return false }
-    s.host.nb_archive = move bytes
-    s.host.nb_archive_id = nb_id
-    true
-}
-
 /// Inflates visible lazy pages from the cached `.bnote` archive (loading the archive from
 /// SAF when needed).
 fn ensure_page_loaded(handle: u64, mut app: App) needs { AndroidStorageHost } {
-    let .Some((ni, _)) = app.state.page_slot() else { return }
-    if app.state.screen != bn.Screen.Editor { return }
-    if bn.visible_page_needs_archive(app.state) {
-        let nb = app.state.doc.notebooks[ni]
-        let nbid = nb.id
-        let file = nb.file.clone()
-        if !ensure_archive(handle, mut app.state, nbid, file) { return }
-    }
-    if bn.inflate_visible_pages(mut app.state) {
+    if bnhost.ensure_visible_pages_loaded(mut app.state, |name| read_storage(handle, name)) {
         app.surface.inner.window.invalidate()
     }
 }
 
 fn ensure_all_pages_loaded(handle: u64, mut app: App) -> bool needs { AndroidStorageHost } {
-    let .Some((ni, _)) = app.state.page_slot() else { return false }
-    if app.state.screen != bn.Screen.Editor { return false }
-    let nb = app.state.doc.notebooks[ni]
-    if bn.has_unloaded_pages(app.state) {
-        let nbid = nb.id
-        let file = nb.file.clone()
-        if !ensure_archive(handle, mut app.state, nbid, file) { return false }
-    }
-    bn.inflate_all_pages(mut app.state)
+    bnhost.ensure_all_pages_loaded_bytes(mut app.state, |name| read_storage(handle, name))
 }
 
 /// PDF bytes for the open notebook: embedded archive entry or linked sibling file.
-fn pdf_bytes_for(handle: u64, mut s: bn.State) -> Vec<u8> needs { AndroidStorageHost } {
-    let .Some(ni) = s.open_index() else { return [] }
-    let nb = s.doc.notebooks[ni]
-    if nb.pdf_embedded {
-        let nbid = nb.id
-        let file = nb.file.clone()
-        if !ensure_archive(handle, mut s, nbid, file) { return [] }
-        return bn.embedded_pdf_from_archive(s.host.nb_archive.view_of())
-    }
-    read_storage(handle, nb.pdf)
-}
-
 /// Materializes one page for thumbnail rendering without inflating the archive's other pages.
-fn page_for_thumb(handle: u64, mut s: bn.State, nb: bn.Notebook, pi: u64) -> Option<bn.Page> needs { AndroidStorageHost } {
-    if pi >= nb.pages.len() { return .None }
-    let ph = nb.pages[pi].clone()
-    if ph.loaded { return .Some(move ph) }
-    if !ensure_archive(handle, mut s, nb.id, nb.file) { return .None }
-    let .Some(p) = bn.page_from_archive(s.host.nb_archive.view_of(), pi) else { return .None }
-    let pg = p
-    pg.pdf_ix = ph.pdf_ix
-    if pg.title.len() == 0u64 && ph.title.len() > 0u64 { pg.title = ph.title.clone() }
-    .Some(move pg)
-}
-
 /// Inflates exactly one lazy page from the cached archive (rename flow).
-fn inflate_one_page_android(handle: u64, mut s: bn.State, ix: u64) -> bool needs { AndroidStorageHost } {
-    let .Some((ni, _)) = s.page_slot() else { return false }
-    let nb = s.doc.notebooks[ni].clone()
-    if ix >= nb.pages.len() { return false }
-    if s.doc.notebooks[ni].pages[ix].loaded { return true }
-    if !ensure_archive(handle, mut s, nb.id, nb.file) { return false }
-    let .Some(p) = bn.page_from_archive(s.host.nb_archive.view_of(), ix) else { return false }
-    let pg = p
-    pg.pdf_ix = nb.pages[ix].pdf_ix
-    s.doc.notebooks[ni].pages[ix] = move pg
-    s.content_rev += 1u64
-    true
-}
-
 /// Completes lazy page-manager requests (rename/delete) after host page loading.
 fn apply_page_followups(handle: u64, mut app: App) needs { AndroidStorageHost } {
-    if app.state.host.load_page_ix_plus1 != 0u64 {
-        let ix = app.state.host.load_page_ix_plus1 - 1u64
-        app.state.host.load_page_ix_plus1 = 0u64
-        if inflate_one_page_android(handle, mut app.state, ix) {
-            bn.fire(mut app.state, bn.Msg.OpenRenamePage(ix))
-            app.surface.inner.window.invalidate()
-            app.dirty = true
-        } else {
-            bn.set_notice(mut app.state, "Could not read this page.")
-            app.surface.inner.window.invalidate()
-            app.dirty = true
-        }
-    }
-    if app.state.host.pending_delete_confirm {
-        app.state.host.pending_delete_confirm = false
-        if !bn.has_unloaded_pages(app.state) {
-            bn.fire(mut app.state, bn.Msg.ConfirmDeletePage)
-            app.surface.inner.window.invalidate()
-            app.dirty = true
-        } else {
-            bn.set_notice(mut app.state, "Could not read pages for deletion.")
-            app.surface.inner.window.invalidate()
-            app.dirty = true
-        }
+    if bnhost.apply_page_followups_shared(mut app.state, |name| read_storage(handle, name)) {
+        app.surface.inner.window.invalidate()
+        app.dirty = true
     }
 }
 
 /// Polls in-flight background PDF page-manager preview requests. Takes and uploads at most one
 /// finished texture per call so scrolling stays smooth; overlays ink and persists the cache.
-fn poll_page_thumb_reqs(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, ui.WindowHost } {
-    let changed = false
-    let uploads = 0u64
-    let scrolling = bn.page_manager_scrolling(app.state, std.perf.now_ns())
-    let i = 0u64
-    while i < app.state.page_thumbs.reqs.len() {
-        let r = app.state.page_thumbs.reqs[i]
-        if r.nb_id != app.state.page_thumbs.nb_id || !app.state.pages_open {
-            bnpdf.worker_release(r.req)
-            let _ = app.state.page_thumbs.reqs.swap_remove(i) ?? bn.PageThumbReq {}
-            changed = true
-            continue
-        }
-        let st = bnpdf.worker_status(r.req)
-        // Defer finished-PDF upload/cache writes while the grid is actively scrolling; worker
-        // results stay ready and upload one per tick once scrolling settles.
-        if st == 0i32 || (st == 1i32 && (uploads >= 1u64 || scrolling)) {
-            i += 1u64
-            continue
-        }
-        let _ = app.state.page_thumbs.reqs.swap_remove(i) ?? bn.PageThumbReq {}
-        if st != 1i32 {
-            bnpdf.worker_release(r.req)
-            bnhost.mark_page_thumb_missing(mut app.state, handle, r.nb_id, r.page_ix, r.rev, r.w, r.h)
-            changed = true
-            continue
-        }
-        uploads += 1u64
-        let .Some(ni) = bn.notebook_index(app.state.doc, r.nb_id) else { continue }
-        let nb = app.state.doc.notebooks[ni].clone()
-        if r.page_ix >= nb.pages.len() { let _ = bnhost.take_pixels(r.req, r.w, r.h); continue }
-        let base = bnhost.take_pixels(r.req, r.w, r.h) ?? continue
-        let page = page_for_thumb(handle, mut app.state, nb, r.page_ix) ?? bn.Page {}
-        if page.title.len() > 0u64 { bn.update_lazy_page_title(mut app.state, nb.id, r.page_ix, page.title) }
-        let title = if page.title.len() > 0u64 { page.title.clone() } else { nb.pages[r.page_ix].title.clone() }
-        let dims = bn.ThumbDims { w: r.w, h: r.h }
-        let rgba = bnhost.overlay_worker_thumb(base.view_of(), nb, page, dims)
-        let enc = bn.page_thumb_cache_encode(nb.updated_ns, r.page_ix, title, r.w, r.h, rgba.view_of())
-        let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(bn.page_cache_name(nb.id, r.page_ix)), enc)
-        bnhost.put_page_thumb(mut app.state, handle, nb.id, r.page_ix, r.rev, r.w, r.h, rgba)
-        changed = true
-    }
-    changed
-}
-
 /// Loads/renders one visible page-manager preview. 0 = idle, 1 = quick cache hit/missing,
 /// 2 = rendered (hosts stop after one render per frame but keep going on cache hits).
-fn load_one_page_thumb(handle: u64, mut app: App) -> u8 needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, ui.WindowHost } {
-    let .Some(pi) = bnhost.next_page_thumb_target(app.state) else { return 0u8 }
-    let .Some((ni, _)) = app.state.page_slot() else { return 0u8 }
-    let nb = app.state.doc.notebooks[ni].clone()
-    let ph = nb.pages[pi]
-    let dims = bnhost.page_manager_dims(nb)
-    let cname = bn.page_cache_name(nb.id, pi)
-    let cached = read_cache(handle, cname)
-    if cached.len() > 0u64 {
-        if bn.page_thumb_cache_decode(cached.view_of(), nb.updated_ns, pi) is .Some(img) {
-            bn.update_lazy_page_title(mut app.state, nb.id, pi, img.title)
-            bnhost.put_page_thumb(mut app.state, handle, nb.id, pi, ph.rev, img.w, img.h, img.pixels)
-            return 1u8
-        }
-    }
-    if bn.page_has_pdf(nb, pi) {
-        // PDF previews render on the background worker; never call PDFium on the UI thread here.
-        let worker_ok = app.state.pdf.worker_gen != 0u64 && app.state.pdf.doc_id == nb.id && app.state.pdf.doc_file == nb.pdf
-        if !worker_ok { return 0u8 }
-        let sc = dims.w.to_f32() / std.num.max<f32>(nb.page_w, 1.0)
-        let req = bnpdf.worker_submit(
-            app.state.pdf.worker_gen, ph.pdf_ix.to_u32(), dims.w, dims.h,
-            0.0, 0.0, sc, 1.0, nb.page_w, nb.page_h,
-        )
-        if req == 0u64 { return 0u8 }
-        bnhost.mark_page_thumb_missing(mut app.state, handle, nb.id, pi, ph.rev, dims.w, dims.h)
-        app.state.page_thumbs.reqs.push(bn.PageThumbReq { nb_id: nb.id, page_ix: pi, rev: ph.rev, req, w: dims.w, h: dims.h })
-        return 2u8
-    }
-    if bn.page_manager_scrolling(app.state, std.perf.now_ns()) { return 0u8 }
-    let .Some(page) = page_for_thumb(handle, mut app.state, nb, pi) else {
-        bnhost.mark_page_thumb_missing(mut app.state, handle, nb.id, pi, ph.rev, dims.w, dims.h)
-        return 1u8
-    }
-    if page.title.len() > 0u64 { bn.update_lazy_page_title(mut app.state, nb.id, pi, page.title) }
-    let title = if page.title.len() > 0u64 { page.title.clone() } else { ph.title.clone() }
-    let rgba = bnhost.build_paper_thumb(nb, page, dims)
-    let enc = bn.page_thumb_cache_encode(nb.updated_ns, pi, title, dims.w, dims.h, rgba.view_of())
-    let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cname), enc)
-    bnhost.put_page_thumb(mut app.state, handle, nb.id, pi, ph.rev, dims.w, dims.h, rgba)
-    2u8
-}
-
 /// Polls worker results, loads at most two quick cache hits and schedules one fresh preview per
 /// frame so page-manager scrolling never blocks on a batch of texture uploads or render jobs.
 fn load_visible_page_thumbs(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, ui.WindowHost } {
-    let changed = poll_page_thumb_reqs(handle, mut app)
-    let hits = 0u64
-    let hit_cap = if bn.page_manager_scrolling(app.state, std.perf.now_ns()) { 1u64 } else { 2u64 }
-    let guard = 0u64
-    while guard < 8u64 && hits < hit_cap && bnhost.page_thumbs_pending(app.state) {
-        let r = load_one_page_thumb(handle, mut app)
-        if r == 0u8 { break }
-        changed = true
-        if r == 2u8 { break }
-        hits += 1u64
-        guard += 1u64
-    }
-    changed
+    bnhost.load_visible_page_thumbs_shared(
+        mut app.state, handle, true,
+        |name| read_storage(handle, name),
+        |name| read_cache(handle, name),
+        |name, data| AndroidCacheHost.write_cache(handle, std.bytes.of_str(name), data) != 0u64,
+    )
 }
 
 /// Reads the chosen folder's `.bnote` archives (lazy pages) and `.pdf` files (new PDFs become
@@ -474,72 +222,28 @@ fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfi
         return
     }
     let entries = list_folder(handle)
-    let doc = bn.Doc {}
-    for i in 0..entries.len() {
-        let e = entries[i]
-        if e.pdf { continue }
-        let bytes = read_storage(handle, e.file)
-        if bytes.len() == 0u64 { continue }
-        let .Some(nb) = bn.notebook_from_bnote(bytes.view_of(), false) else { continue }
-        bn.add_library_notebook(mut doc, move nb, e.file)
-    }
-    let now = std.perf.now_ns()
     let embed_new = app.state.host.pending_embed_import
-    for i in 0..entries.len() {
-        let e = entries[i]
-        if !e.pdf { continue }
-        if bn.pdf_is_export(e.file) || bn.pdf_notebook_exists(doc, e.file) { continue }
-        let data = read_storage(handle, e.file)
-        if data.len() == 0u64 { continue }
-        let pages = bnpdf.count_pages(data.view_of())
-        if pages == 0u32 { continue }
-        let (pw, ph) = bnpdf.first_page_size(data.view_of())
-        if bn.import_pdf_notebook(mut doc, e.file, data.view_of(), pages, pw, ph, embed_new, now) is .Some(created) {
-            let _ = AndroidStorageHost.write_note(handle, std.bytes.of_str(created.0), created.1)
-        }
-    }
-    let lib_raw = read_storage(handle, "library.json")
-    if lib_raw.len() > 0u64 {
-        let lib_text = std.text.from_utf8_slice(lib_raw.view_of()) ?? ""
-        if bn.library_index_from_json(lib_text) is .Some(idx) {
-            bn.apply_library_index(mut doc, idx)
-        }
-    }
-    bnhost.cancel_pdf_work(mut app.state)
-    bn.reset_after_folder_load(mut app.state, move doc, "Notes folder")
+    bnhost.load_folder_shared(
+        mut app.state, entries, embed_new, "Notes folder", handle,
+        |name| read_storage(handle, name),
+        |name, data| AndroidStorageHost.write_note(handle, std.bytes.of_str(name), data) != 0u64,
+    )
     app.surface.inner.window.invalidate()
 }
 
 /// Rewrites the notebook named by `save_id` as a v2 archive (preserving unloaded pages and
 /// embedded PDF entries).
 fn save_current(handle: u64, mut s: bn.State) -> bool needs { AndroidStorageHost } {
-    let .Some(i) = bn.notebook_index(s.doc, s.host.save_id) else { return true }
-    let nb = s.doc.notebooks[i].clone()
-    let _ = ensure_archive(handle, mut s, nb.id, nb.file)
-    let prev = s.host.nb_archive.clone()
-    let .Some(out) = bn.notebook_to_archive(nb, prev.view_of(), []) else { return false }
-    let ok = AndroidStorageHost.write_note(handle, std.bytes.of_str(nb.file), out)
-    if ok != 0u64 {
-        s.host.nb_archive = move out
-        s.host.nb_archive_id = nb.id
-        true
-    } else {
-        false
-    }
+    let .Some((file, nb_id, out)) = bnhost.save_archive_payload(mut s, |name| read_storage(handle, name)) else { return false }
+    let ok = AndroidStorageHost.write_note(handle, std.bytes.of_str(file), out.view_of()) != 0u64
+    if ok { bnhost.commit_saved_archive(mut s, nb_id, out) }
+    ok
 }
 
 /// Loads the open PDF's bytes when needed and lets the shared runtime submit/poll background
 /// PDF rendering. PDFium rasterization never runs on the UI thread.
 fn prepare_pdf_view(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
-    let opened = false
-    if bnhost.needs_pdf_doc(app.state) {
-        let data = pdf_bytes_for(handle, mut app.state)
-        if data.len() > 0u64 {
-            opened = bnhost.open_pdf_doc(mut app.state, handle, data.view_of())
-        }
-    }
-    let changed = bnhost.render_pdf_if_needed(mut app.state, handle)
-    opened || changed
+    bnhost.prepare_pdf_view_bytes(mut app.state, handle, |name| read_storage(handle, name))
 }
 
 /// Exports a copy of the open notebook's PDF with all ink as vector paths into the folder.
@@ -553,20 +257,7 @@ fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpd
         bn.set_notice(mut s, "This notebook is not backed by a PDF.")
         return
     }
-    let name = bn.export_filename_for(nb)
-    let nbid = nb.id
-    let file = nb.file.clone()
-    let data = pdf_bytes_for(handle, mut s)
-    if data.len() == 0u64 {
-        bn.set_notice(mut s, "Could not read the PDF file.")
-        return
-    }
-    // PDF export writes every page's ink, including pages that were still lazy placeholders.
-    if bn.has_unloaded_pages(s) {
-        let _ = ensure_archive(handle, mut s, nbid, file)
-        let _ = bn.inflate_all_pages(mut s)
-    }
-    let .Some(out_bytes) = bnhost.export_pdf(s, data.view_of()) else {
+    let .Some((out_bytes, name)) = bnhost.export_pdf_payload(mut s, |n| read_storage(handle, n)) else {
         bn.set_notice(mut s, "PDF export failed.")
         return
     }

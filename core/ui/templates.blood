@@ -154,7 +154,7 @@ fn templates_screen(mut v: ui.View<Msg>, s: State) {
             pad: ui.Insets { left: 22.0, top: s.view.safe_top + 14.0, right: 22.0, bottom: s.view.safe_bottom + 16.0 }
         }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
-                icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, Msg.Back)
+                icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, TIP_BACK, Msg.Back)
                 v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
                     v.text("t", "New notebook", title_st)
                     v.text("s", "Choose a page template to start with", sub_st)

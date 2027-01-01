@@ -231,6 +231,7 @@ fn raster_tile_full(mut tile: InkTile, page: Page, indices: [u32], tx: u64, ty: 
     let pscale = tscale * size.to_f32() / TILE_PX.to_f32()
     let xf = Xform { ox: -px0 * pscale, oy: -py0 * pscale, scale: pscale, feather: 0.7 }
     let scratch: Vec<InkTri> = []
+    let cov: Vec<f32> = []
     for pass in 0..2u64 {
         let want_hl = pass == 0u64
         for k in 0..indices.len() {
@@ -240,7 +241,12 @@ fn raster_tile_full(mut tile: InkTile, page: Page, indices: [u32], tx: u64, ty: 
             if (st.tool == TOOL_HIGHLIGHT) != want_hl { continue }
             scratch.clear()
             stroke_tris(mut scratch, st, xf, false)
-            raster_tris(mut tile.pixels, size, size, scratch.view_of())
+            if want_hl {
+                if cov.len() < size * size { cov = Vec.filled<f32>(size * size, 0.0) }
+                raster_highlighter_stroke(mut tile.pixels, mut cov, size, size, scratch.view_of(), ink_color(st.color, st.tool))
+            } else {
+                raster_tris(mut tile.pixels, size, size, scratch.view_of())
+            }
         }
     }
     tile.stroke_count = page.strokes.len()
@@ -253,7 +259,12 @@ fn composite_appended(mut tile: InkTile, st: Stroke, tx: u64, ty: u64, tile_page
     let xf = Xform { ox: -px0 * pscale, oy: -py0 * pscale, scale: pscale, feather: 0.7 }
     let scratch: Vec<InkTri> = []
     stroke_tris(mut scratch, st, xf, false)
-    raster_tris(mut tile.pixels, size, size, scratch.view_of())
+    if st.tool == TOOL_HIGHLIGHT {
+        let cov = Vec.filled<f32>(size * size, 0.0)
+        raster_highlighter_stroke(mut tile.pixels, mut cov, size, size, scratch.view_of(), ink_color(st.color, st.tool))
+    } else {
+        raster_tris(mut tile.pixels, size, size, scratch.view_of())
+    }
 }
 
 /// Tile index rectangle covering the part of the page visible in the current viewport.

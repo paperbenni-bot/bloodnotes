@@ -1,0 +1,41 @@
+/// Linux desktop platform inputs pkg/ui does not surface: evdev graphics-tablet pressure,
+/// eraser tool type and barrel button, plus the live Scene viewport size used to keep the
+/// shared PDF/ink camera geometry in sync after window resizes. See `host_linux.c`.
+namespace bnlinux
+
+extern service LinuxHost {
+    fn tablet_start() = "bn_linux_tablet_start"
+    fn tablet_pressure_q12() -> i32 = "bn_linux_tablet_pressure_q12"
+    fn tablet_tool_kind() -> i32 = "bn_linux_tablet_tool_kind"
+    fn tablet_barrel() -> i32 = "bn_linux_tablet_barrel"
+    fn view_size_set(w: f32, h: f32) = "bn_linux_view_size_set"
+    fn view_width() -> f32 = "bn_linux_view_width"
+    fn view_height() -> f32 = "bn_linux_view_height"
+}
+
+/// Feeds the latest tablet sample into shared state before the host routes an event.
+/// C reports default mouse values when no tablet is in proximity, so this is safe for mouse,
+/// trackpad and stylus input alike.
+fn sync_linux_input(mut s: bn.State) needs { LinuxHost } {
+    let q = LinuxHost.tablet_pressure_q12()
+    let pressure = if q > 0i32 { q.to_f32() / 4096.0 } else { 0.55 }
+    let kind = if LinuxHost.tablet_tool_kind() == 2i32 { bn.PointerKind.Eraser } else { bn.PointerKind.Unknown }
+    bn.set_pointer_sample(mut s, pressure, kind)
+    let barrel = LinuxHost.tablet_barrel() > 0i32
+    if barrel != s.input.stylus_button_down {
+        bn.set_stylus_button(mut s, barrel)
+    }
+    let w = LinuxHost.view_width()
+    let h = LinuxHost.view_height()
+    if w > 1.0 && h > 1.0 && (w != s.view.width || h != s.view.height) {
+        s.view.width = w
+        s.view.height = h
+    }
+}
+
+/// Draw wrapper that reports the real Scene viewport before delegating to shared `bn.draw`.
+fn linux_draw(s: bn.State, mut v: ui.View<bn.Msg>) needs { LinuxHost } {
+    let vp = v.vp()
+    LinuxHost.view_size_set(vp.w, vp.h)
+    bn.draw(s, mut v)
+}

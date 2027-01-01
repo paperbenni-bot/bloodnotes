@@ -9,28 +9,6 @@ const MAX_PDF_RESULT_BYTES: u64 = 128u64 * 1024u64 * 1024u64
 
 // --- camera signatures -------------------------------------------------------
 
-fn camera_now(s: bn.State, nb_id: u64, pi: u64) -> bn.PdfCamera {
-    let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
-    bn.PdfCamera {
-        id: nb_id
-        page: pi
-        zoom: s.view.zoom
-        pan_x: s.view.pan_x
-        pan_y: s.view.pan_y
-        aw: s.view.width
-        ah: s.view.height
-        dpr
-        layout: s.view.page_layout
-        epoch: s.pdf.page_epoch
-    }
-}
-
-fn same_camera(a: bn.PdfCamera, b: bn.PdfCamera) -> bool {
-    a.id == b.id && a.page == b.page && a.zoom == b.zoom && a.pan_x == b.pan_x
-        && a.pan_y == b.pan_y && a.aw == b.aw && a.ah == b.ah && a.dpr == b.dpr
-        && a.layout == b.layout && a.epoch == b.epoch
-}
-
 fn camera_dims(cam: bn.PdfCamera) -> (u32, u32) {
     let dpr = if cam.dpr > 0.0 { cam.dpr } else { 1.0 }
     let w = std.num.max<f32>(1.0, std.f32.round(cam.aw * dpr)).to_u32()
@@ -219,14 +197,14 @@ pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
     let pdf_page_ix = page_rec.pdf_ix.to_u32()
     let changed = false
     let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.Gesture.Pan
-    let cam = camera_now(s, nb.id, pi)
+    let cam = bn.pdf_camera_now(s, nb.id, pi)
 
     // --- viewport texture ---
     if transforming {
         cancel_view(mut s)
     } else {
         if s.pdf.view_req != 0u64 {
-            if !same_camera(s.pdf.view_cam, cam) {
+            if !bn.same_pdf_camera(s.pdf.view_cam, cam) {
                 cancel_view(mut s)
             } else {
                 let st = bnpdf.worker_status(s.pdf.view_req)
@@ -242,12 +220,11 @@ pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
                             s.pdf.uploads_this_frame += 1u64
                         }
                     }
-                    let g = bn.editor_page_geom(s, pcam.aw, pcam.ah)
                     s.pdf.sig = pcam
                     changed = true
-                    s.pdf.g0_scale = g.scale
-                    s.pdf.g0_x = g.x
-                    s.pdf.g0_y = g.y
+                    s.pdf.g0_scale = pcam.gscale
+                    s.pdf.g0_x = pcam.gx
+                    s.pdf.g0_y = pcam.gy
                 } else if st != 0i32 {
                     // Failed: remember the signature so a bad page does not spin every frame.
                     s.pdf.view_req = 0u64
@@ -256,12 +233,11 @@ pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
                 }
             }
         }
-        if s.pdf.view_req == 0u64 && !same_camera(s.pdf.sig, cam) {
+        if s.pdf.view_req == 0u64 && !bn.same_pdf_camera(s.pdf.sig, cam) {
             let (ow, oh) = camera_dims(cam)
-            let g = bn.editor_page_geom(s, cam.aw, cam.ah)
             let req = bnpdf.worker_submit(
                 s.pdf.worker_gen, pdf_page_ix, ow, oh,
-                g.x, g.y, g.scale, cam.dpr, nb.page_w, nb.page_h,
+                cam.gx, cam.gy, cam.gscale, cam.dpr, nb.page_w, nb.page_h,
             )
             if req != 0u64 {
                 s.pdf.view_req = req
@@ -590,7 +566,7 @@ pub fn prepare_pdf_hi_pages(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
     let active_pdf = bn.page_has_pdf(nb, pi)
     let active_busy = s.pdf.view_req != 0u64 || s.pdf.lo_req != 0u64
         || s.pdf.thumb_reqs.len() > 0u64
-        || (active_pdf && (!same_camera(s.pdf.sig, camera_now(s, nb.id, pi))
+        || (active_pdf && (!bn.same_pdf_camera(s.pdf.sig, bn.pdf_camera_now(s, nb.id, pi))
             || s.pdf.lo_id != nb.id || s.pdf.lo_page != pi))
     // During kinetic scrolling/pans, upload ready full-page renders immediately (at most one
     // per frame) so slow fling tails replace low-res previews before the fling ends. Once
@@ -721,7 +697,7 @@ pub fn pdf_wants_frame(s: bn.State) -> bool {
     if s.pdf.worker_gen == 0u64 || s.pdf.doc_id != nb.id || s.pdf.doc_file != nb.pdf { return false }
     let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.Gesture.Pan
     if bn.page_has_pdf(nb, pi) {
-        if !transforming && !same_camera(s.pdf.sig, camera_now(s, nb.id, pi)) { return true }
+        if !transforming && !bn.same_pdf_camera(s.pdf.sig, bn.pdf_camera_now(s, nb.id, pi)) { return true }
         if s.pdf.lo_id != nb.id || s.pdf.lo_page != pi { return true }
     }
     if bn.is_continuous_layout(s) {
@@ -738,7 +714,7 @@ pub fn pdf_wants_frame(s: bn.State) -> bool {
             let active_pdf = bn.page_has_pdf(nb, pi)
             let active_busy = s.pdf.view_req != 0u64 || s.pdf.lo_req != 0u64
                 || s.pdf.thumb_reqs.len() > 0u64
-                || (active_pdf && (!same_camera(s.pdf.sig, camera_now(s, nb.id, pi))
+                || (active_pdf && (!bn.same_pdf_camera(s.pdf.sig, bn.pdf_camera_now(s, nb.id, pi))
                     || s.pdf.lo_id != nb.id || s.pdf.lo_page != pi))
             let _ = motion
             if !active_busy {

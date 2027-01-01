@@ -60,8 +60,7 @@ pub fn layout_scale(s: State, aw: f32, avail_h: f32) -> f32 {
 /// Returns `.None` only when the notebook has no pages.
 pub fn continuous_page_geom(s: State, pi: u64, full_w: f32, full_h: f32) -> PageGeom {
     let top = editor_chrome_top(s)
-    let bottom = editor_chrome_bottom(s)
-    let avail_h = std.num.max<f32>(1.0, full_h - top - bottom)
+    let avail_h = editor_stage_h(s, full_h)
     let aw = std.num.max<f32>(1.0, full_w)
     let (pw, ph) = s.page_size()
     let scale = layout_scale(s, aw, avail_h)
@@ -227,8 +226,7 @@ pub fn visible_page_range(s: State, full_w: f32, full_h: f32) -> (u64, u64) {
     let fw = std.num.max<f32>(1.0, full_w)
     let fh = std.num.max<f32>(1.0, full_h)
     let top = editor_chrome_top(s)
-    let bottom = editor_chrome_bottom(s)
-    let avail_h = std.num.max<f32>(1.0, fh - top - bottom)
+    let avail_h = editor_stage_h(s, fh)
     let (pw, ph) = s.page_size()
     let scale = layout_scale(s, fw, avail_h)
     let w = pw * scale
@@ -265,7 +263,7 @@ pub fn nearest_page_to_center(s: State, full_w: f32, full_h: f32) -> u64 {
     if !is_continuous_layout(s) { return active }
     let (lo, hi) = visible_page_range(s, full_w, full_h)
     let cx = full_w * 0.5
-    let cy = editor_chrome_top(s) + (full_h - editor_chrome_top(s) - editor_chrome_bottom(s)) * 0.5
+    let cy = editor_chrome_top(s) + editor_stage_h(s, full_h) * 0.5
     let best = active
     let best_d = 1.0e30
     let i = lo
@@ -345,8 +343,13 @@ pub fn editor_chrome_bottom(s: State) -> f32 {
     s.view.safe_bottom + (if s.chrome_hidden { 0.0 } else { EDITOR_BOTTOM_H })
 }
 
+/// Height of the stage between the editor chrome bars inside a full `full_h` viewport.
+pub fn editor_stage_h(s: State, full_h: f32) -> f32 {
+    std.num.max<f32>(1.0, full_h - editor_chrome_top(s) - editor_chrome_bottom(s))
+}
+
 pub fn canvas_area_h(s: State) -> f32 {
-    std.num.max<f32>(120.0, s.view.height - editor_chrome_top(s) - editor_chrome_bottom(s))
+    std.num.max<f32>(120.0, editor_stage_h(s, s.view.height))
 }
 
 /// Page placement inside the full-window editor stage. The paper fits between the floating
@@ -355,8 +358,7 @@ pub fn canvas_area_h(s: State) -> f32 {
 pub fn editor_page_geom(s: State, full_w: f32, full_h: f32) -> PageGeom {
     if is_continuous_layout(s) { return continuous_page_geom(s, s.page_ix, full_w, full_h) }
     let top = editor_chrome_top(s)
-    let bottom = editor_chrome_bottom(s)
-    let avail_h = std.num.max<f32>(1.0, full_h - top - bottom)
+    let avail_h = editor_stage_h(s, full_h)
     let g = page_geom(s, full_w, avail_h)
     PageGeom { x: g.x, y: g.y + top, w: g.w, h: g.h, scale: g.scale }
 }

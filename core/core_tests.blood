@@ -94,6 +94,95 @@ test "eraser removes whole strokes, supports undo, and ignores misses" {
     assert page_of(s).strokes.len() == 2u64
 }
 
+test "whole-object eraser previews targets and only removes on release or drag" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 180.0, 100.0)
+    draw_line(mut s, 100.0, 200.0, 180.0, 200.0)
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    assert !s.eraser_partial
+    // Pressing over the first stroke previews it without mutating the page or undo history.
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 140.0, y: 100.0, p: 0.55, t_ns: 1_000_000u64 })
+    assert page_of(s).strokes.len() == 2u64
+    assert s.input.erase_targets.len() == 1u64 && s.input.erase_targets[0] == 0u64
+    assert s.history.undo.len() == 2u64
+    // Dragging onto the second stroke previews both; releasing removes exactly those.
+    fire(mut s, Msg.Move { x: 140.0, y: 200.0, p: 0.55, t_ns: 2_000_000u64 })
+    assert s.input.erase_targets.len() == 2u64
+    assert page_of(s).strokes.len() == 2u64
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert page_of(s).strokes.len() == 0u64
+    assert s.input.erase_targets.len() == 0u64
+    assert s.history.undo.len() == 3u64
+    // Cancel discards the preview and leaves the page untouched.
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 2u64
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 140.0, y: 100.0, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.erase_targets.len() == 1u64
+    fire(mut s, Msg.Cancel)
+    assert s.input.erase_targets.len() == 0u64 && page_of(s).strokes.len() == 2u64
+    assert s.history.undo.len() == 2u64
+}
+
+test "partial eraser trims and splits strokes, undo restores the whole stroke" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 400.0, 100.0)
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    fire(mut s, Msg.SetEraserPartial(true))
+    assert s.eraser_partial
+    // Touch the middle of the line: it splits into two shorter pieces with the same style.
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 250.0, y: 100.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    let p = page_of(s)
+    assert p.strokes.len() == 2u64
+    assert p.strokes[0].points[0].x == 100.0 && p.strokes[1].points[p.strokes[1].points.len() - 1u64].x == 400.0
+    let left_end = p.strokes[0].points[p.strokes[0].points.len() - 1u64]
+    let right_start = p.strokes[1].points[0]
+    assert left_end.x > 220.0 && left_end.x < 245.0
+    assert right_start.x > 255.0 && right_start.x < 280.0
+    assert p.strokes[0].points[0].y == 100.0 && right_start.y == 100.0
+    assert p.strokes[0].color == p.strokes[1].color && p.strokes[0].size == p.strokes[1].size
+    // Undo restores the single original stroke.
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 1u64
+    assert page_of(s).strokes[0].points.len() == 2u64
+    // A miss changes nothing (and records no undo entry).
+    let undo_n = s.history.undo.len()
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 500.0, y: 600.0, p: 0.55, t_ns: 3_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_000_000u64 })
+    assert page_of(s).strokes.len() == 1u64 && s.history.undo.len() == undo_n
+}
+
+test "triangle shape tool samples a closed stroke inside the drag box" {
+    let s = new_editor()
+    run_script(mut s, "tool triangle; triangle 0.2,0.2,0.8,0.7")
+    let p = page_of(s)
+    assert p.strokes.len() == 1u64
+    let st = p.strokes[0]
+    assert st.tool == TOOL_PEN && st.points.len() > 50u64
+    let (pw, ph) = s.page_size()
+    let x0 = 0.2 * pw
+    let x1 = 0.8 * pw
+    let y0 = 0.2 * ph
+    let y1 = 0.7 * ph
+    let min_x = x1
+    for i in 0..st.points.len() {
+        let q = st.points[i]
+        if q.x < min_x { min_x = q.x }
+        assert q.x >= x0 - 1.0 && q.x <= x1 + 1.0
+        assert q.y >= y0 - 1.0 && q.y <= y1 + 1.0
+    }
+    assert min_x <= x0 + 1.0
+    // Base spans the full drag width at the bottom, apex reaches the top at the centre.
+    let has_apex = for i in 0..st.points.len() {
+        let q = st.points[i]
+        if std.f32.abs(q.y - y0) < 0.5 && std.f32.abs(q.x - (x0 + x1) * 0.5) < 0.5 { break true }
+    } else { false }
+    assert has_apex
+    // Degenerate triangle drags leave no stray dot.
+    run_script(mut s, "tool triangle; triangle 0.1,0.1,0.101,0.101")
+    assert page_of(s).strokes.len() == 1u64
+}
+
 test "page navigation and adding pages keep ink per page" {
     let s = new_editor()
     draw_line(mut s, 100.0, 100.0, 200.0, 100.0)
@@ -554,6 +643,42 @@ test "tile rasterizer composites premultiplied triangles and encodes sRGB RGBA8"
     assert rgba[0u64] == 255u8 && rgba[1u64] == 0u8 && rgba[3u64] >= 127u8 && rgba[3u64] <= 129u8
 }
 
+test "settled highlighter strokes union self-overlap to one alpha layer" {
+    let xf = Xform { ox: 0.0, oy: 0.0, scale: 1.0, feather: 0.7 }
+    let pts: Vec<Pt> = []
+    for k in 0..25u64 {
+        let a = std.f32.TAU * k.to_f32() / 24.0
+        pts.push(Pt { x: 64.0 + std.f32.cos(a) * 15.0, y: 64.0 + std.f32.sin(a) * 20.0, p: 0.55 })
+    }
+    let st = Stroke { tool: TOOL_HIGHLIGHT, color: 0xFFE066u32, size: 22.0, points: move pts }
+    let tris: Vec<InkTri> = []
+    stroke_tris(mut tris, st, xf, false)
+    let ink = ink_color(st.color, st.tool)
+    assert ink.a > 0.4 && ink.a < 0.6
+    // The old source-over CPU path double-blends the loop's self-overlaps.
+    let old_px = Vec.filled<f32>(96u64 * 96u64 * 4u64, 0.0)
+    raster_tris(mut old_px, 96u64, 96u64, tris.view_of())
+    let old_max: f32 = 0.0
+    for i in 0..(96u64 * 96u64) {
+        let a = old_px[i * 4u64 + 3u64]
+        if a > old_max { old_max = a }
+    }
+    assert old_max > ink.a + 0.1
+    // Union rendering keeps every covered pixel at the single-stroke alpha.
+    let px = Vec.filled<f32>(96u64 * 96u64 * 4u64, 0.0)
+    let cov = Vec.filled<f32>(96u64 * 96u64, 0.0)
+    raster_highlighter_stroke(mut px, mut cov, 96u64, 96u64, tris.view_of(), ink)
+    let new_max: f32 = 0.0
+    let new_min_core: f32 = 1.0
+    for i in 0..(96u64 * 96u64) {
+        let a = px[i * 4u64 + 3u64]
+        if a > new_max { new_max = a }
+        if cov[i] > ink.a * 0.98 && a < new_min_core { new_min_core = a }
+    }
+    assert new_max > ink.a - 0.001 && new_max <= ink.a + 0.001
+    assert new_min_core > ink.a * 0.97
+}
+
 test "ink cache metadata tracks appended strokes, structural edits and bboxes" {
     let s = new_editor()
     let rev0 = s.ink.rev
@@ -713,7 +838,7 @@ test "finger drags pan while taps toggle chrome; two-finger pans still work" {
 test "hand tool pans with any pointer, shows an anchored tooltip and restores the last tool" {
     let s = new_editor()
     set_pointer_sample(mut s, 0.5, PointerKind.Unknown)
-    assert !s.hand_active && !s.hand_tip_visible && s.tool == TOOL_PEN
+    assert !s.hand_active && s.hold_tip == TIP_NONE && s.tool == TOOL_PEN
     // Stylus/mouse and finger panning: hand tool enables any-pointer pan; fingers already pan
     // for non-text tools.
     assert !hand_or_finger_pan(s)
@@ -721,21 +846,21 @@ test "hand tool pans with any pointer, shows an anchored tooltip and restores th
     assert hand_or_finger_pan(s)
     set_pointer_sample(mut s, 0.5, PointerKind.Unknown)
     // Hold shows the tooltip; dragging away cancels the toggle.
-    fire(mut s, Msg.HandToolPress)
-    assert s.hand_tip_visible
-    fire(mut s, Msg.HandToolRelease { moved: true })
-    assert !s.hand_tip_visible && !s.hand_active
+    fire(mut s, Msg.HoldTipStart { tip: TIP_HAND, x: 300.0, y: 790.0, w: 36.0, h: 36.0 })
+    assert s.hold_tip == TIP_HAND && s.hold_tip_x == 300.0 && s.hold_tip_w == 36.0
+    fire(mut s, Msg.HoldTipCancel)
+    assert s.hold_tip == TIP_NONE && !s.hand_active
     // A tap toggles hand on; hand pans stylus/mouse; tapping again returns to the same tool.
-    fire(mut s, Msg.HandToolPress)
-    fire(mut s, Msg.HandToolRelease { moved: false })
-    assert !s.hand_tip_visible && s.hand_active && s.tool == TOOL_PEN
+    fire(mut s, Msg.HoldTipStart { tip: TIP_HAND, x: 300.0, y: 790.0, w: 36.0, h: 36.0 })
+    fire(mut s, Msg.ToggleHandTool)
+    assert s.hold_tip == TIP_NONE && s.hand_active && s.tool == TOOL_PEN
     assert hand_or_finger_pan(s)
     fire(mut s, Msg.SetTool(TOOL_ERASER))
     assert !s.hand_active && s.tool == TOOL_ERASER
     fire(mut s, Msg.ToggleHandTool)
     assert s.hand_active && s.tool == TOOL_ERASER
-    fire(mut s, Msg.HandToolPress)
-    fire(mut s, Msg.HandToolRelease { moved: false })
+    fire(mut s, Msg.HoldTipStart { tip: TIP_HAND, x: 300.0, y: 790.0, w: 36.0, h: 36.0 })
+    fire(mut s, Msg.ToggleHandTool)
     assert !s.hand_active && s.tool == TOOL_ERASER
     fire(mut s, Msg.SetTool(TOOL_LASSO))
     fire(mut s, Msg.ToggleHandTool)
@@ -747,14 +872,44 @@ test "hand tool pans with any pointer, shows an anchored tooltip and restores th
     fire(mut s, Msg.SetTool(TOOL_PEN))
     assert !s.hand_active && s.tool == TOOL_PEN
     // Cancel clears the tooltip; hiding chrome suppresses it.
-    fire(mut s, Msg.HandToolPress)
-    fire(mut s, Msg.HandToolCancel)
-    assert !s.hand_tip_visible
+    fire(mut s, Msg.HoldTipStart { tip: TIP_HAND, x: 300.0, y: 790.0, w: 36.0, h: 36.0 })
+    assert s.hold_tip == TIP_HAND
+    fire(mut s, Msg.HoldTipCancel)
+    assert s.hold_tip == TIP_NONE
     toggle_chrome(mut s)
     assert s.chrome_hidden
-    fire(mut s, Msg.HandToolPress)
-    assert !s.hand_tip_visible
+    fire(mut s, Msg.HoldTipStart { tip: TIP_HAND, x: 300.0, y: 790.0, w: 36.0, h: 36.0 })
+    assert s.hold_tip == TIP_NONE
     toggle_chrome(mut s)
+    // Reusable on any tool button: selection delete shows its own tip and any action clears it.
+    fire(mut s, Msg.HoldTipStart { tip: TIP_DELETE_SELECTION, x: 250.0, y: 800.0, w: 26.0, h: 26.0 })
+    assert s.hold_tip == TIP_DELETE_SELECTION
+    fire(mut s, Msg.DeleteSelection)
+    assert s.hold_tip == TIP_NONE
+    fire(mut s, Msg.HoldTipStart { tip: TIP_PEN, x: 100.0, y: 800.0, w: 36.0, h: 36.0 })
+    fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
+    assert s.hold_tip == TIP_NONE && s.tool == TOOL_HIGHLIGHT
+}
+
+test "desktop wheel scrolls continuous pages and turns single pages at fit zoom" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.PrevPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    let y0 = s.view.pan_y
+    fire(mut s, Msg.EditorWheel { dy: 120.0 })
+    assert s.view.pan_y < y0
+    // Single-page fit zoom: a wheel notch turns to the next/previous page.
+    fire(mut s, Msg.SetLayout(PageLayout.Single))
+    fire(mut s, Msg.EditorWheel { dy: 120.0 })
+    assert s.page_ix == 1u64
+    fire(mut s, Msg.EditorWheel { dy: -120.0 })
+    assert s.page_ix == 0u64
+    // Accumulated precise trackpad deltas below one notch do not flip pages early.
+    fire(mut s, Msg.EditorWheel { dy: 20.0 })
+    assert s.page_ix == 0u64
+    fire(mut s, Msg.EditorWheel { dy: 50.0 })
+    assert s.page_ix == 1u64
 }
 
 test "PDF viewport texture is crisp only for its exact notebook, page and camera" {
@@ -764,17 +919,7 @@ test "PDF viewport texture is crisp only for its exact notebook, page and camera
     s.view.pan_x = -20.0
     s.view.pan_y = 35.0
     s.view.display_scale = 2.0
-    s.pdf.sig = PdfCamera {
-        id
-        page: 0u64
-        zoom: s.view.zoom
-        pan_x: s.view.pan_x
-        pan_y: s.view.pan_y
-        aw: s.view.width
-        ah: s.view.height
-        dpr: 2.0
-        layout: s.view.page_layout
-    }
+    s.pdf.sig = pdf_camera_now(s, id, 0u64)
     assert s.pdf_view_current(id, 0u64)
     assert !s.pdf_view_current(id, 1u64)
     assert !s.pdf_view_current(id + 1u64, 0u64)
@@ -794,6 +939,20 @@ test "PDF viewport texture is crisp only for its exact notebook, page and camera
     assert s.pdf_view_current(id, 0u64)
     s.pdf.page_epoch += 1u64
     assert !s.pdf_view_current(id, 0u64)
+    // Chrome hiding and IME/safe-inset geometry changes are part of the camera signature:
+    // PDF and ink can never end up placed by different geometry.
+    s.pdf.sig = pdf_camera_now(s, id, 0u64)
+    assert s.pdf_view_current(id, 0u64)
+    toggle_chrome(mut s)
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig = pdf_camera_now(s, id, 0u64)
+    assert s.pdf_view_current(id, 0u64)
+    set_safe_insets(mut s, 0.0, 300.0)
+    assert !s.pdf_view_current(id, 0u64)
+    // The PDF camera geometry is exactly the geometry used for ink/text.
+    let expected = editor_page_geom(s, s.view.width, s.view.height)
+    let cam = pdf_camera_now(s, id, 0u64)
+    assert cam.gx == expected.x && cam.gy == expected.y && cam.gscale == expected.scale
 }
 
 test "side scroll pill scrubs absolute page position and settles the active page" {
