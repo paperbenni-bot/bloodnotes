@@ -93,6 +93,30 @@ fn run_cmd(mut s: State, cmd: str) {
         fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
     } else if cmd == "tool eraser" || cmd == "eraser" {
         fire(mut s, Msg.SetTool(TOOL_ERASER))
+    } else if cmd == "tool line" || cmd == "line-tool" {
+        fire(mut s, Msg.SetTool(TOOL_LINE))
+    } else if cmd == "tool ellipse" || cmd == "tool circle" {
+        fire(mut s, Msg.SetTool(TOOL_ELLIPSE))
+    } else if cmd == "tool rect" || cmd == "tool rectangle" {
+        fire(mut s, Msg.SetTool(TOOL_RECT))
+    } else if cmd == "tool lasso" {
+        fire(mut s, Msg.SetTool(TOOL_LASSO))
+    } else if cmd == "tool select-rect" || cmd == "tool rect-select" {
+        fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    } else if cmd.starts_with("shape ") || cmd.starts_with("line ") || cmd.starts_with("ellipse ")
+        || cmd.starts_with("rectangle ") {
+        let text = if cmd.starts_with("shape ") { cmd[6u64..cmd.len] }
+            else if cmd.starts_with("line ") { cmd[5u64..cmd.len] }
+            else if cmd.starts_with("ellipse ") { cmd[8u64..cmd.len] }
+            else { cmd[10u64..cmd.len] }
+        agent_shape(mut s, parse_f32_list(text).view_of())
+    } else if cmd.starts_with("select-rect ") {
+        let _ = cmd
+        agent_select_rect(mut s, parse_f32_list(cmd[12u64..cmd.len]).view_of())
+    } else if cmd.starts_with("select-lasso ") {
+        agent_select_lasso(mut s, parse_f32_list(cmd[13u64..cmd.len]).view_of())
+    } else if cmd == "delete-selection" {
+        fire(mut s, Msg.DeleteSelection)
     } else if cmd.starts_with("color ") {
         let ix = std.num.parse_u64(std.text.trim(cmd[6u64..cmd.len])) ?? 0u64
         fire(mut s, Msg.SetColor(ix))

@@ -1,0 +1,93 @@
+/// Parametric line/ellipse/rectangle generation for the shape drawing tools. Shapes are
+/// committed as ordinary pen strokes (sampled polylines) so persistence, PDF export,
+/// thumbnails, erasing and selection all share the existing vector-ink pipeline.
+namespace bn
+
+const SHAPE_PRESSURE: f32 = 0.55;
+
+/// Samples a shape between two page-space drag corners. Returns an empty list for degenerate
+/// drags (so a tap does not leave a stray dot or zero-area shape).
+pub fn shape_points(tool: u8, ax: f32, ay: f32, bx: f32, by: f32) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    if !std.f32.is_finite(ax) || !std.f32.is_finite(ay) || !std.f32.is_finite(bx) || !std.f32.is_finite(by) {
+        return move out
+    }
+    if tool == TOOL_LINE {
+        let dx = bx - ax
+        let dy = by - ay
+        if dx * dx + dy * dy < 0.25 { return move out }
+        out.push(Pt { x: ax, y: ay, p: SHAPE_PRESSURE })
+        out.push(Pt { x: bx, y: by, p: SHAPE_PRESSURE })
+        return move out
+    }
+    let x0 = std.num.min<f32>(ax, bx)
+    let x1 = std.num.max<f32>(ax, bx)
+    let y0 = std.num.min<f32>(ay, by)
+    let y1 = std.num.max<f32>(ay, by)
+    if tool == TOOL_ELLIPSE {
+        let rx = (x1 - x0) * 0.5
+        let ry = (y1 - y0) * 0.5
+        if rx < 0.75 || ry < 0.75 { return move out }
+        let cx = (x0 + x1) * 0.5
+        let cy = (y0 + y1) * 0.5
+        let n = 64u64
+        let k = 0u64
+        while k <= n {
+            let a = std.f32.TAU * k.to_f32() / n.to_f32()
+            out.push(Pt { x: cx + std.f32.cos(a) * rx, y: cy + std.f32.sin(a) * ry, p: SHAPE_PRESSURE })
+            k += 1u64
+        }
+        return move out
+    }
+    if tool == TOOL_RECT {
+        if x1 - x0 < 1.5 || y1 - y0 < 1.5 { return move out }
+        // Start/close at the middle of the top edge (a straight run) so the rounded Catmull
+        // join at the seam is invisible, and subdivide each side finely so corners stay crisp.
+        let sub = 18u64
+        let cx = (x0 + x1) * 0.5
+        out.push(Pt { x: cx, y: y0, p: SHAPE_PRESSURE })
+        let k0 = 1u64
+        while k0 <= sub {
+            let u = k0.to_f32() / sub.to_f32()
+            out.push(Pt { x: cx + (x1 - cx) * u, y: y0, p: SHAPE_PRESSURE })
+            k0 += 1u64
+        }
+        let k = 1u64
+        while k <= sub {
+            let u = k.to_f32() / sub.to_f32()
+            out.push(Pt { x: x1, y: y0 + (y1 - y0) * u, p: SHAPE_PRESSURE })
+            k += 1u64
+        }
+        let k2 = 1u64
+        while k2 <= sub {
+            let u = k2.to_f32() / sub.to_f32()
+            out.push(Pt { x: x1 - (x1 - x0) * u, y: y1, p: SHAPE_PRESSURE })
+            k2 += 1u64
+        }
+        let k3 = 1u64
+        while k3 <= sub {
+            let u = k3.to_f32() / sub.to_f32()
+            out.push(Pt { x: x0, y: y1 - (y1 - y0) * u, p: SHAPE_PRESSURE })
+            k3 += 1u64
+        }
+        let k4 = 1u64
+        while k4 <= sub {
+            let u = k4.to_f32() / sub.to_f32()
+            out.push(Pt { x: x0 + (cx - x0) * u, y: y0, p: SHAPE_PRESSURE })
+            k4 += 1u64
+        }
+        return move out
+    }
+    move out
+}
+
+/// Preview/committed pen stroke for a shape drag.
+pub fn shape_stroke(s: State, ax: f32, ay: f32, bx: f32, by: f32) -> Stroke {
+    let pts = shape_points(s.tool, ax, ay, bx, by)
+    Stroke {
+        tool: TOOL_PEN
+        color: s.pen_color
+        size: PEN_SIZES[std.num.min<u64>(s.size_ix.to_u64(), 2u64)]
+        points: move pts
+    }
+}

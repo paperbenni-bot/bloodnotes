@@ -107,7 +107,7 @@ pub fn build_pdf_thumb(
 
 // --- page manager grid previews ---------------------------------------------
 
-const PAGE_THUMB_CACHE_MAX: u64 = 512u64;
+const PAGE_THUMB_CACHE_MAX: u64 = 256u64;
 
 pub fn page_manager_dims(nb: bn.Notebook) -> bn.ThumbDims {
     bn.page_thumb_dims(nb.page_w, nb.page_h)
@@ -153,35 +153,45 @@ pub fn sync_page_thumb_session(mut s: bn.State, host: u64) needs { ui.WindowHost
     }
 }
 
-/// Next page whose grid preview is not yet built/cached, prioritising the active page then
-/// closest pages outward so the initially visible grid fills first.
+/// Next visible page whose grid preview is not yet built/cached. Only pages intersecting the
+/// current page-manager viewport are ever requested; the active page is filled first when
+/// visible, then the remaining visible pages top-to-bottom.
 pub fn next_page_thumb_target(s: bn.State) -> Option<u64> {
     if s.screen != bn.SCREEN_EDITOR || !s.pages_open { return .None }
     let .Some((ni, pi)) = s.page_slot() else { return .None }
     let nb = s.doc.notebooks[ni]
     if nb.id == 0u64 || s.page_thumbs.nb_id != nb.id || s.page_thumbs.epoch != s.pdf.page_epoch { return .None }
-    if s.page_thumbs.items.len() >= PAGE_THUMB_CACHE_MAX { return .None }
+    let (first, last) = bn.page_grid_visible_pages(s)
+    if first >= last { return .None }
     let total = nb.pages.len()
-    // active page first
-    if pi < total {
+    if pi >= first && pi < last && pi < total {
         let pg = nb.pages[pi]
-        if pg.loaded && !s.page_thumb_known(nb.id, pi, pg.rev) { return .Some(pi) }
+        if !s.page_thumb_known(nb.id, pi, pg.rev) { return .Some(pi) }
     }
-    let step = 1u64
-    while step < total {
-        if pi >= step {
-            let a = pi - step
-            let pg = nb.pages[a]
-            if pg.loaded && !s.page_thumb_known(nb.id, a, pg.rev) { return .Some(a) }
-        }
-        let b = pi + step
-        if b < total {
-            let pg = nb.pages[b]
-            if pg.loaded && !s.page_thumb_known(nb.id, b, pg.rev) { return .Some(b) }
-        }
-        step += 1u64
+    let p = first
+    while p < last && p < total {
+        let pg = nb.pages[p]
+        if !s.page_thumb_known(nb.id, p, pg.rev) { return .Some(p) }
+        p += 1u64
     }
     .None
+}
+
+/// Evicts one uploaded page preview outside the current viewport when the in-memory cache is
+/// full, so scrolling a huge notebook keeps a bounded GPU footprint while disk cache remains.
+fn evict_page_thumb_outside_visible(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+    if s.page_thumbs.items.len() < PAGE_THUMB_CACHE_MAX { return }
+    let (first, last) = bn.page_grid_visible_pages(s)
+    let i = 0u64
+    while i < s.page_thumbs.items.len() {
+        let t = s.page_thumbs.items[i]
+        if t.page_ix < first || t.page_ix >= last {
+            if t.image != 0u32 && host != 0u64 { let _ = ui.WindowHost.release_image(host, t.image.to_u64()) }
+            let _ = s.page_thumbs.items.remove(i) ?? bn.PageThumb {}
+            return
+        }
+        i += 1u64
+    }
 }
 
 pub fn page_thumbs_pending(s: bn.State) -> bool {
@@ -217,6 +227,7 @@ pub fn put_page_thumb(
             }
         }
     }
+    evict_page_thumb_outside_visible(mut s, host)
     s.page_thumbs.items.push(bn.PageThumb { nb_id, page_ix: pi, rev, image: raw, w, h })
 }
 
@@ -233,6 +244,7 @@ pub fn mark_page_thumb_missing(mut s: bn.State, host: u64, nb_id: u64, pi: u64, 
         }
     } else { false }
     if !found {
+        evict_page_thumb_outside_visible(mut s, host)
         s.page_thumbs.items.push(bn.PageThumb { nb_id, page_ix: pi, rev, image: 0u32, w, h })
     }
 }

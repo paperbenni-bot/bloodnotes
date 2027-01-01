@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.11.0, arm64-v8a, Android 9+)** | [bloodnotes-0.11.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.11.0.apk) |
-| **Linux bundle (v0.11.0, x86_64)** | [bloodnotes-0.11.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.11.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.12.0, arm64-v8a, Android 9+)** | [bloodnotes-0.12.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.12.0.apk) |
+| **Linux bundle (v0.12.0, x86_64)** | [bloodnotes-0.12.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.12.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,38 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.11.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.12.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.11.0 — nested folder library with cropped cover thumbnails, page-thumbnail manager, Android keyboard input, and combined two-finger pan+zoom.**
+> **Status: v0.12.0 — virtualized, cached and kinetic page manager; line/ellipse/rectangle drawing tools; lasso and rectangle stroke selection.**
+> - **Virtualized, cached page manager.** The Pages sheet now builds only the rows intersecting its
+>   viewport and requests previews only for pages actually visible. It no longer inflates the
+>   whole archive on open: each visible page is inflated individually from its compressed entry.
+>   Rendered previews are persisted per page as `.bt` files (`page-<note>-<page>.bt`) under the
+>   platform cache directory, keyed by notebook revision and carrying the page title; warm opens
+>   load all visible cache hits in batches, and cache misses render at most one page per frame.
+>   The in-memory preview set evicts offscreen images past 256 entries. Rename loads only the
+>   target page; confirmed delete loads the full archive only when needed for page renumbering.
+> - **Pure-Blood kinetic page-manager scrolling.** Page-manager scroll offset and fling live in
+>   pure Blood using the same LSQ2 velocity estimation and SplineOverScroller decay as the
+>   canvas. The Android host now reports drag release/cancel (`EV_SCROLL_END`), so touch flicks
+>   coast with momentum and stop at the ends; desktop still uses the mouse wheel. No native
+>   ScrollView/RecyclerView was added and no Android minimum-version bump was needed.
+> - **Shape drawing tools.** New **Line**, **Ellipse** and **Rectangle** tools draw straight
+>   lines and closed shapes from a drag preview, with the pen colour/size palettes and a compact
+>   tool picker in the options pill. Shapes are committed as sampled pen strokes so undo/redo,
+>   erasing, selection, thumbnails, `.bnote` persistence and vector PDF export all work through
+>   the existing ink pipeline unchanged.
+> - **Lasso and rectangle select tools.** Draw a freeform loop or a selection box around ink to
+>   select strokes (including shapes/highlighters). Selected strokes get a translucent accent
+>   tint and bounding box; drag inside the selection to move all selected strokes live (clamped
+>   to the page), with one undo step; the options pill shows the count and a Delete button.
+>   Tapping empty space, switching tools, navigating, undo/redo or Back clears the selection.
+> - 56 pure-Blood tests, lint/dead-code clean, 32 Lucide icons bundled, signed APK and Linux
+>   build.
+>
+> **v0.11.0 — nested folder library with cropped cover thumbnails, page-thumbnail manager, Android keyboard input, and combined two-finger pan+zoom.**
 > - **Nested folders in one mixed grid.** Folders and notes share one grid at each level
 >   (folders first, then notes). Create a folder while inside another to nest it; back walks up
 >   a level, folder cards show note and subfolder counts, moving a note shows full folder paths
@@ -309,7 +336,7 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.11.0
+## What works in v0.12.0
 
 - **Library, folders and thumbnails.** A Notewise-inspired home with search, one mixed grid of
   nested folders and notes, cover-cropped first-page thumbnails on fixed-height cards (text above,
@@ -320,14 +347,20 @@ refreshed only for major visual releases, not for every app release.
   Template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
   Single / Vertical / Horizontal page layouts (PDFs default to vertical continuous; layout choice
   persists per notebook).
-- **Vector ink.** Pen and highlighter strokes store sampled points with pressure; eraser removes
-  whole strokes; 40-step undo/redo per page; zoom (50–3200%), pan (finger/mouse drag), fit reset.
+- **Vector ink and drawing tools.** Pen and highlighter strokes store sampled points with
+  pressure; eraser removes whole strokes; 40-step undo/redo per page; zoom (50–3200%), pan
+  (finger/mouse drag), fit reset. **Shapes:** Line, Ellipse and Rectangle tools render a live
+  drag preview and commit sampled pen strokes with pen colour/size. **Selection:** Lasso and
+  Rectangle select tools tint selected strokes with a bounding box; drag inside to move them
+  (page-clamped, single undo step) and use the options pill Delete button to remove them.
   Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
   The zoom pill is transient: it appears above the bottom bar after scroll/zoom activity and
   fades out 1.2 s after the last pan, fling, pinch or navigation. Desktop zooms with Ctrl/Cmd +
-  wheel or Ctrl/Cmd + `=` / `-` / `0`. The page pill number opens the page manager: a scrollable
-  grid of real page thumbnails (tap to jump, rename, delete, add); 100+ page notebooks grow the
+  wheel or Ctrl/Cmd + `=` / `-` / `0`. The page pill number opens the page manager: a virtualized
+  scrollable grid of real cached page thumbnails (tap to jump, rename, delete, add) with
+  pure-Blood kinetic touch scrolling on Android; only visible pages are rendered/cached and
+  persistent per-page cache files make warm opens instant. 100+ page notebooks grow the
   indicator instead of truncating it. Two-finger pan and zoom work simultaneously, with pinch
   deadzone filtering so parallel two-finger scrolling never jitters the zoom. On Android, tapping
   Search or any dialog text field opens the system keyboard through the hidden-EditText IME
@@ -516,7 +549,8 @@ predictor; and the eraser is whole-stroke (stale tiles rebuild on release, not p
 
 Commands (`;` or newline separated): `demo <name>`, `home`, `templates`, `new <blank|ruled|grid|dots>`,
 `open <index>`, `title <text>`, `page <n>`, `prev-page`, `next-page`, `add-page`,
-`tool <pen|highlighter|eraser>`, `color <i>`, `size <0|1|2>`, `zoom <f>`, `pan <x> <y>`,
+`tool <pen|highlighter|eraser|line|ellipse|rect|lasso|select-rect>`, `shape x0,y0,x1,y1`,
+`select-rect x0,y0,x1,y1`, `select-lasso x0,y0,...`, `delete-selection`, `color <i>`, `size <0|1|2>`, `zoom <f>`, `pan <x> <y>`,
 `layout <single|vertical|horizontal>`, `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`,
 `stroke x,y,p x,y,p ...` (normalized page coordinates + pressure), `erase <x,y>`.
 `--save` writes the changed notebook to the folder; `--export-pdf` writes the annotated PDF;
@@ -532,11 +566,10 @@ gesture (preview tiles + catch-up) without a touch screen.
 ## Roadmap
 
 - **Next** — velocity-aware tile prefetch; PDF text search (PDFium text API) with jump-to-page;
-  share sheet on Android; lasso selection; text boxes; notebook rename/delete; partial-stroke
-  eraser; PDF outlines; per-page tile cache reuse across page switches; higher-resolution
-  previews for non-active pages on demand.
-- **Later** — true multiply-blended highlighter rendering; images; handwriting OCR; shapes;
-  tape; audio; optional infinite canvas; hand-drawn scribble-to-fill shapes.
+  share sheet on Android; text boxes; partial-stroke eraser; PDF outlines; per-page tile cache
+  reuse across page switches; higher-resolution previews for non-active pages on demand.
+- **Later** — true multiply-blended highlighter rendering; images; handwriting OCR; tape;
+  audio; optional infinite canvas; hand-drawn scribble-to-fill shapes.
 
 ## How it is built
 
@@ -546,10 +579,13 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
   archive.blood       v2 .bnote ZIP, lazy page inflate helpers, PDF import archive helper
   state.blood         domain state structs (view/input/history/pdf/ink/host/update) + helpers
   layout.blood        fit/zoom/pan geometry, continuous layout scroll, side-scrubber mapping, limits
-  thumbs.blood        shared note-thumbnail geometry, RGBA cache encoding, paper+ink rasterizer
+  thumbs.blood        shared note/page thumbnail geometry, RGBA cache encoding, paper+ink rasterizer
+  page_mgr.blood      page-manager grid metrics, visible-page virtualization, kinetic scroll
   updater.blood       release tag parsing/comparison
   edit/
     update.blood      Msg dispatcher: tools, ink capture/erase, undo/redo, pages, layout
+    shapes.blood      line/ellipse/rectangle parametric pen-stroke generation
+    selection.blood   lasso/rect hit-testing, selection bbox/clear helpers
     fling.blood       Android LSQ2 velocity + SplineOverScroller decay, host tick scheduling
     gesture.blood     two-finger pan/zoom end/settle helpers
   ink/
@@ -569,7 +605,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    48 host tests
+  core_tests.blood    56 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)

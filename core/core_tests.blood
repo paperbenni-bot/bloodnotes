@@ -1166,3 +1166,140 @@ test "continuous fling scrolls across pages and hosts choose timer vs frame tick
     fling_tick(mut s, 8_050_000_000u64)
     assert s.input.fling_active
 }
+
+test "shape tools commit sampled pen strokes and ignore degenerate drags" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_LINE))
+    fire(mut s, Msg.Press { mode: GESTURE_SHAPE, x: 100.0, y: 100.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 300.0, y: 140.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 1u64
+    assert page_of(s).strokes[0].tool == TOOL_PEN
+    assert page_of(s).strokes[0].points.len() == 2u64
+    fire(mut s, Msg.SetTool(TOOL_ELLIPSE))
+    fire(mut s, Msg.Press { mode: GESTURE_SHAPE, x: 100.0, y: 300.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 260.0, y: 420.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 2u64
+    assert page_of(s).strokes[1].points.len() == 65u64
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    fire(mut s, Msg.Press { mode: GESTURE_SHAPE, x: 320.0, y: 300.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 500.0, y: 460.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 3u64
+    assert page_of(s).strokes[2].points.len() > 50u64
+    // Degenerate rectangle drag (zero area) adds nothing.
+    fire(mut s, Msg.Press { mode: GESTURE_SHAPE, x: 100.0, y: 100.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 101.0, y: 100.5, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 3u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 2u64
+}
+
+test "rect and lasso selection, delete, undo and drag-move selected strokes" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 120.0)
+    draw_line(mut s, 400.0, 400.0, 500.0, 450.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: GESTURE_SELECT, x: 80.0, y: 80.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 250.0, y: 160.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 0u64
+    fire(mut s, Msg.DeleteSelection)
+    assert page_of(s).strokes.len() == 1u64 && s.input.selection.len() == 0u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 2u64
+    // Lasso around the first stroke selects it.
+    fire(mut s, Msg.SetTool(TOOL_LASSO))
+    fire(mut s, Msg.Press { mode: GESTURE_SELECT, x: 60.0, y: 60.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 240.0, y: 60.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 240.0, y: 180.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 60.0, y: 180.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 60.0, y: 60.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 0u64
+    // Dragging inside the selection moves the stroke; undo restores it.
+    fire(mut s, Msg.Press { mode: GESTURE_SELECT, x: 150.0, y: 110.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 180.0, y: 125.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    let moved = page_of(s).strokes[0]
+    assert moved.points[0].x == 130.0 && moved.points[0].y == 115.0
+    assert s.input.selection.len() == 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes[0].points[0].x == 100.0 && page_of(s).strokes[0].points[0].y == 100.0
+    assert s.input.selection.len() == 0u64
+}
+
+test "page manager virtualizes visible pages and flings its scroll offset" {
+    let s = new_editor()
+    for i in 0..20u64 { fire(mut s, Msg.AddPage) }
+    s.page_ix = 0u64
+    fire(mut s, Msg.OpenPageManager)
+    let m = page_grid_metrics(s)
+    assert m.total == 21u64 && m.cols == 3u64 && m.rows == 7u64
+    let (p0, p1) = page_grid_visible_pages(s)
+    assert p0 == 0u64 && p1 == 9u64
+    fire(mut s, Msg.PageManagerScroll { dy: 280.0, t_ns: 1_000_000_000u64 })
+    let (q0, q1) = page_grid_visible_pages(s)
+    assert q0 > 0u64 && q1 > p1
+    // Fling from recent scroll samples advances the offset then settles inside bounds.
+    s.page_mgr.scroll = 0.0
+    s.page_mgr.samples.clear()
+    fire(mut s, Msg.PageManagerScroll { dy: 120.0, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.PageManagerScroll { dy: 240.0, t_ns: 2_016_000_000u64 })
+    fire(mut s, Msg.PageManagerScrollEnd { t_ns: 2_024_000_000u64 })
+    assert s.page_mgr.fling_active
+    let before = s.page_mgr.scroll
+    fire(mut s, Msg.PageManagerScrollTick)
+    let t = 2_050_000_000u64
+    let guard = 0u64
+    while s.page_mgr.fling_active && guard < 500u64 {
+        t += 16_000_000u64
+        let _ = page_scroll_tick(mut s, t)
+        guard += 1u64
+    }
+    assert !s.page_mgr.fling_active && s.page_mgr.scroll > before
+    assert s.page_mgr.scroll <= m.max_scroll + 0.01 && s.page_mgr.scroll >= 0.0
+    fire(mut s, Msg.ClosePageManager)
+    assert !s.page_mgr.fling_active && s.page_mgr.scroll == 0.0
+}
+
+test "page thumbnail cache round-trips pixels and title and rejects stale keys" {
+    let rgba: [u8] = [1u8,2u8,3u8,4u8, 5u8,6u8,7u8,8u8, 9u8,10u8,11u8,12u8, 13u8,14u8,15u8,16u8]
+    let enc = page_thumb_cache_encode(555u64, 7u64, "Intro", 2u32, 2u32, rgba)
+    let img = page_thumb_cache_decode(enc.view_of(), 555u64, 7u64) ?? return
+    assert img.w == 2u32 && img.h == 2u32 && img.title == "Intro"
+    assert img.pixels.len() == 16u64 && img.pixels[0u64] == 1u8 && img.pixels[15u64] == 16u8
+    assert page_thumb_cache_decode(enc.view_of(), 556u64, 7u64) is .None
+    assert page_thumb_cache_decode(enc.view_of(), 555u64, 8u64) is .None
+    assert page_cache_name(12u64, 3u64) == "page-12-3.bt"
+}
+
+test "lazy page rename requests one page and delete waits for full archive load" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    s.doc.notebooks[0].pages[0].loaded = false
+    s.doc.notebooks[0].pages[1].loaded = false
+    fire(mut s, Msg.OpenPageManager)
+    fire(mut s, Msg.OpenRenamePage(0))
+    assert s.host.load_page_ix_plus1 == 1u64 && s.overlay == OVERLAY_NONE
+    // Host inflated the page and retries OpenRenamePage.
+    s.host.load_page_ix_plus1 = 0u64
+    s.doc.notebooks[0].pages[0].loaded = true
+    s.doc.notebooks[0].pages[0].title = "Old"
+    fire(mut s, Msg.OpenRenamePage(0))
+    assert s.overlay == OVERLAY_RENAME_PAGE && s.overlay_text == "Old"
+    fire(mut s, Msg.CloseOverlay)
+    fire(mut s, Msg.OpenDeletePage(0))
+    assert s.overlay == OVERLAY_DELETE_PAGE && s.overlay_id == 0u64
+    fire(mut s, Msg.ConfirmDeletePage)
+    assert s.host.pending_delete_confirm && s.host.load_all_pages_requested
+    assert s.doc.notebooks[0].pages.len() == 2u64
+    // Host finished loading all pages and retries the confirmed delete.
+    s.host.load_all_pages_requested = false
+    s.doc.notebooks[0].pages[1].loaded = true
+    fire(mut s, Msg.ConfirmDeletePage)
+    assert s.doc.notebooks[0].pages.len() == 1u64
+    assert !s.host.pending_delete_confirm && s.overlay == OVERLAY_NONE
+}

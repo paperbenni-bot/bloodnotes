@@ -17,14 +17,21 @@
    Folders and membership persist in `library.json` beside the notes; thumbnails are cached
    under `~/.cache/bloodnotes/thumbs` on Linux or app-private storage on Android. A notebook
    opens and is saved as `<slug>-<id>.bnote`.
-3. **Write and navigate.** Pen and highlighter have their own palettes and three sizes. Pen
-   width follows stylus pressure and each stroke is drawn as a smooth filled ribbon; the eraser
-   removes whole strokes. Undo/redo keeps 40 steps per page. The top page pill changes pages,
+3. **Write, draw and select.** Pen and highlighter have their own palettes and three sizes. The
+   shapes button shares the pen colour/size palette and offers **Line**, **Ellipse** and
+   **Rectangle** tools with a live drag preview; shapes are saved as ordinary pen strokes. The
+   select button offers **Lasso** and **Rectangle** selection: loop or box around ink to select
+   strokes (selected ink is tinted with a bounding box), drag inside the selection to move it
+   (clamped to the page), and press Delete in the options pill to remove it; tap empty space,
+   switch tools or press Back to clear. Undo/redo keeps 40 steps per page. Pen width follows
+   stylus pressure and each stroke is drawn as a smooth filled ribbon; the eraser removes whole
+   strokes. The top page pill changes pages,
    adds a page and cycles the layout: **Single page → Vertical stack → Horizontal side by side**
    (PDFs default to vertical; the choice is saved in notebook metadata). Tapping the page
-   number opens the **Pages** sheet: a scrollable grid of page thumbnails to jump to a page,
-   rename it, delete it (PDF pages keep a stable PDF-page mapping; the original PDF file is
-   untouched) or add a page; the indicator grows for 100+ page notebooks. The zoom pill (50–3200%; tap the percentage to fit) is
+   number opens the **Pages** sheet: a virtualized, kinetic-scrolling grid that renders and
+   caches only the page thumbnails currently visible (per-page cache files are reused on later
+   opens) to jump to a page, rename it, delete it (PDF pages keep a stable PDF-page mapping; the
+   original PDF file is untouched) or add a page; the indicator grows for 100+ page notebooks. The zoom pill (50–3200%; tap the percentage to fit) is
    transient: it sits above the bottom colour bar on the right, appears after an actual scroll
    or zoom (drag, fling, pinch, page jump or scrubber), and fades out 1.2 s after activity stops.
    On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit. Drag with a finger on Android, or a mouse on desktop, to pan

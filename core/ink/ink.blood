@@ -408,12 +408,10 @@ priv fn finish_ribbon(mut out: Vec<InkTri>, mut stations: Vec<InkStation>, sampl
     }
 }
 
-/// Tessellates one stroke into a single filled, variable-width ribbon polygon.
-/// `predict` appends a short, fading extrapolated tail (wet ink only; never persisted).
-pub fn stroke_tris(mut out: Vec<InkTri>, st: Stroke, xf: Xform, predict: bool) {
+/// Tessellates a stroke with an explicit ink colour (solid or tinted selection/lasso overlay).
+pub fn stroke_tris_ink(mut out: Vec<InkTri>, st: Stroke, xf: Xform, predict: bool, ink: ui.Color) {
     let n = st.points.len()
     if n == 0u64 { return }
-    let ink = ink_color(st.color, st.tool)
     let f = std.num.max<f32>(xf.feather, 0.05)
     let samples = stroke_samples(st, xf)
     if n == 1u64 {
@@ -430,6 +428,12 @@ pub fn stroke_tris(mut out: Vec<InkTri>, st: Stroke, xf: Xform, predict: bool) {
     }
     let role = if predict { RibbonRole.FullPredicted } else { RibbonRole.Full }
     finish_ribbon(mut out, mut stations, samples.view_of(), ink, f, role, 0.0, 1.0)
+}
+
+/// Tessellates one stroke into a single filled, variable-width ribbon polygon.
+/// `predict` appends a short, fading extrapolated tail (wet ink only; never persisted).
+pub fn stroke_tris(mut out: Vec<InkTri>, st: Stroke, xf: Xform, predict: bool) {
+    stroke_tris_ink(mut out, st, xf, predict, ink_color(st.color, st.tool))
 }
 
 /// Half of a split wet stroke. `head` renders segments 0..=cut-1 from the stroke start with

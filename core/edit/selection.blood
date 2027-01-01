@@ -1,0 +1,176 @@
+/// Stroke selection geometry for the lasso and rectangle select tools (page coordinates).
+namespace bn
+
+fn sel_orient(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+fn sel_on_segment(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> bool {
+    let eps: f32 = 0.0001
+    if px < std.num.min<f32>(ax, bx) - eps || px > std.num.max<f32>(ax, bx) + eps
+        || py < std.num.min<f32>(ay, by) - eps || py > std.num.max<f32>(ay, by) + eps {
+        return false
+    }
+    std.f32.abs(sel_orient(ax, ay, bx, by, px, py)) <= eps * std.num.max<f32>(std.f32.abs(bx - ax) + std.f32.abs(by - ay), 1.0)
+}
+
+fn sel_seg_intersect(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, dx: f32, dy: f32) -> bool {
+    let o1 = sel_orient(ax, ay, bx, by, cx, cy)
+    let o2 = sel_orient(ax, ay, bx, by, dx, dy)
+    let o3 = sel_orient(cx, cy, dx, dy, ax, ay)
+    let o4 = sel_orient(cx, cy, dx, dy, bx, by)
+    if ((o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0))
+        && ((o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0)) {
+        return true
+    }
+    if o1 == 0.0 && sel_on_segment(ax, ay, bx, by, cx, cy) { return true }
+    if o2 == 0.0 && sel_on_segment(ax, ay, bx, by, dx, dy) { return true }
+    if o3 == 0.0 && sel_on_segment(cx, cy, dx, dy, ax, ay) { return true }
+    if o4 == 0.0 && sel_on_segment(cx, cy, dx, dy, bx, by) { return true }
+    false
+}
+
+fn sel_point_in_rect(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    px >= x0 && px <= x1 && py >= y0 && py <= y1
+}
+
+fn sel_seg_rect(ax: f32, ay: f32, bx: f32, by: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    if sel_point_in_rect(ax, ay, x0, y0, x1, y1) || sel_point_in_rect(bx, by, x0, y0, x1, y1) {
+        return true
+    }
+    if sel_seg_intersect(ax, ay, bx, by, x0, y0, x1, y0) { return true }
+    if sel_seg_intersect(ax, ay, bx, by, x1, y0, x1, y1) { return true }
+    if sel_seg_intersect(ax, ay, bx, by, x1, y1, x0, y1) { return true }
+    if sel_seg_intersect(ax, ay, bx, by, x0, y1, x0, y0) { return true }
+    false
+}
+
+fn sel_point_in_poly(px: f32, py: f32, poly: [Pt]) -> bool {
+    let n = poly.len()
+    if n < 3u64 { return false }
+    let inside = false
+    let j = n - 1u64
+    for i in 0..n {
+        let a = poly[i]
+        let b = poly[j]
+        if (a.y > py) != (b.y > py) {
+            let cross_x = (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x
+            if px < cross_x { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+fn sel_seg_poly(ax: f32, ay: f32, bx: f32, by: f32, poly: [Pt]) -> bool {
+    let n = poly.len()
+    if n < 3u64 { return false }
+    let j = n - 1u64
+    for i in 0..n {
+        let a = poly[i]
+        let b = poly[j]
+        if sel_seg_intersect(ax, ay, bx, by, a.x, a.y, b.x, b.y) { return true }
+        j = i
+    }
+    false
+}
+
+fn sel_stroke_rect(st: Stroke, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    let n = st.points.len()
+    if n == 0u64 { return false }
+    if n == 1u64 {
+        let p = st.points[0]
+        return sel_point_in_rect(p.x, p.y, x0, y0, x1, y1)
+    }
+    for i in 0..n {
+        let p = st.points[i]
+        if sel_point_in_rect(p.x, p.y, x0, y0, x1, y1) { return true }
+        if i > 0u64 {
+            let a = st.points[i - 1u64]
+            if sel_seg_rect(a.x, a.y, p.x, p.y, x0, y0, x1, y1) { return true }
+        }
+    }
+    false
+}
+
+fn sel_stroke_poly(st: Stroke, poly: [Pt]) -> bool {
+    let n = st.points.len()
+    if n == 0u64 { return false }
+    if n == 1u64 {
+        let p = st.points[0]
+        return sel_point_in_poly(p.x, p.y, poly)
+    }
+    for i in 0..n {
+        let p = st.points[i]
+        if sel_point_in_poly(p.x, p.y, poly) { return true }
+        if i > 0u64 {
+            let a = st.points[i - 1u64]
+            if sel_seg_poly(a.x, a.y, p.x, p.y, poly) { return true }
+        }
+    }
+    false
+}
+
+/// Indices of strokes intersecting the normalized rectangle `(x0,y0)-(x1,y1)`.
+pub fn select_strokes_in_rect(page: Page, ax: f32, ay: f32, bx: f32, by: f32) -> Vec<u64> {
+    let x0 = std.num.min<f32>(ax, bx)
+    let x1 = std.num.max<f32>(ax, bx)
+    let y0 = std.num.min<f32>(ay, by)
+    let y1 = std.num.max<f32>(ay, by)
+    let out: Vec<u64> = []
+    for i in 0..page.strokes.len() {
+        if sel_stroke_rect(page.strokes[i], x0, y0, x1, y1) { out.push(i) }
+    }
+    move out
+}
+
+/// Indices of strokes intersecting or enclosed by the lasso polygon `path`.
+pub fn select_strokes_in_lasso(page: Page, path: [Pt]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if path.len() < 3u64 { return move out }
+    for i in 0..page.strokes.len() {
+        if sel_stroke_poly(page.strokes[i], path) { out.push(i) }
+    }
+    move out
+}
+
+pub fn clear_selection(mut s: State) {
+    s.input.selection.clear()
+    s.input.select_path.clear()
+    s.input.move_changed = false
+}
+
+/// Conservative page-space bounding box of the selected strokes, or None when empty.
+pub fn selection_bbox(s: State) -> Option<InkBBox> {
+    if s.input.selection.len() == 0u64 { return .None }
+    let .Some((ni, pi)) = s.page_slot() else { return .None }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let found = false
+    let x0: f32 = 0.0
+    let y0: f32 = 0.0
+    let x1: f32 = 0.0
+    let y1: f32 = 0.0
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx >= page.strokes.len() { continue }
+        let b = stroke_page_bbox(page.strokes[idx])
+        if !found {
+            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1
+            found = true
+        } else {
+            if b.x0 < x0 { x0 = b.x0 }
+            if b.y0 < y0 { y0 = b.y0 }
+            if b.x1 > x1 { x1 = b.x1 }
+            if b.y1 > y1 { y1 = b.y1 }
+        }
+    }
+    if !found { return .None }
+    .Some(InkBBox { x0, y0, x1, y1 })
+}
+
+pub fn selection_contains_point(s: State, x: f32, y: f32) -> bool {
+    let .Some(b) = selection_bbox(s) else { return false }
+    let g = editor_page_geom(s, s.view.width, s.view.height)
+    let pad = std.num.max<f32>(4.0, 10.0 / std.num.max<f32>(g.scale, 0.05))
+    x >= b.x0 - pad && x <= b.x1 + pad && y >= b.y0 - pad && y <= b.y1 + pad
+}

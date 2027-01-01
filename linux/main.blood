@@ -172,50 +172,87 @@ fn load_one_home_thumb(mut s: bn.State) -> bool needs { std.sys.Env, std.sys.Fs,
     true
 }
 
-/// Renders or marks one page-manager grid preview per call.
-fn load_one_page_thumb(mut s: bn.State) -> bool needs { std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
-    let .Some(pi) = bnhost.next_page_thumb_target(s) else { return false }
-    let .Some((ni, _)) = s.page_slot() else { return false }
+/// Materializes a single page for thumbnail rendering without inflating the whole archive.
+fn page_for_thumb(mut s: bn.State, nb: bn.Notebook, pi: u64) -> Option<bn.Page> needs { std.sys.Fs } {
+    if pi >= nb.pages.len() { return .None }
+    let ph = nb.pages[pi].clone()
+    if ph.loaded { return .Some(move ph) }
+    if !ensure_archive(mut s, nb.id, nb.file, s.host.notes_path) { return .None }
+    let .Some(p) = bn.page_from_archive(s.host.nb_archive.view_of(), pi) else { return .None }
+    let pg = p
+    pg.pdf_ix = ph.pdf_ix
+    if pg.title.len() == 0u64 && ph.title.len() > 0u64 { pg.title = ph.title.clone() }
+    .Some(move pg)
+}
+
+/// Loads/renders one visible page-manager preview. Returns 0 when nothing is pending, 1 for a
+/// quick cache hit/missing mark, and 2 when a page was rendered (hosts stop after one render
+/// per frame but keep going for cache hits).
+fn load_one_page_thumb(mut s: bn.State) -> u8 needs { std.sys.Env, std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
+    let .Some(pi) = bnhost.next_page_thumb_target(s) else { return 0u8 }
+    let .Some((ni, _)) = s.page_slot() else { return 0u8 }
     let host = s.host.window_host
-    if host == 0u64 { return false }
-    let nb = s.doc.notebooks[ni]
+    if host == 0u64 { return 0u8 }
+    let nb = s.doc.notebooks[ni].clone()
+    let ph = nb.pages[pi]
     let dims = bnhost.page_manager_dims(nb)
-    let page = nb.pages[pi]
-    if !page.loaded {
-        bnhost.mark_page_thumb_missing(mut s, host, nb.id, pi, page.rev, dims.w, dims.h)
-        return true
+    let cdir = thumb_cache_dir()
+    let cname = bn.page_cache_name(nb.id, pi)
+    let cpath = std.path.join(cdir, cname)
+    if file_bytes(cpath, 4u64 * 1024u64 * 1024u64) is .Some(cached) {
+        if bn.page_thumb_cache_decode(cached.view_of(), nb.updated_ns, pi) is .Some(img) {
+            bn.update_lazy_page_title(mut s, nb.id, pi, img.title)
+            bnhost.put_page_thumb(mut s, host, nb.id, pi, ph.rev, img.w, img.h, img.pixels)
+            return 1u8
+        }
     }
+    let .Some(page) = page_for_thumb(mut s, nb, pi) else {
+        bnhost.mark_page_thumb_missing(mut s, host, nb.id, pi, ph.rev, dims.w, dims.h)
+        return 1u8
+    }
+    if page.title.len() > 0u64 { bn.update_lazy_page_title(mut s, nb.id, pi, page.title) }
+    let title = if page.title.len() > 0u64 { page.title.clone() } else { ph.title.clone() }
     if bn.page_has_pdf(nb, pi) {
         let pdf = pdf_bytes_for_nb(s, nb, s.host.notes_path)
         if pdf.len() > 0u64 {
-            if bnhost.build_pdf_thumb(pdf.view_of(), page.pdf_ix, nb, page, dims) is .Some(rgba) {
-                bnhost.put_page_thumb(mut s, host, nb.id, pi, page.rev, dims.w, dims.h, rgba)
-                return true
+            if bnhost.build_pdf_thumb(pdf.view_of(), ph.pdf_ix, nb, page, dims) is .Some(rgba) {
+                ensure_dir(cdir)
+                let enc = bn.page_thumb_cache_encode(nb.updated_ns, pi, title, dims.w, dims.h, rgba.view_of())
+                let _ = try { std.sys.Fs.write_atomic(cpath, enc)?; true } catch { std.sys.IoError { .. } => false }
+                bnhost.put_page_thumb(mut s, host, nb.id, pi, ph.rev, dims.w, dims.h, rgba)
+                return 2u8
             }
         }
-        bnhost.mark_page_thumb_missing(mut s, host, nb.id, pi, page.rev, dims.w, dims.h)
-        return true
+        bnhost.mark_page_thumb_missing(mut s, host, nb.id, pi, ph.rev, dims.w, dims.h)
+        return 1u8
     }
     let rgba = bnhost.build_paper_thumb(nb, page, dims)
-    bnhost.put_page_thumb(mut s, host, nb.id, pi, page.rev, dims.w, dims.h, rgba)
-    true
+    ensure_dir(cdir)
+    let enc = bn.page_thumb_cache_encode(nb.updated_ns, pi, title, dims.w, dims.h, rgba.view_of())
+    let _ = try { std.sys.Fs.write_atomic(cpath, enc)?; true } catch { std.sys.IoError { .. } => false }
+    bnhost.put_page_thumb(mut s, host, nb.id, pi, ph.rev, dims.w, dims.h, rgba)
+    2u8
 }
 
-fn prepare_page_thumbs(mut s: bn.State) needs { std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
-    if s.pages_open && bn.has_unloaded_pages(s) {
-        if s.page_slot() is .Some((ni, _)) {
-            let nb = s.doc.notebooks[ni]
-            let nbid = nb.id
-            let file = nb.file.clone()
-            let _ = ensure_archive(mut s, nbid, file, s.host.notes_path)
-            let _ = bn.inflate_all_pages(mut s)
-            s.content_rev += 1u64
-        }
+/// Loads all cache hits currently visible and at most one freshly rendered preview per tick.
+fn load_visible_page_thumbs(mut s: bn.State) -> bool needs { std.sys.Env, std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
+    let changed = false
+    let guard = 0u64
+    while guard < 32u64 && bnhost.page_thumbs_pending(s) {
+        let r = load_one_page_thumb(mut s)
+        if r == 0u8 { break }
+        changed = true
+        if r == 2u8 { break }
+        guard += 1u64
     }
+    changed
+}
+
+fn prepare_page_thumbs(mut s: bn.State) needs { std.sys.Env, std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
     bnhost.sync_page_thumb_session(mut s, s.host.window_host)
     let guard = 0u64
-    while guard < 512u64 && bnhost.page_thumbs_pending(s) {
-        if !load_one_page_thumb(mut s) { break }
+    while guard < 2048u64 && bnhost.page_thumbs_pending(s) {
+        if load_one_page_thumb(mut s) == 0u8 { break }
         guard += 1u64
     }
 }
@@ -382,6 +419,43 @@ fn hint_deadline(s: bn.State) -> u64 {
     else { std.num.min<u64>(z, side) }
 }
 
+/// Inflates exactly one lazy page from the cached archive (rename flow; preserves PDF mapping).
+fn inflate_one_page(mut s: bn.State, ix: u64) -> bool needs { std.sys.Fs } {
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let nb = s.doc.notebooks[ni].clone()
+    if ix >= nb.pages.len() { return false }
+    if s.doc.notebooks[ni].pages[ix].loaded { return true }
+    if !ensure_archive(mut s, nb.id, nb.file, s.host.notes_path) { return false }
+    let .Some(p) = bn.page_from_archive(s.host.nb_archive.view_of(), ix) else { return false }
+    let pg = p
+    pg.pdf_ix = nb.pages[ix].pdf_ix
+    s.doc.notebooks[ni].pages[ix] = move pg
+    s.content_rev += 1u64
+    true
+}
+
+/// Completes page-manager requests that needed a lazy page (rename) or the full page set
+/// (confirmed delete) after the host loaded the required pages from disk.
+fn apply_page_followups(mut s: bn.State) needs { std.sys.Fs } {
+    if s.host.load_page_ix_plus1 != 0u64 {
+        let ix = s.host.load_page_ix_plus1 - 1u64
+        s.host.load_page_ix_plus1 = 0u64
+        if inflate_one_page(mut s, ix) {
+            bn.fire(mut s, bn.Msg.OpenRenamePage(ix))
+        } else {
+            bn.set_notice(mut s, "Could not read this page.")
+        }
+    }
+    if s.host.pending_delete_confirm {
+        s.host.pending_delete_confirm = false
+        if !bn.has_unloaded_pages(s) {
+            bn.fire(mut s, bn.Msg.ConfirmDeletePage)
+        } else {
+            bn.set_notice(mut s, "Could not read pages for deletion.")
+        }
+    }
+}
+
 fn apply_load_all_pages(mut s: bn.State) needs { std.sys.Fs } {
     if !s.host.load_all_pages_requested { return }
     s.host.load_all_pages_requested = false
@@ -403,6 +477,7 @@ fn linux_on(
 ) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, bnpdf.Pdfium, ui.WindowHost } {
     let out = bn.on(mut s, move msg, move cmds)
     apply_load_all_pages(mut s)
+    apply_page_followups(mut s)
     if s.host.library_dirty && s.host.notes_path.len() > 0u64 {
         let json = bn.library_index_json(s.doc)
         ensure_dir(s.host.notes_path)
@@ -424,17 +499,8 @@ fn linux_on(
     if s.screen == bn.SCREEN_HOME && bnhost.home_thumbs_pending(s) {
         let _ = load_one_home_thumb(mut s)
     }
-    if s.pages_open && bn.has_unloaded_pages(s) {
-        if s.page_slot() is .Some((ni, _)) {
-            let nb = s.doc.notebooks[ni]
-            let nbid = nb.id
-            let file = nb.file.clone()
-            let _ = ensure_archive(mut s, nbid, file, s.host.notes_path)
-            if bn.inflate_all_pages(mut s) { s.content_rev += 1u64 }
-        }
-    }
     let _ = bnhost.sync_page_thumb_session(mut s, s.host.window_host)
-    if bnhost.page_thumbs_pending(s) { let _ = load_one_page_thumb(mut s) }
+    if bnhost.page_thumbs_pending(s) { let _ = load_visible_page_thumbs(mut s) }
     let hint_now = std.perf.now_ns()
     let _ = bn.update_editor_hints(mut s, hint_now)
     if (s.zoom_hint_visible || s.side_hint_visible) && !s.zoom_hint_tick_pending {
@@ -633,6 +699,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     if exec.len() > 0u64 {
         bn.run_script(mut state, exec)
         apply_load_all_pages(mut state)
+        apply_page_followups(mut state)
     }
     if notes_dir.len() > 0u64 {
         ensure_page_loaded(mut state, notes_dir)

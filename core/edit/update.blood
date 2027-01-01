@@ -143,6 +143,7 @@ pub fn reset_history(mut s: State) {
     s.input.pending_page = Page {}
     s.input.current = Stroke {}
     s.input.gesture = GESTURE_NONE
+    clear_selection(mut s)
 }
 
 fn seg_dist2(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
@@ -313,6 +314,11 @@ pub fn go_back(mut s: State) {
         }
         if s.pages_open {
             s.pages_open = false
+            reset_page_scroll(mut s)
+            return
+        }
+        if s.input.selection.len() > 0u64 {
+            clear_selection(mut s)
             return
         }
     }
@@ -361,6 +367,58 @@ pub fn agent_stroke(mut s: State, xs: [f32]) {
         let y = std.num.clamp<f32>(xs[i + 1u64] * ph, 0.0, ph)
         append_point(mut s, x, y, pr)
         i += 3u64
+    }
+    finish_stroke(mut s)
+    s.input.gesture = GESTURE_NONE
+}
+
+/// Rectangle-selects strokes between two normalized page corners for agent scripts.
+pub fn agent_select_rect(mut s: State, xs: [f32]) {
+    if xs.len() < 4u64 || s.page_slot() is .None { return }
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    let (pw, ph) = s.page_size()
+    let x0 = std.num.clamp<f32>(xs[0] * pw, 0.0, pw)
+    let y0 = std.num.clamp<f32>(xs[1] * ph, 0.0, ph)
+    let x1 = std.num.clamp<f32>(xs[2] * pw, 0.0, pw)
+    let y1 = std.num.clamp<f32>(xs[3] * ph, 0.0, ph)
+    fire(mut s, Msg.Press { mode: GESTURE_SELECT, x: x0, y: y0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: x1, y: y1, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+}
+
+/// Lasso-selects strokes through normalized polygon points for agent scripts.
+pub fn agent_select_lasso(mut s: State, xs: [f32]) {
+    if xs.len() < 6u64 || s.page_slot() is .None { return }
+    fire(mut s, Msg.SetTool(TOOL_LASSO))
+    let (pw, ph) = s.page_size()
+    let n = xs.len() / 2u64
+    let x0 = std.num.clamp<f32>(xs[0] * pw, 0.0, pw)
+    let y0 = std.num.clamp<f32>(xs[1] * ph, 0.0, ph)
+    fire(mut s, Msg.Press { mode: GESTURE_SELECT, x: x0, y: y0, p: 0.55, t_ns: 1_000_000u64 })
+    let k = 1u64
+    while k < n {
+        let x = std.num.clamp<f32>(xs[k * 2u64] * pw, 0.0, pw)
+        let y = std.num.clamp<f32>(xs[k * 2u64 + 1u64] * ph, 0.0, ph)
+        fire(mut s, Msg.Move { x, y, p: 0.55, t_ns: 2_000_000u64 + k * 1_000_000u64 })
+        k += 1u64
+    }
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 + n * 1_000_000u64 })
+}
+
+/// Draws the active line/ellipse/rectangle tool between normalized drag corners.
+pub fn agent_shape(mut s: State, xs: [f32]) {
+    if xs.len() < 4u64 || s.page_slot() is .None || !is_shape_tool(s.tool) { return }
+    snapshot_page(mut s)
+    let (pw, ph) = s.page_size()
+    let x0 = std.num.clamp<f32>(xs[0] * pw, 0.0, pw)
+    let y0 = std.num.clamp<f32>(xs[1] * ph, 0.0, ph)
+    let x1 = std.num.clamp<f32>(xs[2] * pw, 0.0, pw)
+    let y1 = std.num.clamp<f32>(xs[3] * ph, 0.0, ph)
+    s.input.current = shape_stroke(s, x0, y0, x1, y1)
+    if s.input.current.points.len() == 0u64 {
+        s.input.pending_valid = false
+        s.input.pending_page = Page {}
+        return
     }
     finish_stroke(mut s)
     s.input.gesture = GESTURE_NONE
@@ -419,7 +477,81 @@ fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, t_ns: u64) {
         // A finger eraser waits for movement past the tap slop so a still finger tap can
         // toggle chrome without deleting a stroke; stylus/mouse erasers erase immediately.
         if s.input.tool_kind != TOOLKIND_FINGER { erase_at(mut s, x, y) }
+    } else if mode == GESTURE_SHAPE {
+        snapshot_page(mut s)
+        s.input.gesture = GESTURE_SHAPE
+        s.input.current = Stroke { tool: TOOL_PEN, color: s.pen_color, size: s.tool_size(), points: [] }
+        s.input.last_x = x
+        s.input.last_y = y
+    } else if mode == GESTURE_SELECT {
+        if is_select_tool(s.tool) {
+            if s.input.selection.len() > 0u64 && selection_contains_point(s, x, y) {
+                snapshot_page(mut s)
+                s.input.gesture = GESTURE_MOVE_SELECTION
+                s.input.move_changed = false
+                s.input.last_x = x
+                s.input.last_y = y
+                return
+            }
+            clear_selection(mut s)
+            s.input.gesture = GESTURE_SELECT
+            s.input.last_x = x
+            s.input.last_y = y
+            if s.tool == TOOL_LASSO {
+                s.input.select_path.push(Pt { x, y, p: 0.55 })
+            }
+            return
+        }
     }
+}
+
+/// Restores selected strokes from the pre-drag snapshot translated by the clamped delta, so
+/// live dragging never accumulates floating-point drift and stays inside the page bounds.
+fn apply_selection_move(mut s: State, raw_dx: f32, raw_dy: f32) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    if !s.input.pending_valid { return }
+    let src = s.input.pending_page.clone()
+    let found = false
+    let x0: f32 = 0.0
+    let y0: f32 = 0.0
+    let x1: f32 = 0.0
+    let y1: f32 = 0.0
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx >= src.strokes.len() { continue }
+        let b = stroke_page_bbox(src.strokes[idx])
+        if !found {
+            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1
+            found = true
+        } else {
+            if b.x0 < x0 { x0 = b.x0 }
+            if b.y0 < y0 { y0 = b.y0 }
+            if b.x1 > x1 { x1 = b.x1 }
+            if b.y1 > y1 { y1 = b.y1 }
+        }
+    }
+    if !found { return }
+    let (pw, ph) = s.page_size()
+    let dx = std.num.clamp<f32>(raw_dx, -x0, std.num.max<f32>(-x0, pw - x1))
+    let dy = std.num.clamp<f32>(raw_dy, -y0, std.num.max<f32>(-y0, ph - y1))
+    let had_changed = s.input.move_changed
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < src.strokes.len() {
+            let st = src.strokes[idx].clone()
+            for j in 0..st.points.len() {
+                st.points[j].x += dx
+                st.points[j].y += dy
+            }
+            s.doc.notebooks[ni].pages[pi].strokes[idx] = move st
+        }
+    }
+    if dx != 0.0 || dy != 0.0 || had_changed {
+        note_ink_structural(mut s)
+        s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+        s.content_rev += 1u64
+    }
+    s.input.move_changed = dx != 0.0 || dy != 0.0
 }
 
 fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
@@ -447,6 +579,62 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
             toggle_chrome(mut s)
             return false
         }
+        return false
+    }
+    if s.input.gesture == GESTURE_SHAPE {
+        if is_finger_tap(s, t_ns) {
+            s.input.current = Stroke {}
+            s.input.pending_valid = false
+            s.input.pending_page = Page {}
+            s.input.gesture = GESTURE_NONE
+            toggle_chrome(mut s)
+            return false
+        }
+        if s.input.current.points.len() > 0u64 {
+            finish_stroke(mut s)
+        } else {
+            s.input.current = Stroke {}
+            s.input.pending_valid = false
+            s.input.pending_page = Page {}
+        }
+        s.input.gesture = GESTURE_NONE
+        return false
+    }
+    if s.input.gesture == GESTURE_SELECT {
+        let moved = s.input.gesture_moved
+        if s.page_slot() is .Some((ni, pi)) {
+            let page = s.doc.notebooks[ni].pages[pi].clone()
+            if s.tool == TOOL_LASSO {
+                if moved && s.input.select_path.len() >= 3u64 {
+                    let ids = select_strokes_in_lasso(page, s.input.select_path.view_of())
+                    s.input.selection = move ids
+                }
+            } else if s.tool == TOOL_SELECT_RECT {
+                if moved {
+                    let dx = std.f32.abs(s.input.last_x - s.input.press_x)
+                    let dy = std.f32.abs(s.input.last_y - s.input.press_y)
+                    if dx >= 1.0 || dy >= 1.0 {
+                        let ids = select_strokes_in_rect(page, s.input.press_x, s.input.press_y, s.input.last_x, s.input.last_y)
+                        s.input.selection = move ids
+                    }
+                }
+            }
+        }
+        s.input.select_path.clear()
+        s.input.gesture = GESTURE_NONE
+        return false
+    }
+    if s.input.gesture == GESTURE_MOVE_SELECTION {
+        if s.input.pending_valid {
+            if s.input.move_changed {
+                commit_pending(mut s)
+            } else {
+                s.input.pending_valid = false
+                s.input.pending_page = Page {}
+            }
+        }
+        s.input.move_changed = false
+        s.input.gesture = GESTURE_NONE
         return false
     }
     if s.input.gesture == GESTURE_PAN {
@@ -487,7 +675,16 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             go_back(mut s)
         }
         .SetTool(tool) => {
-            if tool <= TOOL_ERASER && s.input.gesture == GESTURE_NONE { s.tool = tool }
+            if tool <= TOOL_MAX && s.input.gesture == GESTURE_NONE {
+                if tool != s.tool {
+                    if !(is_select_tool(tool) && is_select_tool(s.tool)) {
+                        clear_selection(mut s)
+                    }
+                }
+                if is_shape_tool(tool) { s.last_shape_tool = tool }
+                if is_select_tool(tool) { s.last_select_tool = tool }
+                s.tool = tool
+            }
         }
         .ToggleFingerDraw => {
             s.finger_tip_visible = false
@@ -521,6 +718,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if !undo_redo_ready(s) { return move cmds }
             let .Some((ni, pi)) = s.page_slot() else { return move cmds }
             if s.history.undo.len() == 0u64 { return move cmds }
+            clear_selection(mut s)
             let cur = s.doc.notebooks[ni].pages[pi].clone()
             let prev = s.history.undo.pop() ?? Page {}
             s.history.redo.push(move cur)
@@ -534,6 +732,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if !undo_redo_ready(s) { return move cmds }
             let .Some((ni, pi)) = s.page_slot() else { return move cmds }
             if s.history.redo.len() == 0u64 { return move cmds }
+            clear_selection(mut s)
             let cur = s.doc.notebooks[ni].pages[pi].clone()
             let next = s.history.redo.pop() ?? Page {}
             s.history.undo.push(move cur)
@@ -639,10 +838,34 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             start_press(mut s, mode, x, y, p, t_ns)
         }
         .Move { x, y, p, t_ns } => {
+            s.input.last_x = x
+            s.input.last_y = y
             if s.input.gesture == GESTURE_DRAW {
                 s.input.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
                 append_point(mut s, x, y, s.input.pressure)
                 track_gesture_move(mut s, x, y)
+            } else if s.input.gesture == GESTURE_SHAPE {
+                s.input.current = shape_stroke(s, s.input.press_x, s.input.press_y, x, y)
+                track_gesture_move(mut s, x, y)
+            } else if s.input.gesture == GESTURE_SELECT {
+                track_gesture_move(mut s, x, y)
+                if s.tool == TOOL_LASSO {
+                    let add = s.input.select_path.len() == 0u64
+                    if !add {
+                        let last = s.input.select_path[s.input.select_path.len() - 1u64]
+                        let zoom = std.num.max<f32>(s.view.zoom, 0.25)
+                        let min_d = std.num.clamp<f32>(1.2 / zoom, 0.05, 4.0)
+                        let ddx = x - last.x
+                        let ddy = y - last.y
+                        if ddx * ddx + ddy * ddy >= min_d * min_d { add = true }
+                    }
+                    if add && s.input.select_path.len() < 2048u64 {
+                        s.input.select_path.push(Pt { x, y, p: 0.55 })
+                    }
+                }
+            } else if s.input.gesture == GESTURE_MOVE_SELECTION {
+                track_gesture_move(mut s, x, y)
+                apply_selection_move(mut s, x - s.input.press_x, y - s.input.press_y)
             } else if s.input.gesture == GESTURE_ERASE {
                 track_gesture_move(mut s, x, y)
                 if s.input.tool_kind != TOOLKIND_FINGER || s.input.gesture_moved {
@@ -720,6 +943,24 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.input.current = Stroke {}
                 s.input.pending_valid = false
                 s.input.pending_page = Page {}
+            } else if s.input.gesture == GESTURE_SHAPE {
+                s.input.current = Stroke {}
+                s.input.pending_valid = false
+                s.input.pending_page = Page {}
+            } else if s.input.gesture == GESTURE_SELECT {
+                s.input.select_path.clear()
+            } else if s.input.gesture == GESTURE_MOVE_SELECTION {
+                if s.input.pending_valid {
+                    if s.page_slot() is .Some((ni, pi)) {
+                        s.doc.notebooks[ni].pages[pi] = s.input.pending_page.clone()
+                        note_ink_structural(mut s)
+                        s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+                        s.content_rev += 1u64
+                    }
+                    s.input.pending_valid = false
+                    s.input.pending_page = Page {}
+                }
+                s.input.move_changed = false
             } else if s.input.gesture == GESTURE_ERASE && s.input.pending_valid {
                 s.input.pending_valid = false
                 s.input.pending_page = Page {}
@@ -923,7 +1164,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.pages_open = true
                 s.overlay = OVERLAY_NONE
                 s.overlay_id = 0u64
-                if has_unloaded_pages(s) { s.host.load_all_pages_requested = true }
+                prime_page_manager_scroll(mut s)
             }
         }
         .GoToPage(ix) => {
@@ -934,6 +1175,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     else { s.page_ix = ix; reset_view(mut s) }
                     reset_history(mut s)
                     s.pages_open = false
+                    reset_page_scroll(mut s)
                     s.overlay = OVERLAY_NONE
                     note_zoom_activity(mut s)
                 }
@@ -941,15 +1183,55 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .ClosePageManager => {
             s.pages_open = false
+            reset_page_scroll(mut s)
             if s.overlay == OVERLAY_RENAME_PAGE || s.overlay == OVERLAY_DELETE_PAGE {
                 s.overlay = OVERLAY_NONE
                 s.overlay_id = 0u64
             }
         }
+        .PageManagerScroll { dy, t_ns } => {
+            page_scroll_by(mut s, dy, t_ns)
+        }
+        .PageManagerScrollEnd { t_ns } => {
+            page_scroll_end(mut s, t_ns)
+            schedule_page_scroll_tick(mut s, mut cmds)
+        }
+        .PageManagerScrollCancel => {
+            page_scroll_cancel(mut s)
+        }
+        .PageManagerScrollTick => {
+            s.page_mgr.fling_tick_pending = false
+            let _ = page_scroll_tick(mut s, 0u64)
+            if page_scroll_fling_active(s) { schedule_page_scroll_tick(mut s, mut cmds) }
+        }
+        .DeleteSelection => {
+            if s.input.gesture == GESTURE_NONE && s.input.selection.len() > 0u64 {
+                if s.page_slot() is .Some((ni, pi)) {
+                    let page = s.doc.notebooks[ni].pages[pi]
+                    if s.input.selection.len() > 0u64 {
+                        snapshot_page(mut s)
+                        let kept: Vec<Stroke> = []
+                        for i in 0..page.strokes.len() {
+                            let sel = false
+                            for k in 0..s.input.selection.len() {
+                                if s.input.selection[k] == i { sel = true }
+                            }
+                            if !sel { kept.push(page.strokes[i].clone()) }
+                        }
+                        s.doc.notebooks[ni].pages[pi].strokes = move kept
+                        s.doc.notebooks[ni].pages[pi].loaded = true
+                        note_ink_structural(mut s)
+                        s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+                        commit_pending(mut s)
+                        clear_selection(mut s)
+                    }
+                }
+            }
+        }
         .OpenRenamePage(ix) => {
             if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
-                if has_unloaded_pages(s) {
-                    s.host.load_all_pages_requested = true
+                if !s.doc.notebooks[ni].pages[ix].loaded {
+                    s.host.load_page_ix_plus1 = ix + 1u64
                 } else {
                     s.overlay = OVERLAY_RENAME_PAGE
                     s.overlay_id = ix
@@ -959,9 +1241,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .OpenDeletePage(ix) => {
             if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
-                if has_unloaded_pages(s) {
-                    s.host.load_all_pages_requested = true
-                } else if s.doc.notebooks[ni].pages.len() > 1u64 {
+                if s.doc.notebooks[ni].pages.len() > 1u64 {
                     s.overlay = OVERLAY_DELETE_PAGE
                     s.overlay_id = ix
                 } else {
@@ -986,6 +1266,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.page_slot() is .Some((ni, _)) && s.overlay_id < s.doc.notebooks[ni].pages.len() {
                 if has_unloaded_pages(s) {
                     s.host.load_all_pages_requested = true
+                    s.host.pending_delete_confirm = true
+                    return move cmds
                 } else if s.doc.notebooks[ni].pages.len() > 1u64 {
                     let target = s.overlay_id
                     let _ = s.doc.notebooks[ni].pages.remove(target) ?? Page {}
@@ -1004,6 +1286,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     mark_dirty(mut s)
                 }
             }
+            s.host.pending_delete_confirm = false
             s.overlay = OVERLAY_NONE
             s.overlay_id = 0u64
         }

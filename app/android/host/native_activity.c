@@ -61,6 +61,8 @@
 #define BLOOD_ANDROID_EV_GESTURE_PAN        206u
 #define BLOOD_ANDROID_EV_GESTURE_ZOOM       207u
 #define BLOOD_ANDROID_EV_GESTURE_END        208u
+// App-defined wire event: host-converted touch scroll drag ended. `a` = 0 release / 1 cancel.
+#define BLOOD_ANDROID_EV_SCROLL_END         209u
 // App-defined wire event: updater status from the Java host shim. `a` = stage
 // (1 downloading, 2 ready, 3 failed) and the text payload is the release tag.
 // `setapp.blood_android_event` handles kind 201.
@@ -3169,6 +3171,9 @@ static int blood_android_handle_motion(
                     return 1;
                 }
                 host->tap_was_sliding = false;
+            } else {
+                (void)blood_android_dispatch_pinned(
+                    host, BLOOD_ANDROID_EV_SCROLL_END, 0u, 0, 0, now_ns, NULL, 0, false);
             }
             return 1;
         }
@@ -3177,12 +3182,17 @@ static int blood_android_handle_motion(
                 blood_android_end_pinch(host, now_ns);
                 return 1;
             }
+            bool was_dragging = host->dragging;
             int32_t ox = blood_android_fixed16_dp(host->origin_x_dp);
             int32_t oy = blood_android_fixed16_dp(host->origin_y_dp);
             blood_android_reset_pointer(host);
             if (!blood_android_dispatch_pinned(
                     host, BLOOD_ANDROID_EV_BLUR, 0u, ox, oy, now_ns, NULL, 0, false)) {
                 return 1;
+            }
+            if (was_dragging) {
+                (void)blood_android_dispatch_pinned(
+                    host, BLOOD_ANDROID_EV_SCROLL_END, 0u, 1, 0, now_ns, NULL, 0, false);
             }
             return 1;
         }

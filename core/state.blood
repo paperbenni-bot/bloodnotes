@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.11.0"
+pub const APP_VERSION: str = "0.12.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -26,6 +26,9 @@ pub const GESTURE_NONE: u8 = 0u8
 pub const GESTURE_DRAW: u8 = 1u8
 pub const GESTURE_ERASE: u8 = 2u8
 pub const GESTURE_PAN: u8 = 3u8
+pub const GESTURE_SHAPE: u8 = 4u8
+pub const GESTURE_SELECT: u8 = 5u8
+pub const GESTURE_MOVE_SELECTION: u8 = 6u8
 
 /// Host-reported pointer tool kinds (`MotionEvent.TOOL_TYPE_*`; 0 = unknown/mouse).
 pub const TOOLKIND_UNKNOWN: u8 = 0u8
@@ -123,6 +126,11 @@ pub enum Msg {
     OpenDeletePage(u64)
     SavePageTitle
     ConfirmDeletePage
+    PageManagerScroll { dy: f32, t_ns: u64 = 0u64 }
+    PageManagerScrollEnd { t_ns: u64 = 0u64 }
+    PageManagerScrollCancel
+    PageManagerScrollTick
+    DeleteSelection
 }
 
 /// Full-page low-res PDF preview for a visible non-active page in continuous layout.
@@ -243,6 +251,30 @@ pub struct InputState {
     pub fling_host_ticks: bool = false
     /// True while a Linux Cmds.after(TileTick) catch-up timer is armed.
     pub tile_tick_pending: bool = false
+    // --- stroke selection / select tools ------------------------------------
+    /// Indices into the active page's stroke list selected by lasso/rect select.
+    pub selection: Vec<u64> = []
+    /// In-progress lasso polygon points (page coordinates).
+    pub select_path: Vec<Pt> = []
+    /// Latest pointer position in page coordinates during shape/select/move gestures.
+    pub last_x: f32 = 0.0
+    pub last_y: f32 = 0.0
+    /// True when a move-selection drag actually changed the page.
+    pub move_changed: bool = false
+}
+
+/// Page-manager grid scroll position and pure-Blood kinetic fling state.
+pub struct PageManagerState {
+    pub scroll: f32 = 0.0
+    pub max_scroll: f32 = 0.0
+    pub fling_active: bool = false
+    pub fling_start_ns: u64 = 0u64
+    pub fling_start: f32 = 0.0
+    pub fling_dist: f32 = 0.0
+    pub fling_dur_ns: u64 = 0u64
+    pub fling_tick_pending: bool = false
+    /// Recent scroll positions (x = offset) for LSQ2 release velocity.
+    pub samples: Vec<PanSample> = []
 }
 
 /// Per-page undo/redo snapshots for the open page (cleared on navigation).
@@ -387,6 +419,10 @@ pub struct HostState {
     pub delete_thumb_id: u64 = 0u64
     /// UI is about to edit page structure/titles; host should inflate every lazy page first.
     pub load_all_pages_requested: bool = false
+    /// Host should inflate exactly this page (`index + 1`, 0 = none) and retry OpenRenamePage.
+    pub load_page_ix_plus1: u64 = 0u64
+    /// After load_all_pages_requested finishes, retry ConfirmDeletePage.
+    pub pending_delete_confirm: bool = false
 }
 
 /// Updater banner state and one-shot installer requests.
@@ -411,6 +447,8 @@ pub struct State {
     pub page_ix: u64 = 0u64
     // --- active tool --------------------------------------------------------
     pub tool: u8 = TOOL_PEN
+    pub last_shape_tool: u8 = TOOL_LINE
+    pub last_select_tool: u8 = TOOL_LASSO
     pub pen_color: u32 = 0x23262D
     pub hl_color: u32 = 0xFFE066
     pub size_ix: u8 = 1u8
@@ -447,6 +485,7 @@ pub struct State {
     pub ink: InkState = InkState {}
     pub library: LibraryState = LibraryState {}
     pub page_thumbs: PageThumbState = PageThumbState {}
+    pub page_mgr: PageManagerState = PageManagerState {}
     pub host: HostState = HostState {}
     pub update: UpdateState = UpdateState {}
 }
@@ -551,6 +590,13 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.overlay_id = 0u64
     s.overlay_text = ""
     s.pages_open = false
+    s.tool = TOOL_PEN
+    s.last_shape_tool = TOOL_LINE
+    s.last_select_tool = TOOL_LASSO
+    s.input.selection.clear()
+    s.input.select_path.clear()
+    s.input.move_changed = false
+    reset_page_scroll(mut s)
     s.library.thumbs.clear()
     s.page_thumbs.items.clear()
     s.page_thumbs.nb_id = 0u64
@@ -561,6 +607,8 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.host.delete_file = ""
     s.host.delete_thumb_id = 0u64
     s.host.load_all_pages_requested = false
+    s.host.load_page_ix_plus1 = 0u64
+    s.host.pending_delete_confirm = false
     s.host.save_requested = false
     s.host.save_id = 0u64
     s.host.dirty = false

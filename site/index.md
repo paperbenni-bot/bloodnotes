@@ -26,10 +26,10 @@ features:
     details: Each notebook is one .bnote ZIP archive in a folder you pick with Android's document picker or pass as --folder on Linux — metadata, one compressed entry per page (inflated only when shown), and optional embedded PDF. Folders live in a shared library.json beside your notes. No database, no lock-in.
   - title: Sync with Syncthing
     details: Use a synced folder and edits made on either device show up on the other. Last writer wins per file; conflict copies stay separate files.
-  - title: Stylus-first
-    details: Pressure-sensitive pen width, stylus eraser button, a hand/pencil toggle for finger scrolling or finger drawing (hold it for a tooltip), two-finger pan/zoom, and stylus-priority palm handling on Android. Mouse and trackpad work on desktop.
+  - title: Stylus-first, shapes and selection
+    details: Pressure-sensitive pen width, stylus eraser button, a hand/pencil toggle for finger scrolling or finger drawing (hold it for a tooltip), two-finger pan/zoom, and stylus-priority palm handling on Android. Draw straight lines, ellipses and rectangles from a drag preview, then lasso- or box-select strokes to drag them around or delete them. Mouse and trackpad work on desktop.
   - title: A real notebook, organised
-    details: A Notewise-inspired home with search, folders and real cached page thumbnails; rename or delete notes and pages from action sheets and a page manager; blank, ruled, grid and dot templates; 40-step undo/redo; transient zoom and page scrubbers; tap-to-hide chrome with Android fullscreen; an in-app updater.
+    details: A Notewise-inspired home with search, nested folders and real cached page thumbnails; a virtualized page manager that renders and caches only visible page previews and flings on touch; blank, ruled, grid and dot templates; 40-step undo/redo; transient zoom and page scrubbers; tap-to-hide chrome with Android fullscreen; an in-app updater.
   - title: Handles scribble-filled pages
     details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke, indexed spatially and bounded to the visible grid + 8. Panning shows fast 128 px previews upgraded within a per-frame CPU budget; blank tiles are skipped; dense pages up to 100k+ points stay fluid.
   - title: Flick with real inertia
@@ -45,6 +45,7 @@ features:
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/plus.png" alt="Plus menu" style="border-radius:18px"><figcaption>Plus menu — new note, new folder, import PDF</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pdf.png" alt="Annotated PDF" style="border-radius:18px"><figcaption>PDF notebook — highlighter + pen ink, exported as vector PDF</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/editor.png" alt="Editor" style="border-radius:18px"><figcaption>Editor — pressure ink, highlighter, options pill, toolbar</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/tools.png" alt="Shapes and selection" style="border-radius:18px"><figcaption>Drawing tools — line, ellipse and rectangle, plus lasso/rect stroke selection with drag-move and delete</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/zoom.png" alt="Zoomed ink" style="border-radius:18px"><figcaption>160% zoom — strokes stay sharp</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/templates.png" alt="Templates" style="border-radius:18px"><figcaption>Template picker</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/highlight.png" alt="Highlighter" style="border-radius:18px"><figcaption>Highlighter palette</figcaption></figure>
@@ -66,7 +67,31 @@ features:
 
 ## Status
 
-vBNVERSIONTOKEN focuses on tactile library and editor polish:
+vBNVERSIONTOKEN focuses on page-manager performance and a full set of drawing/selection tools:
+
+- **Virtualized, cached page manager:** the Pages sheet builds only rows intersecting its
+  viewport and requests previews only for pages actually visible. Opening it no longer inflates
+  the whole archive; visible pages are inflated individually. Preview images persist per page as
+  `.bt` files keyed by notebook revision and carrying the page title, so warm opens load visible
+  cache hits in one batch and cache misses render at most one page per frame. Offscreen GPU
+  previews are evicted past a bounded cache size.
+- **Kinetic page-manager scrolling:** page-manager scroll and momentum run in pure Blood using
+  the same LSQ2 velocity + SplineOverScroller physics as the canvas; the Android host reports
+  drag release/cancel so touch flicks coast and settle at the ends. No native scroll widget and
+  no Android minimum-version bump were needed.
+- **Shape tools:** Line, Ellipse and Rectangle draw from a live drag preview with pen colour and
+  size, committed as sampled pen strokes so undo, erasing, selection, thumbnails and vector PDF
+  export all work unchanged.
+- **Lasso and rectangle select:** select strokes by freeform loop or marquee; selected strokes
+  get an accent tint and bounding box, drag inside the selection to move them (live, clamped to
+  the page, one undo step), and use the options-pill Delete button or Back/tap-outside to
+  remove or clear.
+- **Library/editor foundation from v0.11.0:** nested folders in one mixed grid, cropped fixed-height
+  home cards, Android keyboard input via the hidden-EditText IME bridge, combined two-finger
+  pan+zoom with pinch jitter filtering, and version-safe website download links.
+- 56 pure-Blood tests, lint/dead-code clean, 32 Lucide icons bundled, signed APK and Linux build.
+
+v0.11.0 focused on tactile library and editor polish:
 
 - **Nested folders in one mixed grid:** at every level folders and notes share a single grid
   (folders first, then notes). Create a folder inside another to nest it, use the back arrow to
@@ -76,13 +101,11 @@ vBNVERSIONTOKEN focuses on tactile library and editor polish:
   letterbox bars and no page squashing; text sits above the preview and long titles shrink only
   the preview, never the card height. Thumbnails stay cached per platform and invalidate by
   notebook revision.
-- **Page manager grid:** the Pages sheet is now a scrollable responsive grid of real page
-  thumbnails (active page first, then outward) with current-page border/badge, title chips,
-  tap-to-jump, rename/delete and an Add page footer. It works on Android touch and releases its
-  preview images when closed.
-- **Android keyboard input:** tapping Search or any dialog field (New folder, Rename) now opens
-  the system keyboard through a hidden-EditText IME bridge with full text, selection and caret
-  sync.
+- **Page manager grid:** the Pages sheet became a scrollable responsive grid of real page
+  thumbnails with current-page border/badge, title chips, tap-to-jump, rename/delete and an Add
+  page footer. (v0.12.0 makes previews lazy/persistent and scrolling kinetic.)
+- **Android keyboard input:** tapping Search or any dialog field (New folder, Rename) opens the
+  system keyboard through a hidden-EditText IME bridge with full text, selection and caret sync.
 - **Combined two-finger pan + zoom:** pinch deadzone filtering removes span jitter from parallel
   two-finger scrolling while centroid panning continues during zoom, so pan and zoom happen
   together and vertical two-finger scrolling moves instead of twitching.

@@ -134,14 +134,85 @@ fn size_chip(mut v: ui.View<Msg>, key: str, ix: u64, selected: bool) {
     }
 }
 
+fn shape_tool_icon(tool: u8) -> u64 {
+    if tool == TOOL_ELLIPSE { ICON_ELLIPSE } else if tool == TOOL_RECT { ICON_RECTANGLE } else { ICON_LINE }
+}
+
+fn select_tool_icon(tool: u8) -> u64 {
+    if tool == TOOL_SELECT_RECT { ICON_SELECT_RECT } else { ICON_LASSO }
+}
+
+fn subtool_chip(mut v: ui.View<Msg>, s: State, key: str, icon: u64, selected: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 9.0
+        border_w: if selected { 1.2 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(icon, false))
+    }
+}
+
 fn options_pill(mut v: ui.View<Msg>, s: State) {
     let st = pill_style(mut v)
     let hint_st = v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED))
+    let compact = is_shape_tool(s.tool)
+    let gap = if compact { 2.0 } else { 3.0 }
+    let padx = if compact { 6.0 } else { 8.0 }
+    let pill_h = if compact { 38.0 } else { 40.0 }
     v.row("opts", ui.Box {
-        w: .Hug, h: .Fixed(40.0), style: st, align: .Center, gap: 3.0, pad: ui.Insets.xy(8.0, 0.0)
+        w: .Hug, h: .Fixed(pill_h), style: st, align: .Center, gap, pad: ui.Insets.xy(padx, 0.0)
     }) { mut v =>
         if s.tool == TOOL_ERASER {
             v.text("hint", "Drag across ink to erase whole strokes", hint_st)
+        } else if is_select_tool(s.tool) {
+            subtool_chip(mut v, s, "t_lasso", ICON_LASSO, s.tool == TOOL_LASSO, Msg.SetTool(TOOL_LASSO))
+            subtool_chip(mut v, s, "t_rectsel", ICON_SELECT_RECT, s.tool == TOOL_SELECT_RECT, Msg.SetTool(TOOL_SELECT_RECT))
+            v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
+            vdivider(mut v, "vsep", 20.0)
+            v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
+            if s.input.selection.len() > 0u64 {
+                v.text("sel_n", "${s.input.selection.len()} selected", v.style(text_style(font(12.0, ui.FACE_SEMIBOLD), COL_INK)))
+                let del_st = v.style(ui.Style {
+                    bg: .Some(COL_DANGER_SOFT)
+                    hover_bg: .Some(rgba(0xE5484D, 0.18))
+                    pressed_bg: .Some(rgba(0xE5484D, 0.26))
+                    radius: 10.0
+                })
+                v.row("sel_del", ui.Box {
+                    w: .Hug, h: .Fixed(30.0), style: del_st, align: .Center, justify: .Center, gap: 4.0,
+                    pad: ui.Insets.xy(10.0, 0.0)
+                }) { mut v =>
+                    v.on_click(Msg.DeleteSelection)
+                    v.image("i", ui.Size { w: 14.0, h: 14.0 }, s.icon_image(ICON_TRASH, false))
+                    v.text("t", "Delete", v.style(text_style(font(12.0, ui.FACE_BOLD), COL_DANGER)))
+                }
+            } else {
+                let hint = if s.tool == TOOL_LASSO { "Draw around ink to select" } else { "Drag a box around ink" }
+                v.text("hint", hint, hint_st)
+            }
+        } else if compact {
+            subtool_chip(mut v, s, "t_line", ICON_LINE, s.tool == TOOL_LINE, Msg.SetTool(TOOL_LINE))
+            subtool_chip(mut v, s, "t_ellipse", ICON_ELLIPSE, s.tool == TOOL_ELLIPSE, Msg.SetTool(TOOL_ELLIPSE))
+            subtool_chip(mut v, s, "t_rect", ICON_RECTANGLE, s.tool == TOOL_RECT, Msg.SetTool(TOOL_RECT))
+            v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
+            vdivider(mut v, "vsep", 20.0)
+            v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
+            let n = palette_len(TOOL_PEN)
+            let cur = palette_index(TOOL_PEN, s.pen_color)
+            for i in 0..n {
+                color_dot(mut v, "c$i", palette_color(TOOL_PEN, i), cur == i, i)
+            }
+            v.spacer("g2", .Fixed(1.0), .Fixed(1.0))
+            vdivider(mut v, "vsep2", 20.0)
+            v.spacer("g3", .Fixed(1.0), .Fixed(1.0))
+            for i in 0..3u64 {
+                size_chip(mut v, "s$i", i, s.size_ix.to_u64() == i)
+            }
         } else {
             let n = palette_len(s.tool)
             let cur = palette_index(s.tool, s.current_tool_color())
@@ -209,6 +280,10 @@ fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
         tool_button(mut v, s, "pen", ICON_PEN, if s.tool == TOOL_PEN { .Active } else { .Idle }, Msg.SetTool(TOOL_PEN))
         tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, Msg.SetTool(TOOL_HIGHLIGHT))
         tool_button(mut v, s, "er", ICON_ERASER, if s.tool == TOOL_ERASER { .Active } else { .Idle }, Msg.SetTool(TOOL_ERASER))
+        let shape_icon = if is_shape_tool(s.tool) { shape_tool_icon(s.tool) } else { shape_tool_icon(s.last_shape_tool) }
+        tool_button(mut v, s, "shapes", shape_icon, if is_shape_tool(s.tool) { .Active } else { .Idle }, Msg.SetTool(s.last_shape_tool))
+        let sel_icon = if is_select_tool(s.tool) { select_tool_icon(s.tool) } else { select_tool_icon(s.last_select_tool) }
+        tool_button(mut v, s, "select", sel_icon, if is_select_tool(s.tool) { .Active } else { .Idle }, Msg.SetTool(s.last_select_tool))
         v.spacer("g1", .Fixed(2.0), .Fixed(1.0))
         vdivider(mut v, "sep1", 22.0)
         v.spacer("g2", .Fixed(2.0), .Fixed(1.0))
@@ -398,10 +473,13 @@ fn page_small_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, kind: P
 }
 
 fn pages_overlay(mut v: ui.View<Msg>, s: State) {
-    let vp = v.vp()
+    let m = page_grid_metrics(s)
     let .Some((ni, _)) = s.page_slot() else { return }
     let nb = s.doc.notebooks[ni]
-    let total = nb.pages.len()
+    let total = m.total
+    if total == 0u64 { return }
+    let sc = page_grid_scroll(s, m)
+    let (r0, r1) = page_grid_visible_rows(m, sc)
     scrim(mut v, "pages_scrim", Msg.ClosePageManager)
     let card_st = v.style(ui.Style {
         bg: .Some(COL_SURFACE)
@@ -409,31 +487,24 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
         shadow_blur: 30.0
         shadow_dy: 12.0
         shadow_alpha: 0.18
-        pad: ui.Insets.all(12.0)
+        pad: ui.Insets.all(PM_CARD_PAD)
     })
-    let w = std.num.min<f32>(520.0, vp.w - 24.0)
-    let h = std.num.min<f32>(690.0, vp.h - s.view.safe_top - s.view.safe_bottom - 40.0)
     let title_st = v.style(text_style(font(19.0, ui.FACE_BOLD), COL_INK))
     let sub_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_MUTED))
     let badge_tx = v.style(text_style(font(11.0, ui.FACE_BOLD), COL_INK))
     let badge_cur = v.style(text_style(font(11.0, ui.FACE_BOLD), COL_WHITE))
-    let cols = if w >= 500.0 { 4u64 } else if w >= 330.0 { 3u64 } else { 2u64 }
-    let inner_w = w - 24.0
-    let gap = 10.0
-    let cell_w = (inner_w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
-    let prev_h = cell_w * 1.28
-    let page_w = if nb.page_w >= 50.0 { nb.page_w } else { PAGE_W }
-    let page_h = if nb.page_h >= 50.0 { nb.page_h } else { PAGE_H }
-    let page_aspect = page_w / page_h
-    let area_aspect = cell_w / prev_h
-    let cover_w = if page_aspect < area_aspect { cell_w } else { prev_h * page_aspect }
-    let cover_h = if page_aspect < area_aspect { cell_w / page_aspect } else { prev_h }
+    let clip_st = v.style(ui.Style { clip_children: true })
     v.col("pages_wrap", ui.Box {
         w: .Fill, h: .Fill, align: .Center, justify: .Center,
         pad: ui.Insets { left: 12.0, top: s.view.safe_top + 12.0, right: 12.0, bottom: s.view.safe_bottom + 12.0 }
     }) { mut v =>
-        v.col("pages_card", ui.Box { w: .Fixed(w), h: .Fixed(h), style: card_st, gap: 8.0 }) { mut v =>
-            v.row("pages_head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 6.0, top: 4.0, right: 2.0, bottom: 2.0 } }) { mut v =>
+        v.col("pages_card", ui.Box {
+            w: .Fixed(m.card_w), h: .Fixed(m.card_h), style: card_st, gap: PM_SECTION_GAP
+        }) { mut v =>
+            v.row("pages_head", ui.Box {
+                w: .Fill, h: .Fixed(PM_HEAD_H), align: .Center, gap: 8.0,
+                pad: ui.Insets { left: 6.0, top: 4.0, right: 2.0, bottom: 2.0 }
+            }) { mut v =>
                 v.col("page_titles", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                     v.text("t", "Pages", title_st)
                     v.text("s", "$total ${if total == 1u64 { "page" } else { "pages" }} · tap a page to jump there", sub_st)
@@ -443,13 +514,17 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                     v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_X, false))
                 }
             }
-            v.scroll("pages_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.col("pages_grid", ui.Box { w: .Fill, h: .Hug, gap: gap }) { mut v =>
-                    let row_start = 0u64
-                    while row_start < total {
-                        v.row("prow_${row_start}", ui.Box { w: .Fill, h: .Hug, gap: gap, align: .Start }) { mut v =>
-                            for c in 0..cols {
-                                let i = row_start + c
+            v.stack("pages_view", ui.Box { w: .Fill, h: .Fixed(m.view_h), style: clip_st }) { mut v =>
+                // Only rows intersecting the viewport are built; scrolling builds new rows on
+                // demand and hosts render/cache page previews for visible pages only.
+                let row = r0
+                while row < r1 {
+                    let y = row.to_f32() * (m.row_h + m.gap) - sc
+                    let rg = PageGeom { x: 0.0, y, w: m.view_w, h: m.row_h, scale: 1.0 }
+                    page_box(mut v, "pm_row_${row}", rg, m.view_w, m.view_h) { mut v =>
+                        v.row("prow_${row}", ui.Box { w: .Fixed(m.view_w), h: .Fixed(m.row_h), gap: m.gap, align: .Start }) { mut v =>
+                            for c in 0..m.cols {
+                                let i = row * m.cols + c
                                 if i < total {
                                     let page = nb.pages[i]
                                     let is_pdf = page_has_pdf(nb, i)
@@ -477,12 +552,12 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                                         radius: 6.0
                                         pad: ui.Insets.xy(5.0, 2.0)
                                     })
-                                    v.col("pcell_$i", ui.Box { w: .Fixed(cell_w), h: .Hug, gap: 4.0 }) { mut v =>
-                                        v.stack("pprev_$i", ui.Box { w: .Fixed(cell_w), h: .Fixed(prev_h), style: prev_st }) { mut v =>
+                                    v.col("pcell_$i", ui.Box { w: .Fixed(m.cell_w), h: .Fixed(m.row_h), gap: 4.0 }) { mut v =>
+                                        v.stack("pprev_$i", ui.Box { w: .Fixed(m.cell_w), h: .Fixed(m.prev_h), style: prev_st }) { mut v =>
                                             v.on_click(Msg.GoToPage(i))
                                             if raw != 0u32 {
                                                 v.col("fit", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                                                    v.image("img", ui.Size { w: cover_w, h: cover_h }, ui.ImageId { raw })
+                                                    v.image("img", ui.Size { w: m.cover_w, h: m.cover_h }, ui.ImageId { raw })
                                                 }
                                             } else {
                                                 v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
@@ -511,7 +586,7 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                                                 }
                                             }
                                         }
-                                        v.row("pactions_$i", ui.Box { w: .Fixed(cell_w), h: .Fixed(30.0), align: .Center, gap: 4.0 }) { mut v =>
+                                        v.row("pactions_$i", ui.Box { w: .Fixed(m.cell_w), h: .Fixed(30.0), align: .Center, gap: 4.0 }) { mut v =>
                                             v.row("grow", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => let _ = v }
                                             page_small_button(mut v, s, "ren_$i", ICON_PENCIL, PageBtnKind.Rename, Msg.OpenRenamePage(i))
                                             page_small_button(mut v, s, "del_$i", ICON_TRASH, if total > 1u64 { PageBtnKind.Delete } else { PageBtnKind.DeleteDisabled }, Msg.OpenDeletePage(i))
@@ -520,17 +595,23 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                                 }
                             }
                         }
-                        row_start += cols
                     }
+                    row += 1u64
                 }
             }
             v.row("pages_foot", ui.Box {
-                w: .Fill, h: .Fixed(44.0), style: v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 13.0 }),
+                w: .Fill, h: .Fixed(PM_FOOT_H), style: v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 13.0 }),
                 align: .Center, justify: .Center, gap: 6.0
             }) { mut v =>
                 v.on_click(Msg.AddPage)
                 v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(ICON_PLUS, false))
                 v.text("t", "Add page", v.style(text_style(font(13.0, ui.FACE_BOLD), COL_ACCENT)))
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => .Send(Msg.PageManagerScroll { dy, t_ns: ev.time_ns })
+                _ => .Pass
             }
         }
     }
@@ -550,6 +631,23 @@ fn page_dialog(mut v: ui.View<Msg>, s: State) {
             dialog_buttons(mut v, s, "Delete", true, Msg.ConfirmDeletePage)
         }
     }
+}
+
+@overflow(wrap)
+fn selection_stamp(s: State, g: PageGeom, area_w: f32, area_h: f32) -> u64 {
+    let h = s.content_rev * 0x9E3779B97F4A7C15u64
+    h ^= s.ink.rev * 0xD6E8FEB86659FD93u64
+    h ^= s.input.selection.len() * 0x94D049BB133111EBu64
+    for k in 0..s.input.selection.len() {
+        h ^= (s.input.selection[k] + 1u64) * 0xBF58476D1CE4E5B9u64
+        h = (h << 13u64 | h >> 51u64) ^ 0x2545F4914F6CDD1Du64
+    }
+    h ^= std.num.clamp<f32>(g.x * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x165667B19E3779F9u64
+    h ^= std.num.clamp<f32>(g.y * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x85EBCA77C2B2AE63u64
+    h ^= (g.scale * 1000000.0).to_u64() * 0x27D4EB2F165667C5u64
+    h ^= (area_w * 16.0).to_u64() * 0x9E3779B185EBCA87u64
+    h ^= (area_h * 16.0).to_u64() * 0x9E3779B97F4A7C15u64
+    h
 }
 
 fn editor_screen(mut v: ui.View<Msg>, s: State) {
@@ -580,19 +678,21 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         vhi = hi
     }
     let xf = ink_xform(s, g)
-    let drawing_now = s.input.gesture == GESTURE_DRAW && s.input.current.points.len() > 0u64
+    let drawing_now = (s.input.gesture == GESTURE_DRAW || s.input.gesture == GESTURE_SHAPE)
+        && s.input.current.points.len() > 0u64
     let pcount = s.input.current.points.len()
     // Long wet strokes are split at a checkpoint: the finalized head is memoized (rebuilt
     // only every 8 samples) while the short tail is re-tessellated per frame with the
-    // temporary predicted segment. Short strokes are one live mesh.
-    let live_split = drawing_now && pcount >= 12u64
+    // temporary predicted segment. Shapes are regenerated wholesale while dragging and stay
+    // on the single-mesh path.
+    let live_split = s.input.gesture == GESTURE_DRAW && drawing_now && pcount >= 12u64
     let live_cut: u64 = if live_split { ((pcount - 4u64) / 8u64) * 8u64 } else { 0u64 }
     let live_mesh: Vec<InkTri> = []
     if drawing_now {
         if live_split {
             stroke_tris_half(mut live_mesh, s.input.current, xf, live_cut, false)
         } else {
-            stroke_tris(mut live_mesh, s.input.current, xf, true)
+            stroke_tris(mut live_mesh, s.input.current, xf, s.input.gesture == GESTURE_DRAW)
         }
     }
     let live_has = live_mesh.len() > 0u64
@@ -796,6 +896,85 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         v.tris(live_upload)
                     }
                 }
+                // Selection overlay: translucent accent tint over selected strokes plus a
+                // bounding box; lasso/rect drag previews while the select tool is active.
+                if s.input.selection.len() > 0u64 {
+                    let sel_st = selection_stamp(s, g, area_w, area_h)
+                    if v.begin_memo("sel_tint", sel_st) is .Some(memo_g) {
+                        let tris: Vec<InkTri> = []
+                        let tint = ink_tint(0x4C5BF5u32, 0.30)
+                        for k in 0..s.input.selection.len() {
+                            let idx = s.input.selection[k]
+                            if idx < page.strokes.len() {
+                                stroke_tris_ink(mut tris, page.strokes[idx], xf, false, tint)
+                            }
+                        }
+                        if tris.len() > 0u64 {
+                            let up = tris_upload(tris.view_of())
+                            v.col("sel_mesh", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                                v.tris(up)
+                            }
+                        }
+                        v.end_memo(move memo_g)
+                    }
+                    if selection_bbox(s) is .Some(b) {
+                        let sg = PageGeom {
+                            x: g.x + b.x0 * g.scale, y: g.y + b.y0 * g.scale,
+                            w: std.num.max<f32>(1.0, (b.x1 - b.x0) * g.scale),
+                            h: std.num.max<f32>(1.0, (b.y1 - b.y0) * g.scale),
+                            scale: 1.0
+                        }
+                        let box_st = v.style(ui.Style {
+                            radius: 3.0
+                            border_w: 1.5
+                            border: .Some(COL_ACCENT)
+                            bg: .Some(rgba(0x4C5BF5, 0.06))
+                        })
+                        page_box(mut v, "sel_box", sg, area_w, area_h) { mut v =>
+                            v.rect("r", ui.Box { w: .Fill, h: .Fill, style: box_st })
+                        }
+                    }
+                }
+                if s.input.gesture == GESTURE_SELECT {
+                    if s.tool == TOOL_LASSO {
+                        if s.input.select_path.len() >= 2u64 {
+                            let path_st = Stroke {
+                                tool: TOOL_PEN
+                                color: 0x4C5BF5u32
+                                size: std.num.max<f32>(1.6, 2.4 / std.num.max<f32>(g.scale, 0.2))
+                                points: s.input.select_path.clone()
+                            }
+                            let lasso_tris: Vec<InkTri> = []
+                            stroke_tris_ink(mut lasso_tris, path_st, xf, false, ink_tint(0x4C5BF5u32, 0.85))
+                            if lasso_tris.len() > 0u64 {
+                                let up = tris_upload(lasso_tris.view_of())
+                                v.col("lasso_preview", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                                    v.tris(up)
+                                }
+                            }
+                        }
+                    } else if s.tool == TOOL_SELECT_RECT && s.input.gesture_moved {
+                        let x0 = std.num.min<f32>(s.input.press_x, s.input.last_x)
+                        let x1 = std.num.max<f32>(s.input.press_x, s.input.last_x)
+                        let y0 = std.num.min<f32>(s.input.press_y, s.input.last_y)
+                        let y1 = std.num.max<f32>(s.input.press_y, s.input.last_y)
+                        let sg = PageGeom {
+                            x: g.x + x0 * g.scale, y: g.y + y0 * g.scale,
+                            w: std.num.max<f32>(1.0, (x1 - x0) * g.scale),
+                            h: std.num.max<f32>(1.0, (y1 - y0) * g.scale),
+                            scale: 1.0
+                        }
+                        let box_st = v.style(ui.Style {
+                            radius: 2.0
+                            border_w: 1.5
+                            border: .Some(COL_ACCENT)
+                            bg: .Some(rgba(0x4C5BF5, 0.08))
+                        })
+                        page_box(mut v, "sel_rect_preview", sg, area_w, area_h) { mut v =>
+                            v.rect("r", ui.Box { w: .Fill, h: .Fill, style: box_st })
+                        }
+                    }
+                }
             }
         }
         v.on_input(|move ev| -> ui.Reply<Msg> {
@@ -811,7 +990,10 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, t_ns: ev.time_ns })
                     }
                     let eraser = s.tool == TOOL_ERASER || s.input.tool_kind == TOOLKIND_ERASER
-                    let mode = if eraser { GESTURE_ERASE } else { GESTURE_DRAW }
+                    let mode = if eraser { GESTURE_ERASE }
+                        else if is_shape_tool(s.tool) { GESTURE_SHAPE }
+                        else if is_select_tool(s.tool) { GESTURE_SELECT }
+                        else { GESTURE_DRAW }
                     if continuous_now {
                         // A stylus/eraser touch picks the page under the pointer, so writing on
                         // any visible page of the vertical/horizontal strip just works.

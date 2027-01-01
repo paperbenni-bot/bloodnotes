@@ -16,6 +16,20 @@ pub const PAGE_TEMPLATE_INHERIT: u8 = 255u8
 pub const TOOL_PEN: u8 = 0u8
 pub const TOOL_HIGHLIGHT: u8 = 1u8
 pub const TOOL_ERASER: u8 = 2u8
+pub const TOOL_LINE: u8 = 3u8
+pub const TOOL_ELLIPSE: u8 = 4u8
+pub const TOOL_RECT: u8 = 5u8
+pub const TOOL_LASSO: u8 = 6u8
+pub const TOOL_SELECT_RECT: u8 = 7u8
+pub const TOOL_MAX: u8 = 7u8
+
+pub fn is_shape_tool(tool: u8) -> bool {
+    tool == TOOL_LINE || tool == TOOL_ELLIPSE || tool == TOOL_RECT
+}
+
+pub fn is_select_tool(tool: u8) -> bool {
+    tool == TOOL_LASSO || tool == TOOL_SELECT_RECT
+}
 
 /// Ink colours (0xRRGGBB). Highlighters use their own softer palette.
 pub const PEN_PALETTE: [u32; 6] = [0x23262D, 0x2F5BFF, 0xE5484D, 0x1F9D63, 0xF76B15, 0x8E4EC6]

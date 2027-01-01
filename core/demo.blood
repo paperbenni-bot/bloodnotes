@@ -177,6 +177,8 @@ pub fn reset_doc_state(mut s: State) {
     s.open_id = 0u64
     s.page_ix = 0u64
     s.tool = TOOL_PEN
+    s.last_shape_tool = TOOL_LINE
+    s.last_select_tool = TOOL_LASSO
     s.pen_color = 0x23262D
     s.hl_color = 0xFFE066
     s.size_ix = 1u8
@@ -218,6 +220,12 @@ pub fn reset_doc_state(mut s: State) {
     s.input.current = Stroke {}
     s.input.pending_page = Page {}
     s.input.pending_valid = false
+    s.input.selection.clear()
+    s.input.select_path.clear()
+    s.input.last_x = 0.0
+    s.input.last_y = 0.0
+    s.input.move_changed = false
+    reset_page_scroll(mut s)
     s.history.undo.clear()
     s.history.redo.clear()
     s.host.dirty = false
@@ -230,6 +238,8 @@ pub fn reset_doc_state(mut s: State) {
     s.host.delete_file = ""
     s.host.delete_thumb_id = 0u64
     s.host.load_all_pages_requested = false
+    s.host.load_page_ix_plus1 = 0u64
+    s.host.pending_delete_confirm = false
     s.library.thumbs.clear()
     s.page_thumbs.items.clear()
     s.page_thumbs.nb_id = 0u64
