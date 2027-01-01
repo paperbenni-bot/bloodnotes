@@ -2,9 +2,9 @@
 namespace bn
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    if s.screen == SCREEN_HOME {
+    if s.screen == Screen.Home {
         home_screen(mut v, s)
-    } else if s.screen == SCREEN_TEMPLATES {
+    } else if s.screen == Screen.Templates {
         templates_screen(mut v, s)
     } else {
         editor_screen(mut v, s)

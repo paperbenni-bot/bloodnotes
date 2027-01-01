@@ -41,6 +41,8 @@ pub struct InkCache {
     pub tick: u64 = 0u64
     /// True while any visible tile is still a low-res pan preview awaiting upgrade.
     pub catchup: bool = false
+    /// Reusable RGBA conversion buffer for tile uploads (avoid one Vec allocation per tile).
+    pub upload_scratch: Vec<u8> = []
     // --- per-page spatial index (persists across zoom/scale rebuilds) ----------
     pub index_valid: bool = false
     pub index_nb: u64 = 0u64
@@ -133,9 +135,9 @@ fn find_tile(c: InkCache, tx: u64, ty: u64) -> Option<u64> {
     .None
 }
 
-fn upload_tile(mut tile: InkTile, host: u64, size: u64) -> bool needs { ui.WindowHost } {
-    let rgba = tile_rgba8(tile.pixels.view_of(), size, size)
-    let raw = ui.WindowHost.image(host, tile.image.to_u64(), rgba, size, size)
+fn upload_tile(mut tile: InkTile, host: u64, size: u64, mut scratch: Vec<u8>) -> bool needs { ui.WindowHost } {
+    tile_rgba8_into(tile.pixels.view_of(), size, size, mut scratch)
+    let raw = ui.WindowHost.image(host, tile.image.to_u64(), scratch.view_of(), size, size)
     tile.image = raw.to_u32()
     tile.image != 0u32
 }
@@ -214,7 +216,7 @@ fn visible_tile_range(s: State, nb: Notebook, g: PageGeom, tile_page: f32) -> Op
 /// Updates the image list/tile cache so the editor can blit visible tiles in O(1) time
 /// relative to stroke count. Called by both hosts after state changes and before drawing.
 pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
-    if s.screen != SCREEN_EDITOR {
+    if s.screen != Screen.Editor {
         if s.ink.cache.tiles.len() > 0u64 || s.ink.cache.valid { release_all(mut s.ink.cache, host) }
         if s.ink.cache.index_valid || s.ink.cache.cell_head.len() > 0u64 { clear_index(mut s.ink.cache) }
         s.ink.tile_active = false
@@ -239,7 +241,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     // During a pinch-zoom or erase gesture the host keeps the existing grid untouched: zoom
     // scales it with the camera, erase rebuilds on release. Pure pan gestures at unchanged
     // zoom can build newly exposed tiles incrementally, so ink never leaves blank rectangles.
-    if s.input.zoom_gesture_active || s.input.gesture == GESTURE_ERASE {
+    if s.input.zoom_gesture_active || s.input.gesture == Gesture.Erase {
         let cache_ok = s.ink.cache.valid && s.ink.cache.nb_id == nb.id && s.ink.cache.page_ix == pi
         if !cache_ok { s.ink.tile_active = false }
         return
@@ -264,7 +266,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     // While a wet stroke is active the camera and dry grid cannot change. Skip the grid
     // bookkeeping entirely on those high-frequency pointer events (critical at high zoom
     // where a tablet can show 80+ tiles).
-    if s.input.gesture == GESTURE_DRAW && s.ink.tile_active && s.ink.cache.valid
+    if s.input.gesture == Gesture.Draw && s.ink.tile_active && s.ink.cache.valid
         && s.ink.cache.nb_id == nb.id && s.ink.cache.page_ix == pi && s.ink.cache.tscale == tscale
         && s.ink.cache.applied_rev == s.ink.rev && s.ink.cache.applied_count == page.strokes.len() {
         return
@@ -287,8 +289,10 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     // Cache identity: page or pixel scale changed -> drop old tiles, start fresh. The spatial
     // stroke index is page data: keep it across zoom changes, clear it on page change.
     let page_changed = !c.valid || c.nb_id != nb.id || c.page_ix != pi
-    let force_soft = c.valid && c.nb_id == nb.id && c.page_ix != pi
     let scale_changed = c.tscale != tscale
+    // First open, page/scale switches and recoveries all start with budgeted preview tiles
+    // under the low-res page underlay instead of pausing the UI thread on dense pages.
+    let force_soft = page_changed || scale_changed
     if page_changed || scale_changed {
         if page_changed && (c.index_valid || c.cell_head.len() > 0u64) { clear_index(mut c) }
         release_all(mut c, host)
@@ -325,10 +329,10 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                             t2.rev = 0u64
                         } else if t2.hi_ready {
                             composite_appended(mut t2, st, t2.tx, t2.ty, tile_page, tscale, TILE_PX)
-                            let _ = upload_tile(mut t2, host, TILE_PX)
+                            let _ = upload_tile(mut t2, host, TILE_PX, mut c.upload_scratch)
                         } else {
                             composite_appended(mut t2, st, t2.tx, t2.ty, tile_page, tscale, TILE_PREV)
-                            let _ = upload_tile(mut t2, host, TILE_PREV)
+                            let _ = upload_tile(mut t2, host, TILE_PREV, mut c.upload_scratch)
                         }
                     }
                     if t2.rev != 0u64 {
@@ -387,32 +391,35 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
         }
     }
 
-    // Rebuild missing/stale visible tiles, then assemble the row-major image grid. Avoid
-    // walking every stroke's points on warm frames: bboxes are only computed if at least
-    // one visible tile actually needs re-baking.
-    let need_build = false
+    // Rebuild missing/stale visible tiles, then assemble the row-major image grid. Cheap
+    // current-revision tiles are reused. Soft rebuilds (gesture, page/scale switch, catch-up)
+    // bake 128px preview tiles under a shared per-frame CPU budget; the full-page low-res ink
+    // underlay keeps uncovered cells readable until the next tick fills them. Full-resolution
+    // upgrades wait until every visible cell has at least a preview.
+    let panning = s.input.pan_gesture_active || s.input.gesture == Gesture.Pan
+    let has_stale = false
     for row in 0..rows {
         let ty = ty0 + row
         for col in 0..cols {
             let tx = tx0 + col
-            if !need_build {
+            if !has_stale {
                 if find_tile(c, tx, ty) is .Some(ix) {
                     let t = c.tiles[ix]
-                    let upgrading = !t.hi_ready && !(s.input.pan_gesture_active || s.input.gesture == GESTURE_PAN)
-                    let invalid = t.rev != s.ink.rev || (!t.empty && t.image == 0u32)
-                    if invalid || upgrading { need_build = true }
+                    if t.rev != s.ink.rev || (!t.empty && t.image == 0u32) { has_stale = true }
                 } else {
-                    need_build = true
+                    has_stale = true
                 }
             }
         }
     }
-    if need_build { ensure_index(mut c, nb, pi, page, s.ink.rev) }
-    let panning = s.input.pan_gesture_active || s.input.gesture == GESTURE_PAN
+    if has_stale { ensure_index(mut c, nb, pi, page, s.ink.rev) }
     let soft_mode = panning || c.catchup || force_soft
+    let bake_start = std.perf.now_ns()
+    let baked = 0u64
     let upgrade_start = std.perf.now_ns()
     let upgraded = 0u64
     let any_preview = false
+    let remaining_stale = false
     let view_images: Vec<u32> = []
     let ok = true
     for row in 0..rows {
@@ -432,6 +439,24 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
             tile.ty = ty
             let stale = tile.rev != s.ink.rev || (!tile.empty && tile.image == 0u32)
             if stale {
+                let over_budget = soft_mode && baked > 0u64
+                    && std.perf.now_ns() - bake_start >= TILE_UPGRADE_BUDGET_NS
+                if over_budget {
+                    // Defer to the next frame; drop any stale bitmap so old ink never lingers.
+                    if tile.image != 0u32 {
+                        let _ = ui.WindowHost.release_image(host, tile.image.to_u64())
+                        tile.image = 0u32
+                    }
+                    tile.pixels.clear()
+                    tile.empty = false
+                    tile.hi_ready = false
+                    tile.rev = 0u64
+                    remaining_stale = true
+                    tile.last_used = tick
+                    view_images.push(0u32)
+                    c.tiles.push(tile)
+                    continue
+                }
                 let px0 = tx.to_f32() * tile_page
                 let py0 = ty.to_f32() * tile_page
                 let hits = query_tile_strokes(mut c, px0, py0, px0 + tile_page, py0 + tile_page)
@@ -448,27 +473,29 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                     tile.rev = s.ink.rev
                     tile.stroke_count = page.strokes.len()
                 } else if soft_mode {
-                    // Panning/deferred mode: bake a small preview immediately (cheap, keeps
-                    // frames fluid); the full tile is upgraded in later frame budgets.
+                    // Panning/deferred mode: bake a small preview within the frame budget; the
+                    // full tile is upgraded after all visible cells have previews.
                     tile.empty = false
                     raster_tile_full(mut tile, page, hits.view_of(), tx, ty, tile_page, tscale, TILE_PREV)
                     tile.hi_ready = false
                     tile.rev = s.ink.rev
-                    if !upload_tile(mut tile, host, TILE_PREV) {
+                    if !upload_tile(mut tile, host, TILE_PREV, mut c.upload_scratch) {
                         ok = false
                         tile.image = 0u32
                     }
+                    baked += 1u64
                 } else {
                     tile.empty = false
                     raster_tile_full(mut tile, page, hits.view_of(), tx, ty, tile_page, tscale, TILE_PX)
                     tile.hi_ready = true
                     tile.rev = s.ink.rev
-                    if !upload_tile(mut tile, host, TILE_PX) {
+                    if !upload_tile(mut tile, host, TILE_PX, mut c.upload_scratch) {
                         ok = false
                         tile.image = 0u32
                     }
                 }
-            } else if !tile.empty && !tile.hi_ready && !panning {
+            } else if !tile.empty && !tile.hi_ready && !panning && !has_stale
+                && !remaining_stale {
                 let tnow = std.perf.now_ns()
                 if upgraded == 0u64 || tnow - upgrade_start < TILE_UPGRADE_BUDGET_NS {
                     let px0 = tx.to_f32() * tile_page
@@ -477,7 +504,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
                     tile.empty = false
                     raster_tile_full(mut tile, page, hits.view_of(), tx, ty, tile_page, tscale, TILE_PX)
                     tile.hi_ready = true
-                    if !upload_tile(mut tile, host, TILE_PX) {
+                    if !upload_tile(mut tile, host, TILE_PX, mut c.upload_scratch) {
                         ok = false
                         tile.image = 0u32
                     }
@@ -491,7 +518,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
         }
     }
 
-    c.catchup = ok && any_preview
+    c.catchup = ok && (any_preview || remaining_stale)
     let pending = c.catchup
     s.ink.cache = move c
     if !ok {

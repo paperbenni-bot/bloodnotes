@@ -17,13 +17,30 @@ pub const PAGE_GAP: f32 = 18.0
 pub const ZOOM_MIN: f32 = 0.5
 pub const ZOOM_MAX: f32 = 32.0
 
-pub const PAGE_LAYOUT_SINGLE: u8 = 0u8
-pub const PAGE_LAYOUT_VERTICAL: u8 = 1u8
-pub const PAGE_LAYOUT_HORIZONTAL: u8 = 2u8
+/// Runtime page layout. Persisted in `Notebook.layout` as the wire codes 0/1/2 so the
+/// `.bnote` format stays compact and stable across releases.
+@derive(Copy, Eq, Show)
+pub enum PageLayout {
+    Single
+    Vertical
+    Horizontal
+}
+
+pub fn page_layout_from_code(code: u8) -> PageLayout {
+    if code == 1u8 { .Vertical } else if code == 2u8 { .Horizontal } else { .Single }
+}
+
+pub fn page_layout_code(layout: PageLayout) -> u8 {
+    match layout {
+        .Vertical => 1u8
+        .Horizontal => 2u8
+        .Single => 0u8
+    }
+}
 
 /// True for the continuous vertical / horizontal page-strip layouts.
 pub fn is_continuous_layout(s: State) -> bool {
-    s.view.page_layout == PAGE_LAYOUT_VERTICAL || s.view.page_layout == PAGE_LAYOUT_HORIZONTAL
+    s.view.page_layout == .Vertical || s.view.page_layout == .Horizontal
 }
 
 pub fn layout_page_count(s: State) -> u64 {
@@ -51,7 +68,7 @@ pub fn continuous_page_geom(s: State, pi: u64, full_w: f32, full_h: f32) -> Page
     let w = pw * scale
     let h = ph * scale
     let gap = PAGE_GAP * scale
-    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    if s.view.page_layout == PageLayout.Horizontal {
         PageGeom {
             x: PAGE_MARGIN + s.view.pan_x + pi.to_f32() * (w + gap)
             y: top + (avail_h - h) * 0.5 + s.view.pan_y
@@ -97,14 +114,14 @@ pub fn pan_bounds(s: State, area_w: f32, area_h: f32) -> (f32, f32, f32, f32) {
     let scale = std.num.min<f32>(fit_w, fit_h) * s.view.zoom
     let w = pw * scale
     let h = ph * scale
-    if s.view.page_layout == PAGE_LAYOUT_VERTICAL {
+    if s.view.page_layout == PageLayout.Vertical {
         let gap = PAGE_GAP * scale
         let n = layout_page_count(s)
         let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
         let content_h = n.to_f32() * h + (n - 1u64).to_f32() * gap
         let y_min = std.num.min<f32>(0.0, (ah - PAGE_MARGIN * 2.0) - content_h)
         (-lim_x, lim_x, y_min, 0.0)
-    } else if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    } else if s.view.page_layout == PageLayout.Horizontal {
         let gap = PAGE_GAP * scale
         let n = layout_page_count(s)
         let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
@@ -134,9 +151,9 @@ pub fn scroll_pan_for_page(s: State, target: u64, area_w: f32, area_h: f32) -> (
     let w = pw * scale
     let h = ph * scale
     let gap = PAGE_GAP * scale
-    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    if s.view.page_layout == PageLayout.Horizontal {
         (-target.to_f32() * (w + gap), 0.0)
-    } else if s.view.page_layout == PAGE_LAYOUT_VERTICAL {
+    } else if s.view.page_layout == PageLayout.Vertical {
         (0.0, -target.to_f32() * (h + gap))
     } else {
         (0.0, 0.0)
@@ -165,7 +182,7 @@ pub fn scroll_to_page(mut s: State, target: u64) {
 pub fn scroll_progress(s: State) -> f32 {
     if !is_continuous_layout(s) { return 0.0 }
     let (x_min, x_max, y_min, y_max) = pan_bounds(s, canvas_area_w(s), canvas_area_h(s))
-    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    if s.view.page_layout == PageLayout.Horizontal {
         if x_max - x_min <= 0.001 { return 0.0 }
         return std.num.clamp<f32>((s.view.pan_x - x_max) / (x_min - x_max), 0.0, 1.0)
     }
@@ -180,9 +197,9 @@ pub fn scroll_visible_fraction(s: State) -> f32 {
     let aw = canvas_area_w(s)
     let ah = canvas_area_h(s)
     let (x_min, x_max, y_min, y_max) = pan_bounds(s, aw, ah)
-    let range = if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL { x_max - x_min } else { y_max - y_min }
+    let range = if s.view.page_layout == PageLayout.Horizontal { x_max - x_min } else { y_max - y_min }
     if range <= 0.001 { return 1.0 }
-    let view = if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL { aw } else { ah }
+    let view = if s.view.page_layout == PageLayout.Horizontal { aw } else { ah }
     std.num.clamp<f32>(view / (view + range), 0.12, 1.0)
 }
 
@@ -194,7 +211,7 @@ pub fn scroll_to_ratio(mut s: State, ratio: f32) {
     let ah = canvas_area_h(s)
     let (x_min, x_max, y_min, y_max) = pan_bounds(s, aw, ah)
     let r = std.num.clamp<f32>(ratio, 0.0, 1.0)
-    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    if s.view.page_layout == PageLayout.Horizontal {
         s.view.pan_x = x_max + (x_min - x_max) * r
     } else {
         s.view.pan_y = y_max + (y_min - y_max) * r
@@ -217,7 +234,7 @@ pub fn visible_page_range(s: State, full_w: f32, full_h: f32) -> (u64, u64) {
     let w = pw * scale
     let h = ph * scale
     let gap = PAGE_GAP * scale
-    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    if s.view.page_layout == PageLayout.Horizontal {
         let stride = w + gap
         if !(stride > 0.001) { return (active, active) }
         let base = PAGE_MARGIN + s.view.pan_x
@@ -295,7 +312,7 @@ pub fn page_at_screen(s: State, sx: f32, sy: f32, full_w: f32, full_h: f32) -> O
 /// Switches the active page after a continuous scroll settles (clears per-page undo history
 /// on page change). Does not move the camera.
 pub fn sync_active_page(mut s: State) {
-    if s.screen != SCREEN_EDITOR || !is_continuous_layout(s) { return }
+    if s.screen != Screen.Editor || !is_continuous_layout(s) { return }
     let target = nearest_page_to_center(s, s.view.width, s.view.height)
     if target != s.page_ix {
         s.page_ix = target
@@ -319,11 +336,11 @@ pub const EDITOR_TOP_H: f32 = 60.0
 pub const EDITOR_BOTTOM_H: f32 = 108.0
 
 pub fn editor_chrome_top(s: State) -> f32 {
-    s.view.safe_top + EDITOR_TOP_H
+    s.view.layout_safe_top + EDITOR_TOP_H
 }
 
 pub fn editor_chrome_bottom(s: State) -> f32 {
-    s.view.safe_bottom + EDITOR_BOTTOM_H
+    s.view.layout_safe_bottom + EDITOR_BOTTOM_H
 }
 
 pub fn canvas_area_h(s: State) -> f32 {

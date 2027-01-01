@@ -14,6 +14,7 @@
 #include <fpdfview.h>
 #include <fpdf_save.h>
 #include <fpdf_edit.h>
+#include <fpdf_text.h>
 
 #include <math.h>
 #include <pthread.h>
@@ -207,6 +208,195 @@ int32_t bn_pdf_generate_content(uint64_t page) {
     int r = FPDFPage_GenerateContent((FPDF_PAGE)(uintptr_t)page);
     pthread_mutex_unlock(&g_pdf_mu);
     return r;
+}
+
+// --- text export helpers ---------------------------------------------------
+
+// Extracts one page's text as UTF-8 into `out` (capacity `cap`). Returns total UTF-8 byte
+// length needed (0 when the page has no text or on error). When longer than `cap`, nothing is
+// written; callers can retry with a larger buffer.
+uint64_t bn_pdf_page_text_utf8(uint64_t doc, int32_t index, uint8_t *out, uint64_t cap) {
+    if (doc == 0uLL || (out == NULL && cap > 0uLL)) return 0uLL;
+    pthread_mutex_lock(&g_pdf_mu);
+    FPDF_PAGE page = FPDF_LoadPage((FPDF_DOCUMENT)(uintptr_t)doc, index);
+    if (page == NULL) {
+        pthread_mutex_unlock(&g_pdf_mu);
+        return 0uLL;
+    }
+    FPDF_TEXTPAGE tp = FPDFText_LoadPage(page);
+    if (tp == NULL) {
+        FPDF_ClosePage(page);
+        pthread_mutex_unlock(&g_pdf_mu);
+        return 0uLL;
+    }
+    int count = FPDFText_CountChars(tp);
+    if (count <= 0 || count > 2000000) {
+        FPDFText_ClosePage(tp);
+        FPDF_ClosePage(page);
+        pthread_mutex_unlock(&g_pdf_mu);
+        return 0uLL;
+    }
+    unsigned short *w = (unsigned short *)malloc((size_t)(count + 1) * sizeof(unsigned short));
+    if (w == NULL) {
+        FPDFText_ClosePage(tp);
+        FPDF_ClosePage(page);
+        pthread_mutex_unlock(&g_pdf_mu);
+        return 0uLL;
+    }
+    int got = FPDFText_GetText(tp, 0, count, w);
+    FPDFText_ClosePage(tp);
+    FPDF_ClosePage(page);
+    pthread_mutex_unlock(&g_pdf_mu);
+    if (got <= 0) {
+        free(w);
+        return 0uLL;
+    }
+    size_t units = (size_t)got;
+    if (units > (size_t)count + 1u) units = (size_t)count + 1u;
+    while (units > 0u && w[units - 1u] == 0u) units--;
+    // First pass: compute UTF-8 length.
+    size_t need = 0u;
+    for (size_t i = 0u; i < units; i++) {
+        uint32_t cp = w[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1u < units &&
+            w[i + 1u] >= 0xDC00u && w[i + 1u] <= 0xDFFFu) {
+            cp = 0x10000u + ((cp - 0xD800u) << 10u) + (uint32_t)(w[i + 1u] - 0xDC00u);
+            i++;
+        } else if (cp >= 0xD800u && cp <= 0xDFFFu) {
+            cp = 0x3Fu;
+        }
+        if (cp == 0u) cp = ' ';
+        if (cp < 0x80u) need += 1u;
+        else if (cp < 0x800u) need += 2u;
+        else if (cp < 0x10000u) need += 3u;
+        else need += 4u;
+    }
+    if (need == 0u) {
+        free(w);
+        return 0uLL;
+    }
+    if (need > cap) {
+        free(w);
+        return (uint64_t)need;
+    }
+    size_t o = 0u;
+    for (size_t i = 0u; i < units; i++) {
+        uint32_t cp = w[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1u < units &&
+            w[i + 1u] >= 0xDC00u && w[i + 1u] <= 0xDFFFu) {
+            cp = 0x10000u + ((cp - 0xD800u) << 10u) + (uint32_t)(w[i + 1u] - 0xDC00u);
+            i++;
+        } else if (cp >= 0xD800u && cp <= 0xDFFFu) {
+            cp = 0x3Fu;
+        }
+        if (cp == 0u) cp = ' ';
+        if (cp < 0x80u) {
+            out[o++] = (uint8_t)cp;
+        } else if (cp < 0x800u) {
+            out[o++] = (uint8_t)(0xC0u | (cp >> 6u));
+            out[o++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        } else if (cp < 0x10000u) {
+            out[o++] = (uint8_t)(0xE0u | (cp >> 12u));
+            out[o++] = (uint8_t)(0x80u | ((cp >> 6u) & 0x3Fu));
+            out[o++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        } else {
+            out[o++] = (uint8_t)(0xF0u | (cp >> 18u));
+            out[o++] = (uint8_t)(0x80u | ((cp >> 12u) & 0x3Fu));
+            out[o++] = (uint8_t)(0x80u | ((cp >> 6u) & 0x3Fu));
+            out[o++] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        }
+    }
+    free(w);
+    return (uint64_t)need;
+}
+
+uint64_t bn_pdf_load_standard_font(uint64_t doc, const uint8_t *name, uint64_t len) {
+    if (doc == 0uLL || name == NULL || len == 0uLL || len > 64uLL) return 0uLL;
+    char buf[65];
+    memcpy(buf, name, (size_t)len);
+    buf[len] = '\0';
+    pthread_mutex_lock(&g_pdf_mu);
+    FPDF_FONT font = FPDFText_LoadStandardFont((FPDF_DOCUMENT)(uintptr_t)doc, buf);
+    pthread_mutex_unlock(&g_pdf_mu);
+    return (uint64_t)(uintptr_t)font;
+}
+
+void bn_pdf_close_font(uint64_t font) {
+    if (font == 0uLL) return;
+    pthread_mutex_lock(&g_pdf_mu);
+    FPDFFont_Close((FPDF_FONT)(uintptr_t)font);
+    pthread_mutex_unlock(&g_pdf_mu);
+}
+
+// Decodes UTF-8 into a null-terminated UTF-16LE buffer. Returns UTF-16 code unit count.
+static size_t bn_utf8_to_utf16(const uint8_t *src, size_t len, unsigned short *dst, size_t cap) {
+    size_t out = 0u;
+    size_t i = 0u;
+    while (i < len) {
+        uint32_t cp = 0x3Fu;
+        uint8_t b = src[i];
+        if (b < 0x80u) {
+            cp = b;
+            i += 1u;
+        } else if ((b & 0xE0u) == 0xC0u && i + 1u < len) {
+            cp = ((uint32_t)(b & 0x1Fu) << 6u) | (uint32_t)(src[i + 1u] & 0x3Fu);
+            i += 2u;
+        } else if ((b & 0xF0u) == 0xE0u && i + 2u < len) {
+            cp = ((uint32_t)(b & 0x0Fu) << 12u) | ((uint32_t)(src[i + 1u] & 0x3Fu) << 6u)
+                | (uint32_t)(src[i + 2u] & 0x3Fu);
+            i += 3u;
+        } else if ((b & 0xF8u) == 0xF0u && i + 3u < len) {
+            cp = ((uint32_t)(b & 0x07u) << 18u) | ((uint32_t)(src[i + 1u] & 0x3Fu) << 12u)
+                | ((uint32_t)(src[i + 2u] & 0x3Fu) << 6u) | (uint32_t)(src[i + 3u] & 0x3Fu);
+            i += 4u;
+        } else {
+            i += 1u;
+        }
+        if (cp >= 0xD800u && cp <= 0xDFFFu) cp = 0x3Fu;
+        if (cp >= 0x10000u) {
+            if (cp > 0x10FFFFu) cp = 0x3Fu;
+            if (cp >= 0x10000u) {
+                cp -= 0x10000u;
+                if (out + 1u < cap) {
+                    dst[out++] = (unsigned short)(0xD800u | (cp >> 10u));
+                    dst[out++] = (unsigned short)(0xDC00u | (cp & 0x3FFu));
+                }
+                continue;
+            }
+        }
+        if (out < cap) dst[out++] = (unsigned short)cp;
+    }
+    if (cap > 0u) dst[out < cap ? out : cap - 1u] = 0u;
+    return out;
+}
+
+int32_t bn_pdf_add_text_line(
+    uint64_t doc, uint64_t page, uint64_t font, const uint8_t *utf8, uint64_t len,
+    float x, float y, float size, uint32_t r, uint32_t g, uint32_t b
+) {
+    if (doc == 0uLL || page == 0uLL || font == 0uLL || (utf8 == NULL && len > 0uLL)) return 0;
+    if (len > 65536uLL) len = 65536uLL;
+    unsigned short *w = (unsigned short *)malloc((size_t)(len * 2u + 2u) * sizeof(unsigned short));
+    if (w == NULL) return 0;
+    size_t units = bn_utf8_to_utf16(utf8, (size_t)len, w, (size_t)(len * 2u + 1u));
+    pthread_mutex_lock(&g_pdf_mu);
+    FPDF_PAGEOBJECT obj = FPDFPageObj_CreateTextObj(
+        (FPDF_DOCUMENT)(uintptr_t)doc, (FPDF_FONT)(uintptr_t)font, size);
+    int ok = 0;
+    if (obj != NULL && units > 0u) {
+        if (FPDFText_SetText(obj, (FPDF_WIDESTRING)w)) {
+            (void)FPDFPageObj_SetFillColor(obj, r, g, b, 255u);
+            (void)FPDFPageObj_Transform(obj, 1.0f, 0.0f, 0.0f, 1.0f, x, y);
+            ok = FPDFPage_InsertObject((FPDF_PAGE)(uintptr_t)page, obj) ? 1 : 0;
+        }
+        if (!ok) {
+            // PDFium owns the object only after insertion; release a failed one via page cleanup
+            // is not available here, so it is left for document teardown.
+        }
+    }
+    pthread_mutex_unlock(&g_pdf_mu);
+    free(w);
+    return ok;
 }
 
 uint64_t bn_pdf_page_new(uint64_t doc, int32_t index, float width, float height) {

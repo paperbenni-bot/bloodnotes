@@ -20,7 +20,7 @@ const TAP_SLOP_DP: f32 = 8.0;
 /// Marks scroll or zoom activity so the zoom pill becomes visible and its fade-out timer
 /// restarts. Suppressed while the entire chrome is hidden.
 pub fn note_zoom_activity(mut s: State) {
-    if s.screen != SCREEN_EDITOR || s.chrome_hidden { return }
+    if s.screen != Screen.Editor || s.chrome_hidden { return }
     let now = std.perf.now_ns()
     s.zoom_hint_visible = true
     s.zoom_hint_until_ns = now + ZOOM_HINT_SHOW_NS
@@ -32,7 +32,7 @@ pub fn note_zoom_activity(mut s: State) {
 
 /// Briefly reveals the page scrubber (used when a continuous notebook opens or chrome returns).
 pub fn show_side_hint(mut s: State) {
-    if s.screen != SCREEN_EDITOR || s.chrome_hidden { return }
+    if s.screen != Screen.Editor || s.chrome_hidden { return }
     if !is_continuous_layout(s) || layout_page_count(s) <= 1u64 { return }
     s.side_hint_visible = true
     s.side_hint_until_ns = std.perf.now_ns() + SIDE_HINT_SHOW_NS
@@ -96,7 +96,7 @@ pub fn toggle_chrome(mut s: State) {
 }
 
 fn is_finger_tap(s: State, t_ns: u64) -> bool {
-    if s.input.tool_kind != TOOLKIND_FINGER || s.input.gesture_moved { return false }
+    if s.input.tool_kind != PointerKind.Finger || s.input.gesture_moved { return false }
     if s.input.press_t_ns == 0u64 { return false }
     let up = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
     if up < s.input.press_t_ns { return false }
@@ -135,6 +135,10 @@ fn commit_pending(mut s: State) {
 }
 
 pub fn reset_history(mut s: State) {
+    s.text.active = false
+    s.text.is_new = true
+    s.text.index = 0u64
+    s.text.draft = ""
     s.content_rev += 1u64
     note_ink_structural(mut s)
     s.history.undo.clear()
@@ -142,7 +146,7 @@ pub fn reset_history(mut s: State) {
     s.input.pending_valid = false
     s.input.pending_page = Page {}
     s.input.current = Stroke {}
-    s.input.gesture = GESTURE_NONE
+    s.input.gesture = Gesture.Idle
     clear_selection(mut s)
 }
 
@@ -236,14 +240,14 @@ fn finish_stroke(mut s: State) {
 }
 
 fn undo_redo_ready(s: State) -> bool {
-    s.input.gesture == GESTURE_NONE
+    s.input.gesture == Gesture.Idle
 }
 
 pub fn create_notebook(mut s: State, template: u8) {
     stop_fling_for_touch(mut s)
     let t = std.num.min<u64>(template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
     let id = add_notebook(mut s.doc, t, std.perf.now_ns())
-    if s.view.page_layout_auto { s.view.page_layout = PAGE_LAYOUT_SINGLE }
+    if s.view.page_layout_auto { s.view.page_layout = PageLayout.Single }
     s.open_id = id
     s.page_ix = 0u64
     s.doc.last_open = id
@@ -255,12 +259,12 @@ pub fn create_notebook(mut s: State, template: u8) {
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
     s.finger_tip_visible = false
-    s.screen = SCREEN_EDITOR
+    s.screen = Screen.Editor
     if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(ni_f) {
         let _ = ni_f
         if notebook_index(s.doc, id) is .Some(nbi) { s.doc.notebooks[nbi].folder = s.home_folder }
     }
-    s.overlay = OVERLAY_NONE
+    s.overlay = Overlay.Closed
     s.pages_open = false
     s.host.save_id = id
     mark_dirty(mut s)
@@ -271,10 +275,10 @@ pub fn open_notebook(mut s: State, id: u64) {
     if notebook_index(s.doc, id) is .Some(ni) {
         let nb = s.doc.notebooks[ni]
         if nb.layout <= 2u8 {
-            s.view.page_layout = nb.layout
+            s.view.page_layout = page_layout_from_code(nb.layout)
         } else if s.view.page_layout_auto {
             // PDFs open as a continuous vertical stack by default; paper notes stay single.
-            s.view.page_layout = if nb.pdf_pages > 0u32 { PAGE_LAYOUT_VERTICAL } else { PAGE_LAYOUT_SINGLE }
+            s.view.page_layout = if nb.pdf_pages > 0u32 { PageLayout.Vertical } else { PageLayout.Single }
         }
         s.open_id = id
         s.page_ix = 0u64
@@ -288,16 +292,18 @@ pub fn open_notebook(mut s: State, id: u64) {
         s.side_hint_until_ns = 0u64
         s.finger_tip_visible = false
         s.pages_open = false
-        s.overlay = OVERLAY_NONE
-        s.screen = SCREEN_EDITOR
+        s.overlay = Overlay.Closed
+        s.search.open = false
+        s.screen = Screen.Editor
+        refresh_search(mut s)
         show_side_hint(mut s)
     }
 }
 
 pub fn go_back(mut s: State) {
-    if s.screen == SCREEN_HOME {
-        if s.overlay != OVERLAY_NONE {
-            s.overlay = OVERLAY_NONE
+    if s.screen == Screen.Home {
+        if s.overlay != Overlay.Closed {
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
             return
         }
@@ -306,10 +312,21 @@ pub fn go_back(mut s: State) {
             s.search_text = ""
             return
         }
-    } else if s.screen == SCREEN_EDITOR {
-        if s.overlay != OVERLAY_NONE {
-            s.overlay = OVERLAY_NONE
+    } else if s.screen == Screen.Editor {
+        if s.overlay != Overlay.Closed {
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
+            return
+        }
+        if s.text.active {
+            finish_text_edit(mut s, true)
+            return
+        }
+        if s.search.open {
+            s.search.open = false
+            s.search_text = ""
+            refresh_search(mut s)
+            s.content_rev += 1u64
             return
         }
         if s.pages_open {
@@ -323,9 +340,9 @@ pub fn go_back(mut s: State) {
         }
     }
     stop_fling_for_touch(mut s)
-    if s.screen == SCREEN_EDITOR {
-        if s.input.gesture == GESTURE_DRAW { s.input.current = Stroke {} }
-        s.input.gesture = GESTURE_NONE
+    if s.screen == Screen.Editor {
+        if s.input.gesture == Gesture.Draw { s.input.current = Stroke {} }
+        s.input.gesture = Gesture.Idle
         s.input.pending_valid = false
         s.page_ix = 0u64
         s.open_id = 0u64
@@ -338,13 +355,14 @@ pub fn go_back(mut s: State) {
         s.side_hint_until_ns = 0u64
         s.finger_tip_visible = false
         s.pages_open = false
-        s.overlay = OVERLAY_NONE
+        s.overlay = Overlay.Closed
         s.input.scroll_drag_active = false
         s.input.pan_gesture_active = false
         s.input.zoom_gesture_active = false
-        s.screen = SCREEN_HOME
-    } else if s.screen == SCREEN_TEMPLATES {
-        s.screen = SCREEN_HOME
+        s.screen = Screen.Home
+        refresh_search(mut s)
+    } else if s.screen == Screen.Templates {
+        s.screen = Screen.Home
     }
 }
 
@@ -352,7 +370,7 @@ pub fn go_back(mut s: State) {
 pub fn agent_stroke(mut s: State, xs: [f32]) {
     if xs.len() < 2u64 || s.page_slot() is .None { return }
     snapshot_page(mut s)
-    s.input.gesture = GESTURE_DRAW
+    s.input.gesture = Gesture.Draw
     s.input.current = Stroke {
         tool: s.tool
         color: s.current_tool_color()
@@ -369,7 +387,7 @@ pub fn agent_stroke(mut s: State, xs: [f32]) {
         i += 3u64
     }
     finish_stroke(mut s)
-    s.input.gesture = GESTURE_NONE
+    s.input.gesture = Gesture.Idle
 }
 
 /// Rectangle-selects strokes between two normalized page corners for agent scripts.
@@ -381,7 +399,7 @@ pub fn agent_select_rect(mut s: State, xs: [f32]) {
     let y0 = std.num.clamp<f32>(xs[1] * ph, 0.0, ph)
     let x1 = std.num.clamp<f32>(xs[2] * pw, 0.0, pw)
     let y1 = std.num.clamp<f32>(xs[3] * ph, 0.0, ph)
-    fire(mut s, Msg.Press { mode: GESTURE_SELECT, x: x0, y: y0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: x0, y: y0, p: 0.55, t_ns: 1_000_000u64 })
     fire(mut s, Msg.Move { x: x1, y: y1, p: 0.55, t_ns: 2_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
 }
@@ -394,7 +412,7 @@ pub fn agent_select_lasso(mut s: State, xs: [f32]) {
     let n = xs.len() / 2u64
     let x0 = std.num.clamp<f32>(xs[0] * pw, 0.0, pw)
     let y0 = std.num.clamp<f32>(xs[1] * ph, 0.0, ph)
-    fire(mut s, Msg.Press { mode: GESTURE_SELECT, x: x0, y: y0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: x0, y: y0, p: 0.55, t_ns: 1_000_000u64 })
     let k = 1u64
     while k < n {
         let x = std.num.clamp<f32>(xs[k * 2u64] * pw, 0.0, pw)
@@ -421,7 +439,7 @@ pub fn agent_shape(mut s: State, xs: [f32]) {
         return
     }
     finish_stroke(mut s)
-    s.input.gesture = GESTURE_NONE
+    s.input.gesture = Gesture.Idle
 }
 
 /// Erases at a normalized page coordinate for agent scripts.
@@ -438,8 +456,38 @@ pub fn fire(mut s: State, move msg: Msg) {
     let _ = on(mut s, move msg, ui.Cmds.new<Msg>())
 }
 
+/// Host reports stylus barrel-button state changes. While held, a drawing stroke in progress
+/// is abandoned and converted into an eraser gesture at the current point; new touches are
+/// routed as erasers by the editor input mapping until the button is released.
+pub fn set_stylus_button(mut s: State, down: bool) {
+    if s.input.stylus_button_down == down { return }
+    s.input.stylus_button_down = down
+    if down && s.screen == Screen.Editor {
+        if s.input.gesture == Gesture.Draw || s.input.gesture == Gesture.Shape {
+            let x = if s.input.current.points.len() > 0u64 {
+                let p = s.input.current.points[s.input.current.points.len() - 1u64]
+                p.x
+            } else { s.input.press_x }
+            let y = if s.input.current.points.len() > 0u64 {
+                let p = s.input.current.points[s.input.current.points.len() - 1u64]
+                p.y
+            } else { s.input.press_y }
+            s.input.current = Stroke {}
+            s.input.pending_valid = false
+            s.input.pending_page = Page {}
+            if s.page_slot() is .Some(_) {
+                snapshot_page(mut s)
+                s.input.gesture = Gesture.Erase
+                if s.input.tool_kind != PointerKind.Finger { erase_at(mut s, x, y) }
+            } else {
+                s.input.gesture = Gesture.Idle
+            }
+        }
+    }
+}
+
 /// Shared press handling for Msg.Press and Msg.PressAt.
-fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, t_ns: u64) {
+fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -> bool {
     s.input.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
     s.input.press_x = x
     s.input.press_y = y
@@ -447,8 +495,14 @@ fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, t_ns: u64) {
     s.input.gesture_moved = false
     s.input.scroll_drag_active = false
     stop_fling_for_touch(mut s)
-    if mode == GESTURE_PAN {
-        s.input.gesture = GESTURE_PAN
+    if mode == Gesture.Text {
+        s.input.gesture = Gesture.Idle
+        s.input.pan_gesture_active = false
+        return open_text_at(mut s, x, y)
+    }
+    if s.text.active { finish_text_edit(mut s, true) }
+    if mode == Gesture.Pan {
+        s.input.gesture = Gesture.Pan
         s.input.gesture_slop = TAP_SLOP_DP
         s.input.pan_gesture_active = true
         s.input.pan_last_x = x
@@ -456,53 +510,54 @@ fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, t_ns: u64) {
         s.input.gesture_accum_y = 0.0
         s.input.pan_samples.clear()
         pan_record(mut s, t_ns)
-        return
+        return false
     }
     let pg = editor_page_geom(s, canvas_area_w(s), canvas_area_h(s))
     s.input.gesture_slop = TAP_SLOP_DP / std.num.max<f32>(pg.scale, 0.05)
     s.input.pan_gesture_active = false
-    if s.page_slot() is .None { return }
-    if mode == GESTURE_DRAW {
+    if s.page_slot() is .None { return false }
+    if mode == Gesture.Draw {
         snapshot_page(mut s)
-        s.input.gesture = GESTURE_DRAW
+        s.input.gesture = Gesture.Draw
         s.input.current = Stroke {
             tool: s.tool
             color: s.current_tool_color()
             size: s.tool_size()
             points: [Pt { x, y, p: s.input.pressure }]
         }
-    } else if mode == GESTURE_ERASE {
+    } else if mode == Gesture.Erase {
         snapshot_page(mut s)
-        s.input.gesture = GESTURE_ERASE
+        s.input.gesture = Gesture.Erase
         // A finger eraser waits for movement past the tap slop so a still finger tap can
         // toggle chrome without deleting a stroke; stylus/mouse erasers erase immediately.
-        if s.input.tool_kind != TOOLKIND_FINGER { erase_at(mut s, x, y) }
-    } else if mode == GESTURE_SHAPE {
+        if s.input.tool_kind != PointerKind.Finger { erase_at(mut s, x, y) }
+    } else if mode == Gesture.Shape {
         snapshot_page(mut s)
-        s.input.gesture = GESTURE_SHAPE
+        s.input.gesture = Gesture.Shape
         s.input.current = Stroke { tool: TOOL_PEN, color: s.pen_color, size: s.tool_size(), points: [] }
         s.input.last_x = x
         s.input.last_y = y
-    } else if mode == GESTURE_SELECT {
+    } else if mode == Gesture.Select {
         if is_select_tool(s.tool) {
             if s.input.selection.len() > 0u64 && selection_contains_point(s, x, y) {
                 snapshot_page(mut s)
-                s.input.gesture = GESTURE_MOVE_SELECTION
+                s.input.gesture = Gesture.MoveSelection
                 s.input.move_changed = false
                 s.input.last_x = x
                 s.input.last_y = y
-                return
+                return false
             }
             clear_selection(mut s)
-            s.input.gesture = GESTURE_SELECT
+            s.input.gesture = Gesture.Select
             s.input.last_x = x
             s.input.last_y = y
             if s.tool == TOOL_LASSO {
                 s.input.select_path.push(Pt { x, y, p: 0.55 })
             }
-            return
+            return false
         }
     }
+    false
 }
 
 /// Restores selected strokes from the pre-drag snapshot translated by the clamped delta, so
@@ -555,38 +610,38 @@ fn apply_selection_move(mut s: State, raw_dx: f32, raw_dy: f32) {
 }
 
 fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
-    if s.input.gesture == GESTURE_DRAW {
+    if s.input.gesture == Gesture.Draw {
         if is_finger_tap(s, t_ns) {
             // A finger single-tap in draw mode toggles chrome instead of leaving a dot.
             s.input.current = Stroke {}
             s.input.pending_valid = false
             s.input.pending_page = Page {}
-            s.input.gesture = GESTURE_NONE
+            s.input.gesture = Gesture.Idle
             toggle_chrome(mut s)
             return false
         }
         finish_stroke(mut s)
-        s.input.gesture = GESTURE_NONE
+        s.input.gesture = Gesture.Idle
         return false
     }
-    if s.input.gesture == GESTURE_ERASE {
+    if s.input.gesture == Gesture.Erase {
         if s.input.pending_valid {
             s.input.pending_valid = false
             s.input.pending_page = Page {}
         }
-        s.input.gesture = GESTURE_NONE
+        s.input.gesture = Gesture.Idle
         if is_finger_tap(s, t_ns) {
             toggle_chrome(mut s)
             return false
         }
         return false
     }
-    if s.input.gesture == GESTURE_SHAPE {
+    if s.input.gesture == Gesture.Shape {
         if is_finger_tap(s, t_ns) {
             s.input.current = Stroke {}
             s.input.pending_valid = false
             s.input.pending_page = Page {}
-            s.input.gesture = GESTURE_NONE
+            s.input.gesture = Gesture.Idle
             toggle_chrome(mut s)
             return false
         }
@@ -597,10 +652,10 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
             s.input.pending_valid = false
             s.input.pending_page = Page {}
         }
-        s.input.gesture = GESTURE_NONE
+        s.input.gesture = Gesture.Idle
         return false
     }
-    if s.input.gesture == GESTURE_SELECT {
+    if s.input.gesture == Gesture.Select {
         let moved = s.input.gesture_moved
         if s.page_slot() is .Some((ni, pi)) {
             let page = s.doc.notebooks[ni].pages[pi].clone()
@@ -621,10 +676,10 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
             }
         }
         s.input.select_path.clear()
-        s.input.gesture = GESTURE_NONE
+        s.input.gesture = Gesture.Idle
         return false
     }
-    if s.input.gesture == GESTURE_MOVE_SELECTION {
+    if s.input.gesture == Gesture.MoveSelection {
         if s.input.pending_valid {
             if s.input.move_changed {
                 commit_pending(mut s)
@@ -634,11 +689,11 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
             }
         }
         s.input.move_changed = false
-        s.input.gesture = GESTURE_NONE
+        s.input.gesture = Gesture.Idle
         return false
     }
-    if s.input.gesture == GESTURE_PAN {
-        s.input.gesture = GESTURE_NONE
+    if s.input.gesture == Gesture.Pan {
+        s.input.gesture = Gesture.Idle
         if is_finger_tap(s, t_ns) {
             // A finger single-tap in scroll mode toggles the entire UI chrome.
             s.input.pan_gesture_active = false
@@ -653,7 +708,7 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
         sync_active_page(mut s)
         return false
     }
-    s.input.gesture = GESTURE_NONE
+    s.input.gesture = Gesture.Idle
     false
 }
 
@@ -661,7 +716,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     match move msg {
         .NewNotebook => {
             s.plus_menu_open = false
-            if s.screen == SCREEN_HOME { s.screen = SCREEN_TEMPLATES }
+            if s.screen == Screen.Home { s.screen = Screen.Templates }
         }
         .CreateNotebook(template) => {
             create_notebook(mut s, template)
@@ -675,7 +730,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             go_back(mut s)
         }
         .SetTool(tool) => {
-            if tool <= TOOL_MAX && s.input.gesture == GESTURE_NONE {
+            if tool <= TOOL_MAX && s.input.gesture == Gesture.Idle {
+                if s.text.active && tool != TOOL_TEXT { finish_text_edit(mut s, true) }
                 if tool != s.tool {
                     if !(is_select_tool(tool) && is_select_tool(s.tool)) {
                         clear_selection(mut s)
@@ -688,14 +744,14 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .ToggleFingerDraw => {
             s.finger_tip_visible = false
-            if s.input.gesture == GESTURE_NONE { s.finger_draw = !s.finger_draw }
+            if s.input.gesture == Gesture.Idle { s.finger_draw = !s.finger_draw }
         }
         .FingerModePress => {
             if !s.chrome_hidden { s.finger_tip_visible = true }
         }
         .FingerModeRelease { moved } => {
             s.finger_tip_visible = false
-            if !moved && s.input.gesture == GESTURE_NONE {
+            if !moved && s.input.gesture == Gesture.Idle {
                 s.finger_draw = !s.finger_draw
             }
         }
@@ -707,15 +763,30 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.hl_color = palette_color(TOOL_HIGHLIGHT, ix)
             } else {
                 s.pen_color = palette_color(TOOL_PEN, ix)
+                if s.text.active { s.text.color = s.pen_color }
             }
         }
         .SetSize(ix) => {
-            if s.input.gesture == GESTURE_NONE {
+            if s.input.gesture == Gesture.Idle {
                 s.size_ix = std.num.min<u64>(ix.to_u64(), 2u64).to_u8()
+                if s.text.active { s.text.size = text_size_for_ix(s.size_ix) }
             }
+        }
+        .SetTextDraft(text) => {
+            set_text_draft(mut s, text)
+        }
+        .CommitText => {
+            finish_text_edit(mut s, true)
+        }
+        .CancelText => {
+            finish_text_edit(mut s, false)
+        }
+        .DeleteText => {
+            delete_text_edit(mut s)
         }
         .Undo => {
             if !undo_redo_ready(s) { return move cmds }
+            if s.text.active { finish_text_edit(mut s, true) }
             let .Some((ni, pi)) = s.page_slot() else { return move cmds }
             if s.history.undo.len() == 0u64 { return move cmds }
             clear_selection(mut s)
@@ -730,6 +801,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Redo => {
             if !undo_redo_ready(s) { return move cmds }
+            if s.text.active { finish_text_edit(mut s, true) }
             let .Some((ni, pi)) = s.page_slot() else { return move cmds }
             if s.history.redo.len() == 0u64 { return move cmds }
             clear_selection(mut s)
@@ -744,17 +816,17 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             mark_dirty(mut s)
         }
         .ZoomIn => {
-            if s.input.gesture == GESTURE_NONE {
+            if s.input.gesture == Gesture.Idle {
                 gesture_zoom(mut s, 1.25)
             }
         }
         .ZoomOut => {
-            if s.input.gesture == GESTURE_NONE {
+            if s.input.gesture == Gesture.Idle {
                 gesture_zoom(mut s, 0.8)
             }
         }
         .ZoomReset => {
-            if s.input.gesture == GESTURE_NONE {
+            if s.input.gesture == Gesture.Idle {
                 stop_fling_for_touch(mut s)
                 let old_zoom = s.view.zoom
                 let old_x = s.view.pan_x
@@ -775,7 +847,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .PrevPage => {
-            if s.input.gesture == GESTURE_NONE && s.page_ix > 0u64 {
+            if s.text.active { finish_text_edit(mut s, true) }
+            if s.input.gesture == Gesture.Idle && s.page_ix > 0u64 {
                 stop_fling_for_touch(mut s)
                 if is_continuous_layout(s) {
                     scroll_to_page(mut s, s.page_ix - 1u64)
@@ -788,7 +861,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .NextPage => {
-            if s.input.gesture == GESTURE_NONE {
+            if s.text.active { finish_text_edit(mut s, true) }
+            if s.input.gesture == Gesture.Idle {
                 stop_fling_for_touch(mut s)
                 if s.page_slot() is .Some((ni, _)) {
                     if s.page_ix + 1u64 < s.doc.notebooks[ni].pages.len() {
@@ -805,7 +879,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .AddPage => {
-            if s.input.gesture == GESTURE_NONE {
+            if s.text.active { finish_text_edit(mut s, true) }
+            if s.input.gesture == Gesture.Idle {
                 stop_fling_for_touch(mut s)
                 if s.page_slot() is .Some((ni, pi)) {
                     let at = add_page(mut s.doc.notebooks[ni], pi, std.perf.now_ns())
@@ -822,32 +897,37 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .Press { mode, x, y, p, t_ns } => {
-            start_press(mut s, mode, x, y, p, t_ns)
+            if start_press(mut s, mode, x, y, p, t_ns) {
+                cmds.focus(ui.key("editor_root").child("text_wrap").child("text_panel").child("text_field"))
+            }
         }
         .PressAt { page, mode, x, y, p, t_ns } => {
             // Touch-down on another visible page in continuous layout: make that page active
             // and start drawing/erasing there in the same gesture.
             stop_fling_for_touch(mut s)
+            if s.text.active { finish_text_edit(mut s, true) }
             let n = layout_page_count(s)
             if page < n && page != s.page_ix {
-                if s.input.gesture == GESTURE_NONE {
+                if s.input.gesture == Gesture.Idle {
                     s.page_ix = page
                     reset_history(mut s)
                 }
             }
-            start_press(mut s, mode, x, y, p, t_ns)
+            if start_press(mut s, mode, x, y, p, t_ns) {
+                cmds.focus(ui.key("editor_root").child("text_wrap").child("text_panel").child("text_field"))
+            }
         }
         .Move { x, y, p, t_ns } => {
             s.input.last_x = x
             s.input.last_y = y
-            if s.input.gesture == GESTURE_DRAW {
+            if s.input.gesture == Gesture.Draw {
                 s.input.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
                 append_point(mut s, x, y, s.input.pressure)
                 track_gesture_move(mut s, x, y)
-            } else if s.input.gesture == GESTURE_SHAPE {
+            } else if s.input.gesture == Gesture.Shape {
                 s.input.current = shape_stroke(s, s.input.press_x, s.input.press_y, x, y)
                 track_gesture_move(mut s, x, y)
-            } else if s.input.gesture == GESTURE_SELECT {
+            } else if s.input.gesture == Gesture.Select {
                 track_gesture_move(mut s, x, y)
                 if s.tool == TOOL_LASSO {
                     let add = s.input.select_path.len() == 0u64
@@ -863,15 +943,15 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                         s.input.select_path.push(Pt { x, y, p: 0.55 })
                     }
                 }
-            } else if s.input.gesture == GESTURE_MOVE_SELECTION {
+            } else if s.input.gesture == Gesture.MoveSelection {
                 track_gesture_move(mut s, x, y)
                 apply_selection_move(mut s, x - s.input.press_x, y - s.input.press_y)
-            } else if s.input.gesture == GESTURE_ERASE {
+            } else if s.input.gesture == Gesture.Erase {
                 track_gesture_move(mut s, x, y)
-                if s.input.tool_kind != TOOLKIND_FINGER || s.input.gesture_moved {
+                if s.input.tool_kind != PointerKind.Finger || s.input.gesture_moved {
                     erase_at(mut s, x, y)
                 }
-            } else if s.input.gesture == GESTURE_PAN {
+            } else if s.input.gesture == Gesture.Pan {
                 let old_x = s.view.pan_x
                 let old_y = s.view.pan_y
                 s.view.pan_x += x - s.input.pan_last_x
@@ -903,15 +983,19 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.input.tile_tick_pending = false
         }
         .ScrollDrag { ratio } => {
-            if s.screen == SCREEN_EDITOR && is_continuous_layout(s) {
+            if s.screen == Screen.Editor && is_continuous_layout(s) {
+                if s.text.active { finish_text_edit(mut s, true) }
                 stop_fling_for_touch(mut s)
                 s.input.zoom_gesture_active = false
                 s.input.pan_gesture_active = true
-                s.input.gesture = GESTURE_NONE
+                s.input.gesture = Gesture.Idle
                 s.input.scroll_drag_active = true
                 let old_x = s.view.pan_x
                 let old_y = s.view.pan_y
                 scroll_to_ratio(mut s, ratio)
+                // Keep the page indicator live while scrubbing (sync_active_page only resets
+                // per-page undo/selection when the active page actually changes).
+                sync_active_page(mut s)
                 if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
                 s.side_hint_visible = true
                 s.side_hint_until_ns = std.perf.now_ns() + SIDE_HINT_SHOW_NS
@@ -939,17 +1023,17 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.input.zoom_gesture_active = false
                 sync_active_page(mut s)
             }
-            if s.input.gesture == GESTURE_DRAW {
+            if s.input.gesture == Gesture.Draw {
                 s.input.current = Stroke {}
                 s.input.pending_valid = false
                 s.input.pending_page = Page {}
-            } else if s.input.gesture == GESTURE_SHAPE {
+            } else if s.input.gesture == Gesture.Shape {
                 s.input.current = Stroke {}
                 s.input.pending_valid = false
                 s.input.pending_page = Page {}
-            } else if s.input.gesture == GESTURE_SELECT {
+            } else if s.input.gesture == Gesture.Select {
                 s.input.select_path.clear()
-            } else if s.input.gesture == GESTURE_MOVE_SELECTION {
+            } else if s.input.gesture == Gesture.MoveSelection {
                 if s.input.pending_valid {
                     if s.page_slot() is .Some((ni, pi)) {
                         s.doc.notebooks[ni].pages[pi] = s.input.pending_page.clone()
@@ -961,24 +1045,23 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     s.input.pending_page = Page {}
                 }
                 s.input.move_changed = false
-            } else if s.input.gesture == GESTURE_ERASE && s.input.pending_valid {
+            } else if s.input.gesture == Gesture.Erase && s.input.pending_valid {
                 s.input.pending_valid = false
                 s.input.pending_page = Page {}
-            } else if s.input.gesture == GESTURE_PAN {
+            } else if s.input.gesture == Gesture.Pan {
                 stop_fling_for_touch(mut s)
                 s.input.pan_gesture_active = false
                 sync_active_page(mut s)
             }
-            s.input.gesture = GESTURE_NONE
+            s.input.gesture = Gesture.Idle
         }
         .SetLayout(layout) => {
-            if s.input.gesture == GESTURE_NONE {
+            if s.input.gesture == Gesture.Idle {
                 stop_fling_for_touch(mut s)
-                let l = std.num.min<u64>(layout.to_u64(), 2u64).to_u8()
-                s.view.page_layout = l
+                s.view.page_layout = layout
                 s.view.page_layout_auto = false
                 if s.page_slot() is .Some((ni, _)) {
-                    s.doc.notebooks[ni].layout = l
+                    s.doc.notebooks[ni].layout = page_layout_code(layout)
                     mark_dirty(mut s)
                 }
                 if is_continuous_layout(s) {
@@ -994,15 +1077,40 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .CycleLayout => {
-            if s.input.gesture == GESTURE_NONE {
-                let next = if s.view.page_layout == PAGE_LAYOUT_SINGLE { PAGE_LAYOUT_VERTICAL }
-                    else if s.view.page_layout == PAGE_LAYOUT_VERTICAL { PAGE_LAYOUT_HORIZONTAL }
-                    else { PAGE_LAYOUT_SINGLE }
+            if s.input.gesture == Gesture.Idle {
+                let next = if s.view.page_layout == PageLayout.Single { PageLayout.Vertical }
+                    else if s.view.page_layout == PageLayout.Vertical { PageLayout.Horizontal }
+                    else { PageLayout.Single }
                 let _ = on(mut s, Msg.SetLayout(next), ui.Cmds.new<Msg>())
             }
         }
         .SetSearchText(text) => {
-            s.search_text = text.clone()
+            set_search_text(mut s, text)
+        }
+        .OpenSearch => {
+            if s.screen == Screen.Editor {
+                if s.text.active { finish_text_edit(mut s, true) }
+                s.search.open = true
+                s.search_text = ""
+                refresh_search(mut s)
+                s.content_rev += 1u64
+                cmds.focus(ui.key("editor_root").child("search_wrap").child("search_panel").child("search_row").child("search_field"))
+            }
+        }
+        .CloseSearch => {
+            if s.search.open {
+                s.search.open = false
+                s.search_text = ""
+                refresh_search(mut s)
+                s.content_rev += 1u64
+            }
+        }
+        .OpenSearchHit(nb_id, page_ix) => {
+            open_search_hit(mut s, nb_id, page_ix)
+            s.content_rev += 1u64
+        }
+        .SearchIndexTick => {
+            s.search.tick_pending = false
         }
         .SetDialogText(text) => {
             s.overlay_text = text.clone()
@@ -1011,59 +1119,73 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if id == 0u64 || folder_index(s.doc, id) is .Some(_) {
                 s.home_folder = id
                 s.search_text = ""
-                s.overlay = OVERLAY_NONE
+                s.overlay = Overlay.Closed
                 s.plus_menu_open = false
             }
         }
         .LeaveFolder => {
             s.home_folder = folder_parent(s.doc, s.home_folder)
             s.search_text = ""
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
         }
         .OpenSettings => {
-            s.overlay = OVERLAY_SETTINGS
+            s.overlay = Overlay.Settings
             s.overlay_id = 0u64
             s.plus_menu_open = false
         }
         .CloseOverlay => {
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
         }
         .OpenNoteMenu(id) => {
             if notebook_index(s.doc, id) is .Some(_) {
-                s.overlay = OVERLAY_NOTE_MENU
+                s.overlay = Overlay.NoteMenu
                 s.overlay_id = id
                 s.plus_menu_open = false
             }
         }
         .OpenFolderMenu(id) => {
             if folder_index(s.doc, id) is .Some(_) {
-                s.overlay = OVERLAY_FOLDER_MENU
+                s.overlay = Overlay.FolderMenu
                 s.overlay_id = id
                 s.plus_menu_open = false
             }
         }
         .OpenRenameNote(id) => {
             if notebook_index(s.doc, id) is .Some(ni) {
-                s.overlay = OVERLAY_RENAME_NOTE
+                s.overlay = Overlay.RenameNote
                 s.overlay_id = id
                 s.overlay_text = s.doc.notebooks[ni].title.clone()
             }
         }
         .OpenMoveNote(id) => {
             if notebook_index(s.doc, id) is .Some(_) {
-                s.overlay = OVERLAY_MOVE_NOTE
+                s.overlay = Overlay.MoveNote
                 s.overlay_id = id
             }
         }
         .OpenDeleteNote(id) => {
             if notebook_index(s.doc, id) is .Some(_) {
-                s.overlay = OVERLAY_DELETE_NOTE
+                s.overlay = Overlay.DeleteNote
                 s.overlay_id = id
             }
         }
+        .OpenMoveFolder(id) => {
+            if folder_index(s.doc, id) is .Some(_) {
+                s.overlay = Overlay.MoveFolder
+                s.overlay_id = id
+                s.plus_menu_open = false
+            }
+        }
+        .MoveFolderTo(parent) => {
+            if move_folder(mut s.doc, s.overlay_id, parent) {
+                s.host.library_dirty = true
+            }
+            s.overlay = Overlay.Closed
+            s.overlay_id = 0u64
+        }
         .OpenNewFolder => {
-            s.overlay = OVERLAY_NEW_FOLDER
+            s.overlay = Overlay.NewFolder
             s.overlay_id = 0u64
             s.overlay_text = "New folder"
             s.overlay_color = s.doc.folders.len() % 6u64
@@ -1071,7 +1193,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .OpenRenameFolder(id) => {
             if folder_index(s.doc, id) is .Some(fi) {
-                s.overlay = OVERLAY_RENAME_FOLDER
+                s.overlay = Overlay.RenameFolder
                 s.overlay_id = id
                 s.overlay_text = s.doc.folders[fi].name.clone()
                 s.overlay_color = s.doc.folders[fi].color.to_u64() % 6u64
@@ -1079,7 +1201,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .OpenDeleteFolder(id) => {
             if folder_index(s.doc, id) is .Some(_) {
-                s.overlay = OVERLAY_DELETE_FOLDER
+                s.overlay = Overlay.DeleteFolder
                 s.overlay_id = id
             }
         }
@@ -1091,7 +1213,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let name = if raw.len() > 0u64 { raw.clone() } else { "New folder" }
             let parent = if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(_) { s.home_folder } else { 0u64 }
             let _ = add_folder_at(mut s.doc, name, s.overlay_color.to_u32(), parent)
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
             s.host.library_dirty = true
         }
@@ -1102,7 +1224,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.doc.folders[fi].color = s.overlay_color.to_u32()
                 s.host.library_dirty = true
             }
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
         }
         .ConfirmDeleteFolder => {
@@ -1110,7 +1232,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.host.library_dirty = true
                 if s.home_folder == s.overlay_id { s.home_folder = 0u64 }
             }
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
         }
         .SaveNoteTitle => {
@@ -1121,7 +1243,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
                 mark_dirty(mut s)
             }
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
         }
         .MoveNoteTo(folder) => {
@@ -1131,7 +1253,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     s.host.library_dirty = true
                 }
             }
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
         }
         .ConfirmDeleteNote => {
@@ -1147,7 +1269,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 if s.open_id == nid {
                     s.open_id = 0u64
                     s.page_ix = 0u64
-                    s.screen = SCREEN_HOME
+                    s.screen = Screen.Home
                 }
                 if s.doc.last_open == nid { s.doc.last_open = 0u64 }
                 if s.host.save_id == nid {
@@ -1156,27 +1278,29 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     s.host.dirty = false
                 }
             }
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
         }
         .OpenPageManager => {
-            if s.screen == SCREEN_EDITOR && s.page_slot() is .Some(_) {
+            if s.screen == Screen.Editor && s.page_slot() is .Some(_) {
+                if s.text.active { finish_text_edit(mut s, true) }
                 s.pages_open = true
-                s.overlay = OVERLAY_NONE
+                s.overlay = Overlay.Closed
                 s.overlay_id = 0u64
                 prime_page_manager_scroll(mut s)
             }
         }
         .GoToPage(ix) => {
+            if s.text.active { finish_text_edit(mut s, true) }
             if s.page_slot() is .Some((ni, _)) {
-                if s.input.gesture == GESTURE_NONE && ix < s.doc.notebooks[ni].pages.len() {
+                if s.input.gesture == Gesture.Idle && ix < s.doc.notebooks[ni].pages.len() {
                     stop_fling_for_touch(mut s)
                     if is_continuous_layout(s) { scroll_to_page(mut s, ix) }
                     else { s.page_ix = ix; reset_view(mut s) }
                     reset_history(mut s)
                     s.pages_open = false
                     reset_page_scroll(mut s)
-                    s.overlay = OVERLAY_NONE
+                    s.overlay = Overlay.Closed
                     note_zoom_activity(mut s)
                 }
             }
@@ -1184,8 +1308,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ClosePageManager => {
             s.pages_open = false
             reset_page_scroll(mut s)
-            if s.overlay == OVERLAY_RENAME_PAGE || s.overlay == OVERLAY_DELETE_PAGE {
-                s.overlay = OVERLAY_NONE
+            if s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage {
+                s.overlay = Overlay.Closed
                 s.overlay_id = 0u64
             }
         }
@@ -1205,7 +1329,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if page_scroll_fling_active(s) { schedule_page_scroll_tick(mut s, mut cmds) }
         }
         .DeleteSelection => {
-            if s.input.gesture == GESTURE_NONE && s.input.selection.len() > 0u64 {
+            if s.input.gesture == Gesture.Idle && s.input.selection.len() > 0u64 {
                 if s.page_slot() is .Some((ni, pi)) {
                     let page = s.doc.notebooks[ni].pages[pi]
                     if s.input.selection.len() > 0u64 {
@@ -1233,7 +1357,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 if !s.doc.notebooks[ni].pages[ix].loaded {
                     s.host.load_page_ix_plus1 = ix + 1u64
                 } else {
-                    s.overlay = OVERLAY_RENAME_PAGE
+                    s.overlay = Overlay.RenamePage
                     s.overlay_id = ix
                     s.overlay_text = s.doc.notebooks[ni].pages[ix].title.clone()
                 }
@@ -1242,7 +1366,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .OpenDeletePage(ix) => {
             if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
                 if s.doc.notebooks[ni].pages.len() > 1u64 {
-                    s.overlay = OVERLAY_DELETE_PAGE
+                    s.overlay = Overlay.DeletePage
                     s.overlay_id = ix
                 } else {
                     set_notice(mut s, "A notebook needs at least one page.")
@@ -1259,7 +1383,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     mark_dirty(mut s)
                 }
             }
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
         }
         .ConfirmDeletePage => {
@@ -1287,11 +1411,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 }
             }
             s.host.pending_delete_confirm = false
-            s.overlay = OVERLAY_NONE
+            s.overlay = Overlay.Closed
             s.overlay_id = 0u64
         }
         .DismissUpdate => {
-            s.update.stage = UPDATE_NONE
+            s.update.stage = UpdateStage.Idle
             s.update.tag = ""
             s.update.dismissed = true
         }
@@ -1322,15 +1446,16 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.embed_pdf_import = !s.embed_pdf_import
         }
         .ExportPdf => {
-            if s.input.gesture == GESTURE_NONE { s.host.export_requested = true }
+            if s.text.active { finish_text_edit(mut s, true) }
+            if s.input.gesture == Gesture.Idle { s.host.export_requested = true }
         }
         .DismissNotice => {
             s.host.notice = ""
         }
         .CheckUpdate => {
             s.update.dismissed = false
-            if s.update.stage == UPDATE_NONE || s.update.stage == UPDATE_FAILED || s.update.stage == UPDATE_UP_TO_DATE {
-                s.update.stage = UPDATE_CHECKING
+            if s.update.stage == UpdateStage.Idle || s.update.stage == UpdateStage.Failed || s.update.stage == UpdateStage.UpToDate {
+                s.update.stage = UpdateStage.Checking
                 s.update.tag = ""
             }
             s.update.check_requested = true

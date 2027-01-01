@@ -2,52 +2,69 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.12.0"
+pub const APP_VERSION: str = "0.13.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
-pub const SCREEN_HOME: u64 = 0u64
-pub const SCREEN_TEMPLATES: u64 = 1u64
-pub const SCREEN_EDITOR: u64 = 2u64
+@derive(Copy, Eq, Show)
+pub enum Screen {
+    Home
+    Templates
+    Editor
+}
 
 /// Updater stages shown in the banner at the top of the screen.
-pub const UPDATE_NONE: u64 = 0u64
-pub const UPDATE_DOWNLOADING: u64 = 1u64
-pub const UPDATE_READY: u64 = 2u64
-pub const UPDATE_FAILED: u64 = 3u64
-pub const UPDATE_CHECKING: u64 = 4u64
-pub const UPDATE_UP_TO_DATE: u64 = 5u64
+@derive(Copy, Eq, Show)
+pub enum UpdateStage {
+    Idle
+    Downloading
+    Ready
+    Failed
+    Checking
+    UpToDate
+}
 
 pub const PEN_SIZES: [f32; 3] = [2.2, 3.4, 5.0]
 pub const HL_SIZES: [f32; 3] = [10.0, 15.0, 22.0]
 pub const ERASER_RADIUS: f32 = 9.0
 
-/// Pointer gesture kinds used while a pointer is captured on the canvas.
-pub const GESTURE_NONE: u8 = 0u8
-pub const GESTURE_DRAW: u8 = 1u8
-pub const GESTURE_ERASE: u8 = 2u8
-pub const GESTURE_PAN: u8 = 3u8
-pub const GESTURE_SHAPE: u8 = 4u8
-pub const GESTURE_SELECT: u8 = 5u8
-pub const GESTURE_MOVE_SELECTION: u8 = 6u8
+/// Pointer gesture currently owning the canvas.
+@derive(Copy, Eq, Show)
+pub enum Gesture {
+    Idle
+    Draw
+    Erase
+    Pan
+    Shape
+    Select
+    MoveSelection
+    Text
+}
 
-/// Host-reported pointer tool kinds (`MotionEvent.TOOL_TYPE_*`; 0 = unknown/mouse).
-pub const TOOLKIND_UNKNOWN: u8 = 0u8
-pub const TOOLKIND_FINGER: u8 = 1u8
-pub const TOOLKIND_ERASER: u8 = 4u8
+/// Host-reported pointer kind, mapped from Android `MotionEvent.TOOL_TYPE_*` at the boundary.
+@derive(Copy, Eq, Show)
+pub enum PointerKind {
+    Unknown
+    Finger
+    Eraser
+}
 
 /// Home-screen and editor overlays share one overlay slot.
-pub const OVERLAY_NONE: u64 = 0u64
-pub const OVERLAY_SETTINGS: u64 = 1u64
-pub const OVERLAY_NOTE_MENU: u64 = 2u64
-pub const OVERLAY_FOLDER_MENU: u64 = 3u64
-pub const OVERLAY_RENAME_NOTE: u64 = 4u64
-pub const OVERLAY_MOVE_NOTE: u64 = 5u64
-pub const OVERLAY_DELETE_NOTE: u64 = 6u64
-pub const OVERLAY_NEW_FOLDER: u64 = 7u64
-pub const OVERLAY_RENAME_FOLDER: u64 = 8u64
-pub const OVERLAY_DELETE_FOLDER: u64 = 9u64
-pub const OVERLAY_RENAME_PAGE: u64 = 10u64
-pub const OVERLAY_DELETE_PAGE: u64 = 11u64
+@derive(Copy, Eq, Show)
+pub enum Overlay {
+    Closed
+    Settings
+    NoteMenu
+    FolderMenu
+    RenameNote
+    MoveNote
+    DeleteNote
+    NewFolder
+    RenameFolder
+    DeleteFolder
+    RenamePage
+    DeletePage
+    MoveFolder
+}
 
 @derive(Show)
 pub enum Msg {
@@ -66,7 +83,7 @@ pub enum Msg {
     PrevPage
     NextPage
     AddPage
-    Press { mode: u8, x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
+    Press { mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
     Move { x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
     Release
     ReleaseAt { t_ns: u64 = 0u64 }
@@ -87,7 +104,7 @@ pub enum Msg {
     ClosePlusMenu
     TogglePdfEmbed
     CycleLayout
-    SetLayout(u8)
+    SetLayout(PageLayout)
     ToggleFingerDraw
     FingerModePress
     FingerModeRelease { moved: bool }
@@ -95,11 +112,19 @@ pub enum Msg {
     ScrollDrag { ratio: f32 }
     ScrollDragEnd
     ZoomHintTick
-    PressAt { page: u64, mode: u8, x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
+    PressAt { page: u64, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
     // --- library / home / folders -------------------------------------------
     SetSearchText(str)
     OpenFolder(u64)
     LeaveFolder
+    SetTextDraft(str)
+    CommitText
+    CancelText
+    DeleteText
+    OpenSearch
+    CloseSearch
+    OpenSearchHit(u64, u64)
+    SearchIndexTick
     OpenSettings
     CloseOverlay
     OpenNoteMenu(u64)
@@ -107,6 +132,8 @@ pub enum Msg {
     OpenRenameNote(u64)
     OpenMoveNote(u64)
     OpenDeleteNote(u64)
+    OpenMoveFolder(u64)
+    MoveFolderTo(u64)
     OpenNewFolder
     OpenRenameFolder(u64)
     OpenDeleteFolder(u64)
@@ -191,7 +218,7 @@ pub struct ViewState {
     pub pan_x: f32 = 0.0
     pub pan_y: f32 = 0.0
     /// Page layout: single centered page, continuous vertical strip, or horizontal strip.
-    pub page_layout: u8 = PAGE_LAYOUT_SINGLE
+    pub page_layout: PageLayout = .Single
     /// While true, opening a PDF picks vertical continuous automatically; an explicit layout
     /// choice by the user turns this off for subsequent notebooks.
     pub page_layout_auto: bool = true
@@ -203,14 +230,21 @@ pub struct ViewState {
     pub safe_bottom: f32 = 0.0
     pub safe_left: f32 = 0.0
     pub safe_right: f32 = 0.0
+    /// Safe-area insets used for editor page layout. Frozen while the editor chrome is hidden
+    /// so toggling UI visibility never rescales/repositions the page or rebuilds ink tiles.
+    pub layout_safe_top: f32 = 0.0
+    pub layout_safe_bottom: f32 = 0.0
     pub reduce_motion: bool = false
 }
 
 /// Live pointer, pan/zoom gesture and kinetic-fling state (runtime only).
 pub struct InputState {
     pub pressure: f32 = 0.55
-    pub tool_kind: u8 = 0u8
-    pub gesture: u8 = GESTURE_NONE
+    pub tool_kind: PointerKind = .Unknown
+    /// True while a stylus barrel button is held: drawing temporarily erases and releasing
+    /// returns to the selected tool (normally pen).
+    pub stylus_button_down: bool = false
+    pub gesture: Gesture = .Idle
     pub current: Stroke = Stroke {}
     pub pending_page: Page = Page {}
     pub pending_valid: bool = false
@@ -294,7 +328,7 @@ pub struct PdfCamera {
     pub aw: f32 = 0.0
     pub ah: f32 = 0.0
     pub dpr: f32 = 0.0
-    pub layout: u8 = 255u8
+    pub layout: PageLayout = .Single
     /// Bumped when page structure changes (delete/reorder) so in-flight renders of the old
     /// page occupy no position can never be mistaken for the new page at the same index.
     pub epoch: u64 = 0u64
@@ -377,6 +411,9 @@ pub struct InkState {
     pub previews_nb: u64 = 0u64
     pub previews_file: str = ""
     pub previews_tick: u64 = 0u64
+    /// Reusable float/RGBA scratch buffers for preview rasterization (avoid per-page allocs).
+    pub preview_px: Vec<f32> = []
+    pub preview_rgba: Vec<u8> = []
 }
 
 /// Persistence, folder and one-shot host-request flags plus platform runtime paths.
@@ -427,12 +464,61 @@ pub struct HostState {
 
 /// Updater banner state and one-shot installer requests.
 pub struct UpdateState {
-    pub stage: u64 = UPDATE_NONE
+    pub stage: UpdateStage = .Idle
     pub dismissed: bool = false
     pub tag: str = ""
     pub check_requested: bool = false
     pub install_requested: bool = false
     pub restart_requested: bool = false
+}
+
+/// One search result row: a notebook page matching the query.
+pub struct SearchHit {
+    pub nb_id: u64 = 0u64
+    pub page_ix: u64 = 0u64
+    pub label: str = ""
+    pub snippet: str = ""
+    /// 0 = title/page title, 1 = typed text box, 2 = PDF text, 3 = archived text
+    pub source: u8 = 0u8
+}
+
+/// Cached PDF page texts for search (keyed by notebook id + revision; runtime only).
+pub struct SearchPdfDoc {
+    pub nb_id: u64 = 0u64
+    pub updated_ns: u64 = 0u64
+    pub pages: Vec<str> = []
+}
+
+/// Cached archive page texts (titles + text boxes) for search, keyed by notebook revision.
+pub struct SearchTextDoc {
+    pub nb_id: u64 = 0u64
+    pub updated_ns: u64 = 0u64
+    pub pages: Vec<str> = []
+}
+
+/// Search panel state, derived hits and host-indexed page text caches (runtime only).
+pub struct SearchState {
+    /// Editor search panel is open.
+    pub open: bool = false
+    /// Linux timer guard for incremental host indexing.
+    pub tick_pending: bool = false
+    pub hits: Vec<SearchHit> = []
+    pub pdf_docs: Vec<SearchPdfDoc> = []
+    pub text_docs: Vec<SearchTextDoc> = []
+}
+
+/// In-progress text box editor (runtime only; committed to `Page.texts` when Done).
+pub struct TextEditState {
+    pub active: bool = false
+    pub is_new: bool = true
+    /// Index in `Page.texts` of the box being edited (when `!is_new`).
+    pub index: u64 = 0u64
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 260.0
+    pub size: f32 = 18.0
+    pub color: u32 = 0x23262D
+    pub draft: str = ""
 }
 
 /// Complete application state, grouped by domain so call sites read as sentences
@@ -442,7 +528,7 @@ pub struct State {
     pub doc: Doc = Doc {}
     /// Runtime bump on any page/notebook edit; used as a memo key for static ink.
     pub content_rev: u64 = 0u64
-    pub screen: u64 = SCREEN_HOME
+    pub screen: Screen = .Home
     pub open_id: u64 = 0u64
     pub page_ix: u64 = 0u64
     // --- active tool --------------------------------------------------------
@@ -472,7 +558,7 @@ pub struct State {
     // --- home/library UI state ----------------------------------------------
     pub home_folder: u64 = 0u64
     pub search_text: str = ""
-    pub overlay: u64 = OVERLAY_NONE
+    pub overlay: Overlay = .Closed
     pub overlay_id: u64 = 0u64
     pub overlay_text: str = ""
     pub overlay_color: u64 = 0u64
@@ -486,6 +572,8 @@ pub struct State {
     pub library: LibraryState = LibraryState {}
     pub page_thumbs: PageThumbState = PageThumbState {}
     pub page_mgr: PageManagerState = PageManagerState {}
+    pub text: TextEditState = TextEditState {}
+    pub search: SearchState = SearchState {}
     pub host: HostState = HostState {}
     pub update: UpdateState = UpdateState {}
 }
@@ -501,6 +589,27 @@ pub fn State.tool_size(s: State) -> f32 {
 
 pub fn State.current_tool_color(s: State) -> u32 {
     if s.tool == TOOL_HIGHLIGHT { s.hl_color } else { s.pen_color }
+}
+
+/// Wire status codes persisted by the Linux updater worker in its status file.
+pub fn update_stage_code(stage: UpdateStage) -> u64 {
+    match stage {
+        .Idle => 0u64
+        .Downloading => 1u64
+        .Ready => 2u64
+        .Failed => 3u64
+        .Checking => 4u64
+        .UpToDate => 5u64
+    }
+}
+
+pub fn update_stage_from_code(code: u64) -> UpdateStage {
+    if code == 1u64 { .Downloading }
+    else if code == 2u64 { .Ready }
+    else if code == 3u64 { .Failed }
+    else if code == 4u64 { .Checking }
+    else if code == 5u64 { .UpToDate }
+    else { .Idle }
 }
 
 /// Index of the open notebook in `doc.notebooks`, if it still exists.
@@ -575,7 +684,7 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.doc = move doc
     s.open_id = 0u64
     s.page_ix = 0u64
-    s.screen = SCREEN_HOME
+    s.screen = Screen.Home
     s.host.folder_ready = true
     s.host.folder_label = "${folder_label}"
     s.chrome_hidden = false
@@ -586,7 +695,8 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.finger_tip_visible = false
     s.home_folder = 0u64
     s.search_text = ""
-    s.overlay = OVERLAY_NONE
+    s.search = SearchState {}
+    s.overlay = Overlay.Closed
     s.overlay_id = 0u64
     s.overlay_text = ""
     s.pages_open = false
@@ -633,6 +743,19 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.pdf.thumb_reqs.clear()
 }
 
+/// Host reports changed safe-area insets; editor page layout only follows them while the
+/// chrome is visible so hiding/showing the UI never moves or rescales the page.
+pub fn set_safe_insets(mut s: State, top: f32, bottom: f32) {
+    let t = std.num.clamp<f32>(top, 0.0, 200.0)
+    let b = std.num.clamp<f32>(bottom, 0.0, 200.0)
+    s.view.safe_top = t
+    s.view.safe_bottom = b
+    if !s.chrome_hidden {
+        s.view.layout_safe_top = t
+        s.view.layout_safe_bottom = b
+    }
+}
+
 /// Host reports the device scale used to render physical-pixel-exact PDF views.
 pub fn set_display_scale(mut s: State, scale: f32) {
     let sc = std.num.clamp<f32>(scale, 0.5, 5.0)
@@ -647,8 +770,13 @@ pub fn set_notice(mut s: State, text: str) {
     s.host.notice = "${text}"
 }
 
+/// Maps Android `MotionEvent.TOOL_TYPE_*` codes to the runtime pointer kind enum.
+pub fn pointer_kind_from_android(tool: u32) -> PointerKind {
+    if tool == 1u32 { .Finger } else if tool == 4u32 { .Eraser } else { .Unknown }
+}
+
 /// Hosts call this when the platform delivered a new stylus pressure/tool sample.
-pub fn set_pointer_sample(mut s: State, pressure: f32, tool_kind: u8) {
+pub fn set_pointer_sample(mut s: State, pressure: f32, tool_kind: PointerKind) {
     s.input.pressure = std.num.clamp<f32>(pressure, 0.0, 1.0)
     s.input.tool_kind = tool_kind
 }

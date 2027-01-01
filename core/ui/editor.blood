@@ -72,8 +72,8 @@ fn page_pill(mut v: ui.View<Msg>, s: State, total: u64) {
         vdivider(mut v, "sep", 18.0)
         pill_button(mut v, s, "add", ICON_PLUS, true, Msg.AddPage)
         vdivider(mut v, "sep2", 18.0)
-        let lay_icon = if s.view.page_layout == PAGE_LAYOUT_VERTICAL { ICON_ROWS }
-            else if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL { ICON_COLUMNS }
+        let lay_icon = if s.view.page_layout == PageLayout.Vertical { ICON_ROWS }
+            else if s.view.page_layout == PageLayout.Horizontal { ICON_COLUMNS }
             else { ICON_SINGLE_PAGE }
         pill_button(mut v, s, "layout", lay_icon, true, Msg.CycleLayout)
     }
@@ -160,14 +160,15 @@ fn subtool_chip(mut v: ui.View<Msg>, s: State, key: str, icon: u64, selected: bo
 fn options_pill(mut v: ui.View<Msg>, s: State) {
     let st = pill_style(mut v)
     let hint_st = v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED))
-    let compact = is_shape_tool(s.tool)
+    let is_text_tool = s.tool == TOOL_TEXT
+    let compact = is_shape_tool(s.tool) || is_text_tool
     let gap = if compact { 2.0 } else { 3.0 }
     let padx = if compact { 6.0 } else { 8.0 }
     let pill_h = if compact { 38.0 } else { 40.0 }
     v.row("opts", ui.Box {
         w: .Hug, h: .Fixed(pill_h), style: st, align: .Center, gap, pad: ui.Insets.xy(padx, 0.0)
     }) { mut v =>
-        if s.tool == TOOL_ERASER {
+        if s.tool == TOOL_ERASER || s.input.stylus_button_down {
             v.text("hint", "Drag across ink to erase whole strokes", hint_st)
         } else if is_select_tool(s.tool) {
             subtool_chip(mut v, s, "t_lasso", ICON_LASSO, s.tool == TOOL_LASSO, Msg.SetTool(TOOL_LASSO))
@@ -196,22 +197,26 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                 v.text("hint", hint, hint_st)
             }
         } else if compact {
-            subtool_chip(mut v, s, "t_line", ICON_LINE, s.tool == TOOL_LINE, Msg.SetTool(TOOL_LINE))
-            subtool_chip(mut v, s, "t_ellipse", ICON_ELLIPSE, s.tool == TOOL_ELLIPSE, Msg.SetTool(TOOL_ELLIPSE))
-            subtool_chip(mut v, s, "t_rect", ICON_RECTANGLE, s.tool == TOOL_RECT, Msg.SetTool(TOOL_RECT))
-            v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
-            vdivider(mut v, "vsep", 20.0)
-            v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
+            if !is_text_tool {
+                subtool_chip(mut v, s, "t_line", ICON_LINE, s.tool == TOOL_LINE, Msg.SetTool(TOOL_LINE))
+                subtool_chip(mut v, s, "t_ellipse", ICON_ELLIPSE, s.tool == TOOL_ELLIPSE, Msg.SetTool(TOOL_ELLIPSE))
+                subtool_chip(mut v, s, "t_rect", ICON_RECTANGLE, s.tool == TOOL_RECT, Msg.SetTool(TOOL_RECT))
+                v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
+                vdivider(mut v, "vsep", 20.0)
+                v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
+            }
             let n = palette_len(TOOL_PEN)
-            let cur = palette_index(TOOL_PEN, s.pen_color)
+            let text_col = if s.text.active { s.text.color } else { s.pen_color }
+            let cur = palette_index(TOOL_PEN, text_col)
             for i in 0..n {
                 color_dot(mut v, "c$i", palette_color(TOOL_PEN, i), cur == i, i)
             }
             v.spacer("g2", .Fixed(1.0), .Fixed(1.0))
             vdivider(mut v, "vsep2", 20.0)
             v.spacer("g3", .Fixed(1.0), .Fixed(1.0))
+            let size_cur = if is_text_tool && s.text.active { text_size_ix(s.text.size) } else { s.size_ix.to_u64() }
             for i in 0..3u64 {
-                size_chip(mut v, "s$i", i, s.size_ix.to_u64() == i)
+                size_chip(mut v, "s$i", i, size_cur == i)
             }
         } else {
             let n = palette_len(s.tool)
@@ -272,18 +277,20 @@ fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
         shadow_dy: 6.0
         shadow_alpha: 0.10
     })
-    let can_undo = s.history.undo.len() > 0u64 && s.input.gesture == GESTURE_NONE
-    let can_redo = s.history.redo.len() > 0u64 && s.input.gesture == GESTURE_NONE
+    let can_undo = s.history.undo.len() > 0u64 && s.input.gesture == Gesture.Idle
+    let can_redo = s.history.redo.len() > 0u64 && s.input.gesture == Gesture.Idle
+    let held_erase = s.input.stylus_button_down
     v.row("toolbar", ui.Box {
         w: .Hug, h: .Fixed(50.0), style: st, align: .Center, gap: 1.0, pad: ui.Insets.xy(5.0, 0.0)
     }) { mut v =>
-        tool_button(mut v, s, "pen", ICON_PEN, if s.tool == TOOL_PEN { .Active } else { .Idle }, Msg.SetTool(TOOL_PEN))
-        tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, Msg.SetTool(TOOL_HIGHLIGHT))
-        tool_button(mut v, s, "er", ICON_ERASER, if s.tool == TOOL_ERASER { .Active } else { .Idle }, Msg.SetTool(TOOL_ERASER))
+        tool_button(mut v, s, "pen", ICON_PEN, if !held_erase && s.tool == TOOL_PEN { .Active } else { .Idle }, Msg.SetTool(TOOL_PEN))
+        tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if !held_erase && s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, Msg.SetTool(TOOL_HIGHLIGHT))
+        tool_button(mut v, s, "er", ICON_ERASER, if held_erase || s.tool == TOOL_ERASER { .Active } else { .Idle }, Msg.SetTool(TOOL_ERASER))
+        tool_button(mut v, s, "text", ICON_TEXT, if !held_erase && s.tool == TOOL_TEXT { .Active } else { .Idle }, Msg.SetTool(TOOL_TEXT))
         let shape_icon = if is_shape_tool(s.tool) { shape_tool_icon(s.tool) } else { shape_tool_icon(s.last_shape_tool) }
-        tool_button(mut v, s, "shapes", shape_icon, if is_shape_tool(s.tool) { .Active } else { .Idle }, Msg.SetTool(s.last_shape_tool))
+        tool_button(mut v, s, "shapes", shape_icon, if !held_erase && is_shape_tool(s.tool) { .Active } else { .Idle }, Msg.SetTool(s.last_shape_tool))
         let sel_icon = if is_select_tool(s.tool) { select_tool_icon(s.tool) } else { select_tool_icon(s.last_select_tool) }
-        tool_button(mut v, s, "select", sel_icon, if is_select_tool(s.tool) { .Active } else { .Idle }, Msg.SetTool(s.last_select_tool))
+        tool_button(mut v, s, "select", sel_icon, if !held_erase && is_select_tool(s.tool) { .Active } else { .Idle }, Msg.SetTool(s.last_select_tool))
         v.spacer("g1", .Fixed(2.0), .Fixed(1.0))
         vdivider(mut v, "sep1", 22.0)
         v.spacer("g2", .Fixed(2.0), .Fixed(1.0))
@@ -312,7 +319,7 @@ fn editor_top_bar(mut v: ui.View<Msg>, s: State, total: u64) {
         v.spacer("grow_l", .Fill, .Fixed(1.0))
         page_pill(mut v, s, total)
         v.spacer("grow_r", .Fill, .Fixed(1.0))
-        v.spacer("balance", .Fixed(42.0), .Fixed(1.0))
+        icon_circle(mut v, s, "search", ICON_SEARCH, s.search.open, Msg.OpenSearch)
     }
 }
 
@@ -618,12 +625,12 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
 }
 
 fn page_dialog(mut v: ui.View<Msg>, s: State) {
-    if s.overlay == OVERLAY_RENAME_PAGE {
+    if s.overlay == Overlay.RenamePage {
         dialog_shell(mut v, s, "Rename page", Msg.CloseOverlay) { mut v, s =>
             dialog_field(mut v, s, "Page name")
             dialog_buttons(mut v, s, "Save", false, Msg.SavePageTitle)
         }
-    } else if s.overlay == OVERLAY_DELETE_PAGE {
+    } else if s.overlay == Overlay.DeletePage {
         let n = s.overlay_id + 1u64
         dialog_shell(mut v, s, "Delete page?", Msg.CloseOverlay) { mut v, s =>
             let b_st = v.style(text_style(font(13.0, ui.FACE_REGULAR), COL_MUTED))
@@ -648,6 +655,202 @@ fn selection_stamp(s: State, g: PageGeom, area_w: f32, area_h: f32) -> u64 {
     h ^= (area_w * 16.0).to_u64() * 0x9E3779B185EBCA87u64
     h ^= (area_h * 16.0).to_u64() * 0x9E3779B97F4A7C15u64
     h
+}
+
+/// One positioned text box drawn with the real UI font on the page-stage page rectangle.
+fn page_text_node(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, w: f32, size: f32, color: u32, pg: PageGeom) {
+    let fpx = std.num.max<f32>(1.0, size * pg.scale)
+    let sw = std.num.max<f32>(8.0, w * pg.scale)
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(fpx, ui.FACE_REGULAR)
+        color: .Some(ui.Color.from_rgb(color, 1.0))
+        pad: ui.Insets.zero()
+    })
+    v.col(key, ui.Box {
+        w: .Fixed(pg.w), h: .Fixed(pg.h), align: .Start, justify: .Start,
+        pad: ui.Insets { left: std.num.max<f32>(x * pg.scale, 0.0), top: std.num.max<f32>(y * pg.scale, 0.0), right: 0.0, bottom: 0.0 }
+    }) { mut v =>
+        v.text_box("t", text, .Fixed(sw), .Hug, st)
+    }
+}
+
+/// Draws every text box of one visible page (and the live draft/selection outline when this
+/// is the active page with the text editor open).
+fn page_text_layers(mut v: ui.View<Msg>, s: State, page: Page, pi: u64, pg: PageGeom, area_w: f32, area_h: f32, active: bool) {
+    let editing = active && s.text.active
+    if page.texts.len() == 0u64 && !editing { return }
+    page_box(mut v, "texts_$pi", pg, area_w, area_h) { mut v =>
+        if editing {
+            let draft_tb = TextBox {
+                x: s.text.x, y: s.text.y, w: s.text.w, text: s.text.draft.clone(), size: s.text.size, color: s.text.color
+            }
+            let b = text_box_bbox(draft_tb)
+            let bw = std.num.max<f32>(12.0, (b.x1 - b.x0) * pg.scale)
+            let bh = std.num.max<f32>(12.0, (b.y1 - b.y0) * pg.scale)
+            let box_st = v.style(ui.Style {
+                bg: .Some(rgba(0x4C5BF5, 0.06))
+                radius: 4.0
+                border_w: 1.5
+                border: .Some(COL_ACCENT)
+            })
+            v.col("text_edit_box", ui.Box {
+                w: .Fixed(pg.w), h: .Fixed(pg.h), align: .Start, justify: .Start,
+                pad: ui.Insets { left: std.num.max<f32>(b.x0 * pg.scale, 0.0), top: std.num.max<f32>(b.y0 * pg.scale, 0.0), right: 0.0, bottom: 0.0 }
+            }) { mut v =>
+                v.rect("r", ui.Box { w: .Fixed(bw), h: .Fixed(bh), style: box_st })
+            }
+        }
+        for ti in 0..page.texts.len() {
+            let tb = page.texts[ti]
+            if editing && !s.text.is_new && s.text.index == ti { continue }
+            if tb.text.len() == 0u64 { continue }
+            page_text_node(mut v, "tb_$ti", tb.text.clone(), tb.x, tb.y, tb.w, tb.size, tb.color, pg)
+        }
+        if editing && s.text.draft.len() > 0u64 {
+            page_text_node(mut v, "tb_draft", s.text.draft.clone(), s.text.x, s.text.y, s.text.w, s.text.size, s.text.color, pg)
+        }
+    }
+}
+
+/// Floating text field + Done/Delete controls shown while the text tool is editing a box.
+fn text_panel_overlay(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let top_pad = s.view.safe_top + (if s.chrome_hidden { 8.0 } else { EDITOR_TOP_H + 4.0 })
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: top_pad, right: 12.0, bottom: 0.0 }
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 16.0
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.14
+        pad: ui.Insets.all(8.0)
+        border_w: 1.0
+        border: .Some(COL_LINE)
+    })
+    let fst = v.style(ui.Style {
+        bg: .Some(COL_CHIP_OFF)
+        radius: 11.0
+        pad: ui.Insets.xy(12.0, 4.0)
+        color: .Some(COL_INK)
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        caret_ink: .Some(COL_ACCENT)
+    })
+    let del_st = v.style(ui.Style {
+        bg: .Some(COL_DANGER_SOFT)
+        hover_bg: .Some(rgba(0xE5484D, 0.16))
+        pressed_bg: .Some(rgba(0xE5484D, 0.24))
+        radius: 19.0
+    })
+    let done_st = v.style(ui.Style {
+        bg: .Some(COL_ACCENT)
+        hover_bg: .Some(COL_ACCENT_PRESSED)
+        pressed_bg: .Some(COL_ACCENT_DEEP)
+        radius: 19.0
+    })
+    v.col("text_wrap", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: wrap_st }) { mut v =>
+        v.row("text_panel", ui.Box {
+            w: .Fixed(std.num.min<f32>(520.0, vp.w - 24.0)), h: .Hug, style: card_st, align: .Center, gap: 7.0
+        }) { mut v =>
+            v.field("text_field", "Text", s.text.draft, ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: fst }, |move t| Msg.SetTextDraft(move t))
+            v.row("text_del", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0), style: del_st, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.DeleteText)
+                v.describe_label("Delete text")
+                v.image("i", ui.Size { w: 17.0, h: 17.0 }, s.icon_image(ICON_TRASH, false))
+            }
+            v.row("text_done", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0), style: done_st, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.CommitText)
+                v.describe_label("Done editing text")
+                v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(ICON_CHECK, true))
+            }
+        }
+    }
+}
+
+fn max_list_h(view_h: f32) -> f32 {
+    std.num.clamp<f32>(view_h * 0.30, 120.0, 300.0)
+}
+
+/// Editor top search panel: finds page titles, typed text boxes and PDF text in the open
+/// notebook and jumps to matching pages on tap.
+fn search_panel_overlay(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let top_pad = s.view.safe_top + EDITOR_TOP_H + 4.0
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: top_pad, right: 12.0, bottom: 0.0 }
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 16.0
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.14
+        pad: ui.Insets.all(8.0)
+        border_w: 1.0
+        border: .Some(COL_LINE)
+        clip_children: true
+    })
+    let fst = v.style(ui.Style {
+        bg: .Some(COL_CHIP_OFF)
+        radius: 11.0
+        pad: ui.Insets.xy(12.0, 4.0)
+        color: .Some(COL_INK)
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        caret_ink: .Some(COL_ACCENT)
+    })
+    let close_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), hover_bg: .Some(COL_HOVER), radius: 17.0 })
+    let q = std.text.trim(s.search_text)
+    v.col("search_wrap", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: wrap_st }) { mut v =>
+        v.col("search_panel", ui.Box {
+            w: .Fixed(std.num.min<f32>(520.0, vp.w - 24.0)), h: .Hug, style: card_st, gap: 6.0
+        }) { mut v =>
+            v.row("search_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.image("si", ui.Size { w: 17.0, h: 17.0 }, s.icon_image(ICON_SEARCH, false))
+                v.field("search_field", "Search this notebook", s.search_text, ui.FieldSpec { w: .Fill, h: .Fixed(38.0), style: fst }, |move t| Msg.SetSearchText(move t))
+                v.row("search_close", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), style: close_st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.CloseSearch)
+                    v.describe_label("Close search")
+                    v.image("ci", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_X, false))
+                }
+            }
+            if q.len() > 0u64 {
+                vdivider(mut v, "search_div", 1.0)
+                if s.search.hits.len() == 0u64 {
+                    let msg = if search_work_pending(s) { "Searching…" } else { "No matches in this notebook." }
+                    v.row("no_hits", ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        v.text("t", msg, v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED)))
+                    }
+                } else {
+                    let hit_n = std.num.min<u64>(s.search.hits.len(), 64u64)
+                    let lbl = v.style(text_style(font(10.5, ui.FACE_BOLD), COL_MUTED))
+                    v.text("hit_count", "${s.search.hits.len()} matching ${if s.search.hits.len() == 1u64 { "page" } else { "pages" }}", lbl)
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(COL_BG)
+                        hover_bg: .Some(COL_HOVER)
+                        pressed_bg: .Some(COL_PRESSED)
+                        radius: 10.0
+                        pad: ui.Insets.xy(10.0, 6.0)
+                    })
+                    let ht = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_INK))
+                    let hs = v.style(text_style(font(11.0, ui.FACE_REGULAR), COL_MUTED))
+                    let list_h = std.num.min<f32>(max_list_h(s.view.height), 64.0 * hit_n.to_f32())
+                    v.scroll("search_results", ui.Box { w: .Fill, h: .Fixed(list_h) }) { mut v =>
+                        v.col("search_result_list", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            for hi in 0..hit_n {
+                                let hit = s.search.hits[hi]
+                                v.col("hit_$hi", ui.Box { w: .Fill, h: .Hug, style: row_st, gap: 1.0 }) { mut v =>
+                                    v.on_click(Msg.OpenSearchHit(hit.nb_id, hit.page_ix))
+                                    v.text("t", hit.label, ht)
+                                    v.text_box("s", hit.snippet, .Fill, .Hug, hs)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn editor_screen(mut v: ui.View<Msg>, s: State) {
@@ -678,21 +881,21 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         vhi = hi
     }
     let xf = ink_xform(s, g)
-    let drawing_now = (s.input.gesture == GESTURE_DRAW || s.input.gesture == GESTURE_SHAPE)
+    let drawing_now = (s.input.gesture == Gesture.Draw || s.input.gesture == Gesture.Shape)
         && s.input.current.points.len() > 0u64
     let pcount = s.input.current.points.len()
     // Long wet strokes are split at a checkpoint: the finalized head is memoized (rebuilt
     // only every 8 samples) while the short tail is re-tessellated per frame with the
     // temporary predicted segment. Shapes are regenerated wholesale while dragging and stay
     // on the single-mesh path.
-    let live_split = s.input.gesture == GESTURE_DRAW && drawing_now && pcount >= 12u64
+    let live_split = s.input.gesture == Gesture.Draw && drawing_now && pcount >= 12u64
     let live_cut: u64 = if live_split { ((pcount - 4u64) / 8u64) * 8u64 } else { 0u64 }
     let live_mesh: Vec<InkTri> = []
     if drawing_now {
         if live_split {
             stroke_tris_half(mut live_mesh, s.input.current, xf, live_cut, false)
         } else {
-            stroke_tris(mut live_mesh, s.input.current, xf, s.input.gesture == GESTURE_DRAW)
+            stroke_tris(mut live_mesh, s.input.current, xf, s.input.gesture == Gesture.Draw)
         }
     }
     let live_has = live_mesh.len() > 0u64
@@ -707,7 +910,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         && s.pdf.sig.id == active_nb_id && s.pdf.sig.page == page_pi
     let crisp = texture_here && s.pdf_view_current(active_nb_id, page_pi)
     let gesture_active = s.input.zoom_gesture_active || s.input.pan_gesture_active
-        || s.input.gesture == GESTURE_PAN || s.input.scroll_drag_active
+        || s.input.gesture == Gesture.Pan || s.input.scroll_drag_active
     let transforming = gesture_active || (pdf_on && !crisp)
     let stale = texture_here && !crisp
     let k = if stale && s.pdf.g0_scale > 0.0001 { g.scale / s.pdf.g0_scale } else { 1.0 }
@@ -812,7 +1015,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         pi += 1u64
                     }
                 }
-                if transforming {
+                if transforming || s.ink.tile_pending {
                     let araw = ink_preview_image(s, page_pi, page.rev)
                     if araw != 0u32 {
                         page_box(mut v, "ink_prev_active", g, area_w, area_h) { mut v =>
@@ -935,7 +1138,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         }
                     }
                 }
-                if s.input.gesture == GESTURE_SELECT {
+                if s.input.gesture == Gesture.Select {
                     if s.tool == TOOL_LASSO {
                         if s.input.select_path.len() >= 2u64 {
                             let path_st = Stroke {
@@ -975,6 +1178,17 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         }
                     }
                 }
+                // Editable text boxes render with the real UI text renderer on every visible
+                // page so they stay crisp through zoom/pan and independent of ink tiles.
+                let nb_txt = s.doc.notebooks[page_ni]
+                let tpi = vlo
+                while tpi <= vhi {
+                    if tpi < nb_txt.pages.len() {
+                        let tpg = if continuous { continuous_page_geom(s, tpi, area_w, area_h) } else { g }
+                        page_text_layers(mut v, s, nb_txt.pages[tpi], tpi, tpg, area_w, area_h, tpi == page_pi)
+                    }
+                    tpi += 1u64
+                }
             }
         }
         v.on_input(|move ev| -> ui.Reply<Msg> {
@@ -986,14 +1200,15 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             match ev.kind {
                 ui.InputKind.Down { button, clicks: _ } => {
                     if button != ui.Button.Left { return .Pass }
-                    if s.input.tool_kind == TOOLKIND_FINGER && !s.finger_draw {
-                        return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, t_ns: ev.time_ns })
+                    if s.input.tool_kind == PointerKind.Finger && !s.finger_draw && s.tool != TOOL_TEXT {
+                        return .Send(Msg.Press { mode: Gesture.Pan, x: ev.x, y: ev.y, p: 0.55, t_ns: ev.time_ns })
                     }
-                    let eraser = s.tool == TOOL_ERASER || s.input.tool_kind == TOOLKIND_ERASER
-                    let mode = if eraser { GESTURE_ERASE }
-                        else if is_shape_tool(s.tool) { GESTURE_SHAPE }
-                        else if is_select_tool(s.tool) { GESTURE_SELECT }
-                        else { GESTURE_DRAW }
+                    let eraser = s.tool == TOOL_ERASER || s.input.tool_kind == PointerKind.Eraser || s.input.stylus_button_down
+                    let mode = if eraser { Gesture.Erase }
+                        else if s.tool == TOOL_TEXT { Gesture.Text }
+                        else if is_shape_tool(s.tool) { Gesture.Shape }
+                        else if is_select_tool(s.tool) { Gesture.Select }
+                        else { Gesture.Draw }
                     if continuous_now {
                         // A stylus/eraser touch picks the page under the pointer, so writing on
                         // any visible page of the vertical/horizontal strip just works.
@@ -1013,7 +1228,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                     .Send(Msg.Press { mode, x: cx, y: cy, p: s.input.pressure, t_ns: ev.time_ns })
                 }
                 ui.InputKind.Move => {
-                    if s.input.gesture == GESTURE_PAN {
+                    if s.input.gesture == Gesture.Pan {
                         .Send(Msg.Move { x: ev.x, y: ev.y, p: s.input.pressure, t_ns: ev.time_ns })
                     } else {
                         let (pxp, pyp) = screen_to_page(g2, ev.x, ev.y)
@@ -1066,10 +1281,16 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             }
             banner_overlay(mut v, s)
         }
+        if s.search.open && !s.pages_open && !s.chrome_hidden {
+            search_panel_overlay(mut v, s)
+        }
+        if s.text.active && !s.pages_open {
+            text_panel_overlay(mut v, s)
+        }
         if s.pages_open && !s.chrome_hidden {
             pages_overlay(mut v, s)
         }
-        if (s.overlay == OVERLAY_RENAME_PAGE || s.overlay == OVERLAY_DELETE_PAGE) && !s.chrome_hidden {
+        if (s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage) && !s.chrome_hidden {
             page_dialog(mut v, s)
         }
     }

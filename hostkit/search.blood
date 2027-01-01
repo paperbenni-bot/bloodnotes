@@ -1,0 +1,18 @@
+/// Shared search-index glue: extract PDF page texts and archived typed texts for search and
+/// store them in `bn.State.search` (platform hosts only supply file bytes).
+namespace bnhost
+
+/// Extracts PDF page texts (up to `max_pages`) from `data` and ingests them for notebook
+/// `nb_id`. Passing empty data marks the index done with no text so host loops advance.
+pub fn ingest_search_pdf(
+    mut s: bn.State, nb_id: u64, updated_ns: u64, data: [u8], max_pages: u64 = 4000u64
+) needs { bnpdf.Pdfium } {
+    let pages: Vec<str> = if data.len() > 0u64 { bnpdf.page_texts(data, max_pages) } else { [] }
+    bn.ingest_search_pdf(mut s, nb_id, updated_ns, move pages)
+}
+
+/// Extracts archived page titles + typed text boxes from `.bnote` bytes and ingests them.
+pub fn ingest_search_text(mut s: bn.State, nb_id: u64, updated_ns: u64, archive: [u8]) {
+    let pages: Vec<str> = if archive.len() > 0u64 { bn.archive_search_texts(archive) } else { [] }
+    bn.ingest_search_text(mut s, nb_id, updated_ns, move pages)
+}

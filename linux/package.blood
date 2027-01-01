@@ -2,7 +2,7 @@
 /// / `bn.on`, agent script runner, headless PNG renders and the auto-updater.
 Package {
     name: "bn_linux"
-    version: "0.12.0"
+    version: "0.13.0"
     entry: "bnlinux.main"
     caps: [.Env, .Net, .Clock, .Random, .Scheduler, .Fs, .Process, .Stdio]
     ffi: Ffi {}

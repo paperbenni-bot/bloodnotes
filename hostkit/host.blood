@@ -149,7 +149,7 @@ fn upload_rgba(host: u64, old_image: u32, pixels: Vec<u8>, w: u32, h: u32) -> u3
 /// opened yet, or the notebook/PDF file changed). The host loads the bytes and calls
 /// `open_pdf_doc`.
 pub fn needs_pdf_doc(s: bn.State) -> bool {
-    if s.screen != bn.SCREEN_EDITOR { return false }
+    if s.screen != bn.Screen.Editor { return false }
     let .Some((ni, _)) = s.page_slot() else { return false }
     let nb = s.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return false }
@@ -196,7 +196,7 @@ pub fn open_pdf_doc(mut s: bn.State, host: u64, data: [u8]) -> bool needs { bnpd
 /// worker. Cheap per frame: never calls PDFium synchronously; uploads finished textures when
 /// ready, and skips viewport work while a pan/zoom gesture is active.
 pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfium, ui.WindowHost } {
-    if s.screen != bn.SCREEN_EDITOR {
+    if s.screen != bn.Screen.Editor {
         cancel_pdf_work(mut s)
         return false
     }
@@ -217,7 +217,7 @@ pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
     let page_rec = nb.pages[pi]
     let pdf_page_ix = page_rec.pdf_ix.to_u32()
     let changed = false
-    let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.GESTURE_PAN
+    let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.Gesture.Pan
     let cam = camera_now(s, nb.id, pi)
 
     // --- viewport texture ---
@@ -362,7 +362,7 @@ fn has_thumb_or_request(s: bn.State, page_ix: u64) -> bool {
 /// continuous layouts. Bounded to six cached/in-flight thumbnails; paper pages in a PDF
 /// notebook are skipped (they render their paper template directly).
 pub fn prepare_pdf_thumbs(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfium, ui.WindowHost } {
-    if s.screen != bn.SCREEN_EDITOR || !bn.is_continuous_layout(s) {
+    if s.screen != bn.Screen.Editor || !bn.is_continuous_layout(s) {
         let had = s.pdf.thumbs.len() > 0u64 || s.pdf.thumbs_nb != 0u64
         if had { release_pdf_thumbs(mut s, host) }
         cancel_thumb_reqs(mut s)
@@ -398,7 +398,9 @@ pub fn prepare_pdf_thumbs(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfi
         }
     }
 
-    // Poll in-flight thumbnail requests (cancel ones that left the viewport).
+    // Poll in-flight thumbnail requests (cancel ones that left the viewport). Upload at most
+    // one finished 800px texture per frame so multiple worker results never bunch into a stall.
+    let thumb_uploads = 0u64
     let i = 0u64
     while i < s.pdf.thumb_reqs.len() {
         let pend = s.pdf.thumb_reqs[i]
@@ -410,13 +412,14 @@ pub fn prepare_pdf_thumbs(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfi
             continue
         }
         let st = bnpdf.worker_status(pend.req)
-        if st == 0i32 {
+        if st == 0i32 || (st == 1i32 && thumb_uploads >= 1u64) {
             i += 1u64
             continue
         }
         let _ = s.pdf.thumb_reqs.swap_remove(i) ?? bn.PdfThumbPending {}
         let (lw, lh, _lsc) = thumb_dims(nb)
         if st == 1i32 {
+            thumb_uploads += 1u64
             if take_pixels(pend.req, lw, lh) is .Some(buf) {
                 let raw = upload_rgba(host, 0u32, buf, lw, lh)
                 if raw != 0u32 { add_thumb(mut s, host, pend.page_ix, raw, lw, lh, tick) }
@@ -530,7 +533,7 @@ fn hi_page_done(s: bn.State, page_ix: u64, w: u32, h: u32) -> bool {
 /// never queued behind prefetch; at most two pages are kept in memory and one job is in flight.
 pub fn prepare_pdf_hi_pages(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfium, ui.WindowHost } {
     let changed = false
-    if s.screen != bn.SCREEN_EDITOR || !bn.is_continuous_layout(s) || s.pages_open {
+    if s.screen != bn.Screen.Editor || !bn.is_continuous_layout(s) || s.pages_open {
         let had = s.pdf.hi_pages.len() > 0u64 || s.pdf.hi_reqs.len() > 0u64 || s.pdf.hi_nb != 0u64
         if had { release_pdf_hi(mut s, host) }
         return had
@@ -557,16 +560,19 @@ pub fn prepare_pdf_hi_pages(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
     let (want_w, want_h) = hi_target_dims(s, nb)
     let desired = hi_desired_pages(s, nb, pi)
 
-    // Poll in-flight requests first (ready results are cheap to upload even if busy now).
+    // Poll in-flight requests first (ready results are uploaded at most one per frame so a
+    // 2048px texture upload never stacks with another one into a frame hitch).
+    let hi_uploads = 0u64
     let i = 0u64
     while i < s.pdf.hi_reqs.len() {
         let pend = s.pdf.hi_reqs[i]
         let st = bnpdf.worker_status(pend.req)
-        if st == 0i32 {
+        if st == 0i32 || (st == 1i32 && hi_uploads >= 1u64) {
             i += 1u64
             continue
         }
         let _ = s.pdf.hi_reqs.swap_remove(i) ?? bn.PdfHiPending {}
+        if st == 1i32 { hi_uploads += 1u64 }
         let still = for k in 0..desired.len() {
             if desired[k] == pend.page_ix && pend.w == want_w && pend.h == want_h { break true }
         } else { false }
@@ -626,7 +632,7 @@ pub fn prepare_pdf_hi_pages(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
     }
 
     let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active
-        || s.input.gesture == bn.GESTURE_PAN || s.input.scroll_drag_active || s.input.fling_active
+        || s.input.gesture == bn.Gesture.Pan || s.input.scroll_drag_active || s.input.fling_active
     let active_pdf = bn.page_has_pdf(nb, pi)
     let active_busy = s.pdf.view_req != 0u64 || s.pdf.lo_req != 0u64 || s.pdf.thumb_reqs.len() > 0u64
         || (active_pdf && (!same_camera(s.pdf.sig, camera_now(s, nb.id, pi))
@@ -670,11 +676,11 @@ fn total_none() -> Option<u64> { .None }
 pub fn pdf_wants_frame(s: bn.State) -> bool {
     if s.pdf.view_req != 0u64 || s.pdf.lo_req != 0u64 || s.pdf.thumb_reqs.len() > 0u64
         || s.pdf.hi_reqs.len() > 0u64 { return true }
-    if s.screen != bn.SCREEN_EDITOR { return false }
+    if s.screen != bn.Screen.Editor { return false }
     let .Some((ni, pi)) = s.page_slot() else { return false }
     let nb = s.doc.notebooks[ni]
     if s.pdf.worker_gen == 0u64 || s.pdf.doc_id != nb.id || s.pdf.doc_file != nb.pdf { return false }
-    let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.GESTURE_PAN
+    let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.Gesture.Pan
     if bn.page_has_pdf(nb, pi) {
         if !transforming && !same_camera(s.pdf.sig, camera_now(s, nb.id, pi)) { return true }
         if s.pdf.lo_id != nb.id || s.pdf.lo_page != pi { return true }
@@ -688,7 +694,7 @@ pub fn pdf_wants_frame(s: bn.State) -> bool {
             p += 1u64
         }
         let transforming2 = s.input.zoom_gesture_active || s.input.pan_gesture_active
-            || s.input.gesture == bn.GESTURE_PAN || s.input.scroll_drag_active || s.input.fling_active
+            || s.input.gesture == bn.Gesture.Pan || s.input.scroll_drag_active || s.input.fling_active
         if !transforming2 && !s.pages_open && nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64 {
             let (want_w, want_h) = hi_target_dims(s, nb)
             let desired = hi_desired_pages(s, nb, pi)

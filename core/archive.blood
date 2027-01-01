@@ -176,14 +176,18 @@ pub fn notebook_from_bnote(bytes: [u8], load_pages: bool) -> Option<Notebook> {
     .Some(move nb)
 }
 
-/// Reads and inflates exactly one page payload from a v2 archive.
-pub fn page_from_archive(bytes: [u8], ix: u64) -> Option<Page> {
-    let a = open_archive(bytes) ?? return .None
+fn page_from_open_archive(a: zip.Archive, ix: u64) -> Option<Page> {
     let raw = archive_bytes(a, page_entry_name(ix)) ?? return .None
     let text = std.text.from_utf8_slice(raw.view_of()) ?? return .None
     let data: PageData = std.json.decode<PageData>(text) ?? return .None
     let template = if data.template <= TEMPLATE_DOTS { data.template } else { PAGE_TEMPLATE_INHERIT }
-    .Some(Page { strokes: data.strokes, loaded: true, template, title: data.title, pdf_ix: -1i32 })
+    .Some(Page { strokes: data.strokes, texts: data.texts, loaded: true, template, title: data.title, pdf_ix: -1i32 })
+}
+
+/// Reads and inflates exactly one page payload from a v2 archive.
+pub fn page_from_archive(bytes: [u8], ix: u64) -> Option<Page> {
+    let a = open_archive(bytes) ?? return .None
+    page_from_open_archive(a, ix)
 }
 
 pub fn embedded_pdf_from_archive(bytes: [u8]) -> Vec<u8> {
@@ -203,6 +207,40 @@ fn put_entry(mut a: zip.Archive, path: str, plain: [u8], deflate: bool) -> bool 
             false
         }
     }
+}
+
+/// Extracts one searchable text string per page (page title + typed text boxes) from a `.bnote`
+/// archive without mutating the loaded document. Missing/corrupt entries yield empty strings.
+pub fn archive_search_texts(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    if bytes.len() == 0u64 || !is_archive_bytes(bytes) { return out }
+    let a = open_archive(bytes) ?? return out
+    let raw_meta = archive_bytes(a, "notebook.json") ?? return out
+    let meta_text = std.text.from_utf8_slice(raw_meta.view_of()) ?? return out
+    let meta: NotebookMeta = std.json.decode<NotebookMeta>(meta_text) ?? return out
+    let n = std.num.min<u64>(meta.pages.to_u64(), 100000u64)
+    for i in 0..n {
+        let combined = ""
+        if archive_bytes(a, page_entry_name(i)) is .Some(raw_p) {
+            let pg_text = std.text.from_utf8_slice(raw_p.view_of()) ?? ""
+            if pg_text.len() > 0u64 {
+                let pd = std.json.decode<PageData>(pg_text) ?? PageData {}
+                if pd.title.len() > 0u64 {
+                    combined.push(pd.title)
+                    combined.push("\n")
+                }
+                for k in 0..pd.texts.len() {
+                    let tx = pd.texts[k].text
+                    if tx.len() > 0u64 {
+                        combined.push(tx)
+                        combined.push("\n")
+                    }
+                }
+            }
+        }
+        out.push(combined)
+    }
+    move out
 }
 
 /// Serializes `nb` to a v2 archive. Existing entries not rewritten (unloaded pages, other
@@ -238,7 +276,7 @@ pub fn notebook_to_archive(nb: Notebook, prev_archive: [u8] = [], embedded_pdf: 
     for i in 0..nb.pages.len() {
         let page = nb.pages[i]
         if page.loaded {
-            let pd = PageData { strokes: page.strokes.clone(), template: page.template, title: page.title.clone() }
+            let pd = PageData { strokes: page.strokes.clone(), texts: page.texts.clone(), template: page.template, title: page.title.clone() }
             let json = std.json.encode(pd)
             if !put_entry(mut a, page_entry_name(i), std.bytes.of_str(json), true) { return .None }
         }
@@ -281,7 +319,7 @@ pub fn import_pdf_notebook(
 /// in `s.host.nb_archive` do not belong to the open notebook. The host should then load the
 /// archive from its storage before calling `inflate_visible_pages`.
 pub fn visible_page_needs_archive(s: State) -> bool {
-    if s.screen != SCREEN_EDITOR { return false }
+    if s.screen != Screen.Editor { return false }
     let .Some((ni, _)) = s.page_slot() else { return false }
     let nb = s.doc.notebooks[ni]
     if s.host.nb_archive_id == nb.id && s.host.nb_archive.len() > 0u64 { return false }
@@ -298,22 +336,31 @@ pub fn visible_page_needs_archive(s: State) -> bool {
 /// Inflates every unloaded page in the visible range from `s.host.nb_archive`. Returns true
 /// when at least one page was loaded (state content revision is bumped for memos).
 pub fn inflate_visible_pages(mut s: State) -> bool {
-    if s.screen != SCREEN_EDITOR { return false }
+    if s.screen != Screen.Editor { return false }
     let .Some((ni, _)) = s.page_slot() else { return false }
     let (lo, hi) = visible_page_range(s, s.view.width, s.view.height)
     let total = s.doc.notebooks[ni].pages.len()
-    let any = false
+    let need = false
     let p = lo
     while p <= hi && p < total {
-        if !s.doc.notebooks[ni].pages[p].loaded {
-            if page_from_archive(s.host.nb_archive.view_of(), p) is .Some(page) {
+        if !s.doc.notebooks[ni].pages[p].loaded { need = true; break }
+        p += 1u64
+    }
+    if !need { return false }
+    // Parse the ZIP central directory once for all newly visible pages instead of once/page.
+    let a = open_archive(s.host.nb_archive.view_of()) ?? return false
+    let any = false
+    let p2 = lo
+    while p2 <= hi && p2 < total {
+        if !s.doc.notebooks[ni].pages[p2].loaded {
+            if page_from_open_archive(a, p2) is .Some(page) {
                 let pg = page
-                pg.pdf_ix = s.doc.notebooks[ni].pages[p].pdf_ix
-                s.doc.notebooks[ni].pages[p] = move pg
+                pg.pdf_ix = s.doc.notebooks[ni].pages[p2].pdf_ix
+                s.doc.notebooks[ni].pages[p2] = move pg
                 any = true
             }
         }
-        p += 1u64
+        p2 += 1u64
     }
     if any { s.content_rev += 1u64 }
     any

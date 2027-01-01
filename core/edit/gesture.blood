@@ -4,7 +4,7 @@ namespace bn
 /// Two-finger pinch zoom around the canvas centre; keeps the zoomed page under the fingers
 /// by scaling pan with the zoom ratio.
 pub fn gesture_zoom(mut s: State, ratio: f32) {
-    if s.screen != SCREEN_EDITOR || s.input.gesture == GESTURE_DRAW { return }
+    if s.screen != Screen.Editor || s.input.gesture == Gesture.Draw { return }
     if !std.f32.is_finite(ratio) || ratio <= 0.0 { return }
     if s.input.fling_active {
         clear_fling_motion(mut s)
@@ -19,7 +19,7 @@ pub fn gesture_zoom(mut s: State, ratio: f32) {
     if is_continuous_layout(s) {
         // Keep the viewport-centre strip point fixed: cross-axis is centred so it scales with
         // r; main-axis is anchored at PAGE_MARGIN so it gets the centre-offset correction.
-        if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+        if s.view.page_layout == PageLayout.Horizontal {
             let off = canvas_area_w(s) * 0.5 - PAGE_MARGIN
             s.view.pan_y *= r
             s.view.pan_x = s.view.pan_x * r + off * (1.0 - r)
@@ -51,7 +51,7 @@ pub fn end_gesture_at(mut s: State, t_ns: u64 = 0u64) {
     s.input.zoom_gesture_active = false
     s.input.gesture_accum_y = 0.0
     let started = false
-    if !zoom_was && s.input.pan_gesture_active && s.input.gesture == GESTURE_NONE {
+    if !zoom_was && s.input.pan_gesture_active && s.input.gesture == Gesture.Idle {
         started = start_fling_from_samples(mut s, t_ns)
     }
     if started { return }
@@ -71,7 +71,7 @@ pub fn settle_gesture(mut s: State) {
     s.input.pan_gesture_active = false
     s.input.zoom_gesture_active = false
     s.input.gesture_accum_y = 0.0
-    if s.input.gesture == GESTURE_PAN { s.input.gesture = GESTURE_NONE }
+    if s.input.gesture == Gesture.Pan { s.input.gesture = Gesture.Idle }
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
     if !is_continuous_layout(s) && s.view.zoom <= 1.0 { s.view.pan_x = 0.0; s.view.pan_y = 0.0 }
     sync_active_page(mut s)
@@ -79,7 +79,7 @@ pub fn settle_gesture(mut s: State) {
 
 /// Two-finger drag pans by a screen-point delta (timestamped for fling velocity).
 pub fn gesture_pan_at(mut s: State, dx: f32, dy: f32, t_ns: u64 = 0u64) {
-    if s.screen != SCREEN_EDITOR || s.input.gesture == GESTURE_DRAW { return }
+    if s.screen != Screen.Editor || s.input.gesture == Gesture.Draw { return }
     if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
     if s.input.fling_active {
         clear_fling_motion(mut s)

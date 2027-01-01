@@ -63,6 +63,8 @@
 #define BLOOD_ANDROID_EV_GESTURE_END        208u
 // App-defined wire event: host-converted touch scroll drag ended. `a` = 0 release / 1 cancel.
 #define BLOOD_ANDROID_EV_SCROLL_END         209u
+// App-defined wire event: stylus barrel button pressed/released (`a` = 1 down / 0 up).
+#define BLOOD_ANDROID_EV_STYLUS_BUTTON      210u
 // App-defined wire event: updater status from the Java host shim. `a` = stage
 // (1 downloading, 2 ready, 3 failed) and the text payload is the release tag.
 // `setapp.blood_android_event` handles kind 201.
@@ -192,6 +194,8 @@ typedef struct BloodAndroidHost {
     // True while the Java ImeBridge hidden EditText owns the focused Blood field.
     // Text-editing key events are left for Android to dispatch to that EditText.
     bool                        ime_bridge_active;
+    // Last reported stylus barrel-button state (primary or secondary button down).
+    bool                        stylus_button_down;
     // BLOOD_ANDROID_REQ_HANDLED from the latest BLOOD_ANDROID_EV_KEY.
     bool                        key_handled;
     // The app used the current Back press, so its repeats and UP stay away from Android too.
@@ -2845,6 +2849,24 @@ static int blood_android_handle_scroll(
     return 1;
 }
 
+// Forwards stylus barrel-button state changes (primary/secondary stylus buttons) as event
+// kind 210 so Blood can temporarily treat the pen as an eraser while the button is held.
+static void blood_android_dispatch_stylus_button(
+    BloodAndroidHost *host,
+    uint64_t token,
+    AInputQueue *queue,
+    uint64_t qgen,
+    const AInputEvent *ev,
+    uint64_t now_ns) {
+    int32_t buttons = AMotionEvent_getButtonState(ev);
+    bool down = (buttons & (AMOTION_EVENT_BUTTON_STYLUS_PRIMARY | AMOTION_EVENT_BUTTON_STYLUS_SECONDARY)) != 0;
+    if (down == host->stylus_button_down) return;
+    host->stylus_button_down = down;
+    if (blood_android_input_valid(token, queue, qgen) == NULL) return;
+    (void)blood_android_dispatch_pinned(
+        host, BLOOD_ANDROID_EV_STYLUS_BUTTON, 0u, down ? 1 : 0, 0, now_ns, NULL, 0, false);
+}
+
 // Forwards the active pointer's pressure (1/4096) and MotionEvent tool type to the app as
 // event kind 204 before the normal touch event, so Blood can size ink by pressure and treat
 // finger drags as panning while a stylus draws.
@@ -2921,6 +2943,7 @@ static int blood_android_handle_motion(
     size_t count = AMotionEvent_getPointerCount(ev);
     uint64_t now_ns = blood_android_event_ns(AMotionEvent_getEventTime(ev));
     float scale = host->scale > 0.0f ? host->scale : 1.0f;
+    blood_android_dispatch_stylus_button(host, token, queue, qgen, ev, now_ns);
 
     switch (action) {
         case AMOTION_EVENT_ACTION_DOWN: {

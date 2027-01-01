@@ -58,7 +58,7 @@ fn ensure_archive(mut s: bn.State, nb_id: u64, file: str, dir: str) -> bool need
 
 /// Inflates visible lazy pages from the cached v2 archive (reading it from `dir` when needed).
 fn ensure_page_loaded(mut s: bn.State, dir: str) needs { std.sys.Fs } {
-    if s.screen != bn.SCREEN_EDITOR || s.page_slot() is .None { return }
+    if s.screen != bn.Screen.Editor || s.page_slot() is .None { return }
     if bn.visible_page_needs_archive(s) {
         let .Some((ni, _)) = s.page_slot() else { return }
         let nbid = s.doc.notebooks[ni].id
@@ -330,6 +330,22 @@ fn save_notebook(mut s: bn.State, dir: str) -> bool needs { std.sys.Fs } {
     ok
 }
 
+/// Indexes one notebook for the active search query (PDF page texts or archived typed text).
+fn index_one_search_linux(mut s: bn.State) -> bool needs { std.sys.Fs, bnpdf.Pdfium } {
+    let .Some((nb_id, is_pdf, updated)) = bn.next_search_target(s) else { return false }
+    let .Some(ni) = bn.notebook_index(s.doc, nb_id) else { return false }
+    let nb = s.doc.notebooks[ni].clone()
+    let dir = s.host.notes_path.clone()
+    if is_pdf {
+        let data = if dir.len() > 0u64 { pdf_bytes_for_nb(s, nb, dir) } else { [] }
+        bnhost.ingest_search_pdf(mut s, nb_id, updated, data.view_of())
+    } else {
+        let arch = if dir.len() > 0u64 { file_bytes(std.path.join(dir, nb.file), 512u64 * 1024u64 * 1024u64) ?? [] } else { [] }
+        bnhost.ingest_search_text(mut s, nb_id, updated, arch.view_of())
+    }
+    true
+}
+
 /// Loads the open PDF's bytes when needed and lets the shared runtime submit/poll background
 /// PDF rendering (PDFium rasterization never runs on the UI thread).
 fn prepare_pdf_view(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost, std.sys.Fs } {
@@ -459,7 +475,7 @@ fn apply_page_followups(mut s: bn.State) needs { std.sys.Fs } {
 fn apply_load_all_pages(mut s: bn.State) needs { std.sys.Fs } {
     if !s.host.load_all_pages_requested { return }
     s.host.load_all_pages_requested = false
-    if s.screen == bn.SCREEN_EDITOR && s.page_slot() is .Some((ni2, _)) {
+    if s.screen == bn.Screen.Editor && s.page_slot() is .Some((ni2, _)) {
         let nb = s.doc.notebooks[ni2]
         if bn.has_unloaded_pages(s) {
             let nbid = nb.id
@@ -496,7 +512,7 @@ fn linux_on(
         s.host.delete_thumb_id = 0u64
         let _ = try { std.sys.Fs.remove(std.path.join(thumb_cache_dir(), bn.thumb_cache_name(tid)))?; true } catch { std.sys.IoError { .. } => false }
     }
-    if s.screen == bn.SCREEN_HOME && bnhost.home_thumbs_pending(s) {
+    if s.screen == bn.Screen.Home && bnhost.home_thumbs_pending(s) {
         let _ = load_one_home_thumb(mut s)
     }
     let _ = bnhost.sync_page_thumb_session(mut s, s.host.window_host)
@@ -567,19 +583,30 @@ fn linux_on(
             s.update.restart_requested = true
             out.quit()
         } else {
-            s.update.stage = bn.UPDATE_FAILED
+            s.update.stage = bn.UpdateStage.Failed
         }
     }
     prepare_pdf_view(mut s, s.host.window_host)
     let _ = bnhost.prepare_pdf_thumbs(mut s, s.host.window_host)
     let _ = bnhost.prepare_pdf_hi_pages(mut s, s.host.window_host)
-    bn.prepare_page_previews(mut s, s.host.window_host)
+    let _ = bn.prepare_page_previews(mut s, s.host.window_host)
     bn.prepare_ink_cache(mut s, s.host.window_host)
     // Linux has no per-frame app callback: while preview tiles are upgrading or background
     // PDF requests are in flight after a pan/fling, a lightweight self-perpetuating timer
     // keeps producing frames within the budget.
+    if bn.search_work_pending(s) {
+        let guard = 0u64
+        while guard < 4u64 && bn.search_work_pending(s) {
+            if !index_one_search_linux(mut s) { break }
+            guard += 1u64
+        }
+    }
+    if bn.search_work_pending(s) && !s.search.tick_pending {
+        s.search.tick_pending = true
+        out.after(std.time.millis(16), bn.Msg.SearchIndexTick)
+    }
     if (s.ink.tile_pending || bnhost.pdf_wants_frame(s) || bnhost.home_thumbs_pending(s)
-        || bnhost.page_thumbs_pending(s)) && !s.input.fling_active
+        || bnhost.page_thumbs_pending(s) || bn.page_previews_pending(s)) && !s.input.fling_active
         && !s.input.pan_gesture_active && !s.input.zoom_gesture_active && !s.input.tile_tick_pending {
         s.input.tile_tick_pending = true
         out.after(std.time.millis(8), bn.Msg.TileTick)
@@ -587,91 +614,118 @@ fn linux_on(
     move out
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
-    let args = std.os.args()
-    let demo = ""
-    let demo_arg = false
-    let headless = false
-    let landscape = false
-    let folder_arg = false
-    let folder = ""
-    let exec = ""
-    let import_pdf = ""
-    let export_pdf = false
-    let embed_flag = false
-    let no_tiles = false
-    let win_size_arg = ""
-    let exec_live = ""
-    let preview_zoom: f32 = 1.0
-    let preview_pan_x: f32 = 0.0
-    let preview_pan_y: f32 = 0.0
-    let dump = false
-    let save_flag = false
+/// Parsed desktop CLI options (argument names mirror the README command reference).
+struct CliOptions {
+    demo: str = ""
+    demo_arg: bool = false
+    headless: bool = false
+    landscape: bool = false
+    folder_arg: bool = false
+    folder: str = ""
+    exec: str = ""
+    import_pdf: str = ""
+    export_pdf: bool = false
+    embed_flag: bool = false
+    no_tiles: bool = false
+    exec_live: str = ""
+    preview_zoom: f32 = 1.0
+    preview_pan_x: f32 = 0.0
+    preview_pan_y: f32 = 0.0
+    dump: bool = false
+    save_flag: bool = false
+    win_w: f32 = 411.0
+    win_h: f32 = 860.0
+}
+
+fn parse_two_f32(text: str) -> (f32, f32) {
+    let parts = std.text.replace(text, ",", " ").split(" ")
+    let vals: Vec<f32> = []
+    for k in 0..parts.len() {
+        let t = std.text.trim(parts[k])
+        if t.len() > 0u64 { vals.push((std.num.parse_f64(t) ?? 0.0).to_f32()) }
+    }
+    if vals.len() >= 2u64 { (vals[0], vals[1]) } else { (0.0, 0.0) }
+}
+
+fn parse_size(text: str) -> Option<(f32, f32)> {
+    let parts = std.text.replace(text, "x", " ").split(" ")
+    if parts.len() < 2u64 { return .None }
+    let ow = std.num.parse_u64(std.text.trim(parts[0u64])) ?? 0u64
+    let oh = std.num.parse_u64(std.text.trim(parts[1u64])) ?? 0u64
+    if ow >= 240u64 && oh >= 240u64 && ow <= 4096u64 && oh <= 4096u64 {
+        .Some((ow.to_f32(), oh.to_f32()))
+    } else {
+        .None
+    }
+}
+
+fn parse_cli(args: Vec<str>) -> CliOptions {
+    let o = CliOptions {}
     let i: u64 = 0u64
     while i < args.len() {
-        if args[i] == "--demo" && i + 1u64 < args.len() {
-            demo = args[i + 1u64].clone()
-            demo_arg = true
+        let arg = args[i]
+        let has_next = i + 1u64 < args.len()
+        if arg == "--demo" && has_next {
+            o.demo = args[i + 1u64].clone(); o.demo_arg = true; i += 1u64
+        } else if arg == "--headless-render" {
+            o.headless = true
+        } else if arg == "--landscape" {
+            o.landscape = true
+        } else if arg == "--folder" && has_next {
+            o.folder = args[i + 1u64].clone(); o.folder_arg = true; i += 1u64
+        } else if arg == "--exec" && has_next {
+            o.exec = args[i + 1u64].clone(); i += 1u64
+        } else if arg == "--import-pdf" && has_next {
+            o.import_pdf = args[i + 1u64].clone(); i += 1u64
+        } else if arg == "--export-pdf" {
+            o.export_pdf = true
+        } else if arg == "--embed-pdf" {
+            o.embed_flag = true
+        } else if arg == "--preview-zoom" && has_next {
+            o.preview_zoom = (std.num.parse_f64(args[i + 1u64]) ?? 1.0).to_f32(); i += 1u64
+        } else if arg == "--preview-pan" && has_next {
+            let (px, py) = parse_two_f32(args[i + 1u64])
+            o.preview_pan_x = px; o.preview_pan_y = py; i += 1u64
+        } else if arg == "--size" && has_next {
+            if parse_size(args[i + 1u64]) is .Some((w, h)) { o.win_w = w; o.win_h = h }
             i += 1u64
-        } else if args[i] == "--headless-render" {
-            headless = true
-        } else if args[i] == "--landscape" {
-            landscape = true
-        } else if args[i] == "--folder" && i + 1u64 < args.len() {
-            folder = args[i + 1u64].clone()
-            folder_arg = true
-            i += 1u64
-        } else if args[i] == "--exec" && i + 1u64 < args.len() {
-            exec = args[i + 1u64].clone()
-            i += 1u64
-        } else if args[i] == "--import-pdf" && i + 1u64 < args.len() {
-            import_pdf = args[i + 1u64].clone()
-            i += 1u64
-        } else if args[i] == "--export-pdf" {
-            export_pdf = true
-        } else if args[i] == "--embed-pdf" {
-            embed_flag = true
-        } else if args[i] == "--preview-zoom" && i + 1u64 < args.len() {
-            preview_zoom = (std.num.parse_f64(args[i + 1u64]) ?? 1.0).to_f32()
-            i += 1u64
-        } else if args[i] == "--preview-pan" && i + 1u64 < args.len() {
-            let arg = args[i + 1u64].clone()
-            let parts = std.text.replace(arg, ",", " ").split(" ")
-            let vals: Vec<f32> = []
-            for k in 0..parts.len() {
-                let t = std.text.trim(parts[k])
-                if t.len() > 0u64 { vals.push((std.num.parse_f64(t) ?? 0.0).to_f32()) }
-            }
-            if vals.len() >= 2u64 { preview_pan_x = vals[0]; preview_pan_y = vals[1] }
-            i += 1u64
-        } else if args[i] == "--size" && i + 1u64 < args.len() {
-            win_size_arg = args[i + 1u64].clone()
-            i += 1u64
-        } else if args[i] == "--no-tiles" {
-            no_tiles = true
-        } else if args[i] == "--exec-live" && i + 1u64 < args.len() {
-            exec_live = args[i + 1u64].clone()
-            i += 1u64
-        } else if args[i] == "--dump" {
-            dump = true
-        } else if args[i] == "--save" {
-            save_flag = true
+        } else if arg == "--no-tiles" {
+            o.no_tiles = true
+        } else if arg == "--exec-live" && has_next {
+            o.exec_live = args[i + 1u64].clone(); i += 1u64
+        } else if arg == "--dump" {
+            o.dump = true
+        } else if arg == "--save" {
+            o.save_flag = true
         }
         i += 1u64
     }
-    let win_w: f32 = if landscape { 860.0 } else { 411.0 }
-    let win_h: f32 = if landscape { 411.0 } else { 860.0 }
-    if win_size_arg.len() > 0u64 {
-        let parts = std.text.replace(win_size_arg, "x", " ").split(" ")
-        if parts.len() >= 2u64 {
-            let ow = std.num.parse_u64(std.text.trim(parts[0u64])) ?? 0u64
-            let oh = std.num.parse_u64(std.text.trim(parts[1u64])) ?? 0u64
-            if ow >= 240u64 && oh >= 240u64 && ow <= 4096u64 && oh <= 4096u64 {
-                win_w = ow.to_f32()
-                win_h = oh.to_f32()
-            }
-        }
+    if o.landscape && o.win_w == 411.0 && o.win_h == 860.0 {
+        o.win_w = 860.0; o.win_h = 411.0
     }
+    o
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Stdio } fails { std.os.Errno } {
+    let opts = parse_cli(std.os.args())
+    let demo = opts.demo
+    let demo_arg = opts.demo_arg
+    let headless = opts.headless
+    let folder_arg = opts.folder_arg
+    let folder = opts.folder
+    let exec = opts.exec
+    let import_pdf = opts.import_pdf
+    let export_pdf = opts.export_pdf
+    let embed_flag = opts.embed_flag
+    let no_tiles = opts.no_tiles
+    let exec_live = opts.exec_live
+    let preview_zoom = opts.preview_zoom
+    let preview_pan_x = opts.preview_pan_x
+    let preview_pan_y = opts.preview_pan_y
+    let dump = opts.dump
+    let save_flag = opts.save_flag
+    let win_w = opts.win_w
+    let win_h = opts.win_h
     let exe_path = std.os.self_path()?
     let interactive = !headless && !dump
     let state = bn.State.new()
@@ -697,12 +751,28 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
         bn.load_demo(mut state, "home")
     }
     if exec.len() > 0u64 {
-        bn.run_script(mut state, exec)
+        let exec_cmds = std.text.replace(exec, "\n", ";").split(";")
+        for ci in 0..exec_cmds.len() {
+            let cmd = std.text.trim(exec_cmds[ci])
+            if cmd.len() > 0u64 {
+                bn.run_script(mut state, cmd)
+                // Mirror a real host event: an `open` command loads the visible page before
+                // subsequent commands edit it (lazy archives otherwise overwrite edits).
+                if notes_dir.len() > 0u64 { ensure_page_loaded(mut state, notes_dir) }
+            }
+        }
         apply_load_all_pages(mut state)
         apply_page_followups(mut state)
     }
     if notes_dir.len() > 0u64 {
         ensure_page_loaded(mut state, notes_dir)
+    }
+    provide { bnpdf.Pdfium } {
+        let s_guard = 0u64
+        while s_guard < 128u64 && bn.search_work_pending(state) {
+            if !index_one_search_linux(mut state) { break }
+            s_guard += 1u64
+        }
     }
     if export_pdf {
         provide { bnpdf.Pdfium } {
@@ -767,7 +837,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 prepare_pdf_view(mut state, host)
                 let _ = bnhost.prepare_pdf_thumbs(mut state, host)
                 bnhost.wait_pdf_ready(mut state, host)
-                bn.prepare_page_previews(mut state, host)
+                let _ = bn.prepare_page_previews(mut state, host)
                 prepare_page_thumbs(mut state)
                 bn.prepare_ink_cache(mut state, host)
                 if exec_live.len() > 0u64 {
@@ -781,11 +851,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                             prepare_pdf_view(mut state, host)
                             let _ = bnhost.prepare_pdf_thumbs(mut state, host)
                             bnhost.wait_pdf_ready(mut state, host)
-                            bn.prepare_page_previews(mut state, host)
+                            let _ = bn.prepare_page_previews(mut state, host)
                             prepare_page_thumbs(mut state)
                             bn.prepare_ink_cache(mut state, host)
                         }
                     }
+                }
+                // Headless screenshots are not interactive: let budgeted preview tiles finish
+                // upgrading so captures show the crisp settled page.
+                let drain_guard = 0u64
+                while state.ink.tile_pending && drain_guard < 256u64 {
+                    let prev_imgs = state.ink.tile_images.len()
+                    bn.prepare_ink_cache(mut state, host)
+                    drain_guard += 1u64
+                    if state.ink.tile_images.len() == prev_imgs && !state.ink.tile_pending { break }
                 }
                 if no_tiles {
                     state.ink.tile_active = false

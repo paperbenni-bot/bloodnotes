@@ -30,7 +30,7 @@ fn template_by_name(name: str) -> u8 {
 
 fn cmd_back_home(mut s: State) {
     let guard = 0u64
-    while s.screen != SCREEN_HOME && guard < 4u64 {
+    while s.screen != Screen.Home && guard < 4u64 {
         go_back(mut s)
         guard += 1u64
     }
@@ -41,7 +41,7 @@ fn run_cmd(mut s: State, cmd: str) {
         cmd_back_home(mut s)
     } else if cmd == "templates" {
         cmd_back_home(mut s)
-        s.screen = SCREEN_TEMPLATES
+        s.screen = Screen.Templates
     } else if cmd.starts_with("demo ") {
         load_demo(mut s, std.text.trim(cmd[5u64..cmd.len]))
     } else if cmd.starts_with("new") {
@@ -78,14 +78,14 @@ fn run_cmd(mut s: State, cmd: str) {
             }
             s.history.undo.clear()
             s.history.redo.clear()
-            s.input.gesture = GESTURE_NONE
+            s.input.gesture = Gesture.Idle
             reset_history(mut s)
         }
     } else if cmd.starts_with("layout ") {
         let name = std.text.trim(cmd[7u64..cmd.len])
-        let l = if name == "vertical" || name == "rows" { PAGE_LAYOUT_VERTICAL }
-            else if name == "horizontal" || name == "columns" { PAGE_LAYOUT_HORIZONTAL }
-            else { PAGE_LAYOUT_SINGLE }
+        let l = if name == "vertical" || name == "rows" { PageLayout.Vertical }
+            else if name == "horizontal" || name == "columns" { PageLayout.Horizontal }
+            else { PageLayout.Single }
         fire(mut s, Msg.SetLayout(l))
     } else if cmd == "tool pen" {
         fire(mut s, Msg.SetTool(TOOL_PEN))
@@ -103,6 +103,22 @@ fn run_cmd(mut s: State, cmd: str) {
         fire(mut s, Msg.SetTool(TOOL_LASSO))
     } else if cmd == "tool select-rect" || cmd == "tool rect-select" {
         fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    } else if cmd == "tool text" {
+        fire(mut s, Msg.SetTool(TOOL_TEXT))
+    } else if cmd.starts_with("text ") {
+        // `text <nx> <ny> <content...>` places a committed text box at normalized page coords.
+        let rest = std.text.trim(cmd[5u64..cmd.len])
+        let sp1 = rest.find(" ") ?? 0xFFFF_FFFFu64
+        if sp1 != 0xFFFF_FFFFu64 && sp1 > 0u64 {
+            let after1 = std.text.trim(rest[sp1 + 1u64..rest.len])
+            let sp2 = after1.find(" ") ?? 0xFFFF_FFFFu64
+            let x_tok = rest[0u64..sp1]
+            if sp2 != 0xFFFF_FFFFu64 && sp2 > 0u64 {
+                let y_tok = after1[0u64..sp2]
+                let content = std.text.trim(after1[sp2 + 1u64..after1.len])
+                agent_text(mut s, parse_f32(x_tok), parse_f32(y_tok), content)
+            }
+        }
     } else if cmd.starts_with("shape ") || cmd.starts_with("line ") || cmd.starts_with("ellipse ")
         || cmd.starts_with("rectangle ") {
         let text = if cmd.starts_with("shape ") { cmd[6u64..cmd.len] }
@@ -163,6 +179,45 @@ fn run_cmd(mut s: State, cmd: str) {
     } else if cmd.starts_with("erase ") {
         let vals = parse_f32_list(cmd[6u64..cmd.len])
         if vals.len() >= 2u64 { agent_erase(mut s, vals[0], vals[1]) }
+    } else if cmd == "folder-root" {
+        s.home_folder = 0u64
+        s.search_text = ""
+        s.overlay = Overlay.Closed
+    } else if cmd.starts_with("folder-open ") {
+        let name = std.text.trim(cmd[12u64..cmd.len])
+        for fi in 0..s.doc.folders.len() {
+            if s.doc.folders[fi].name == name {
+                s.home_folder = s.doc.folders[fi].id
+                s.search_text = ""
+                s.overlay = Overlay.Closed
+                s.plus_menu_open = false
+                break
+            }
+        }
+    } else if cmd.starts_with("folder-inside ") {
+        let name = std.text.trim(cmd[14u64..cmd.len])
+        if name.len() > 0u64 {
+            let parent = if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(_) { s.home_folder } else { 0u64 }
+            let _ = add_folder_at(mut s.doc, name, 0u32, parent)
+            s.host.library_dirty = true
+        }
+    } else if cmd.starts_with("folder-move ") {
+        let rest = std.text.trim(cmd[12u64..cmd.len])
+        let sp = rest.find(" ") ?? 0u64
+        if sp > 0u64 {
+            let from_name = rest[0u64..sp]
+            let to_name = std.text.trim(rest[sp..rest.len])
+            let mut_from = 0u64
+            let mut_to = 0u64
+            for fi in 0..s.doc.folders.len() {
+                if s.doc.folders[fi].name == from_name { mut_from = s.doc.folders[fi].id }
+                if s.doc.folders[fi].name == to_name { mut_to = s.doc.folders[fi].id }
+            }
+            if mut_from != 0u64 && (to_name == "root" || mut_to != 0u64) {
+                let target = if to_name == "root" { 0u64 } else { mut_to }
+                if move_folder(mut s.doc, mut_from, target) { s.host.library_dirty = true }
+            }
+        }
     } else if cmd.starts_with("folder ") {
         let name = std.text.trim(cmd[7u64..cmd.len])
         if name.len() > 0u64 {
@@ -185,12 +240,16 @@ fn run_cmd(mut s: State, cmd: str) {
                 }
             }
         }
+    } else if cmd == "search-open" {
+        fire(mut s, Msg.OpenSearch)
     } else if cmd.starts_with("search ") {
-        s.search_text = std.text.trim(cmd[7u64..cmd.len]).clone()
+        set_search_text(mut s, std.text.trim(cmd[7u64..cmd.len]).clone())
     } else if cmd == "settings" {
-        s.overlay = OVERLAY_SETTINGS
+        s.overlay = Overlay.Settings
+    } else if cmd == "chrome" {
+        toggle_chrome(mut s)
     } else if cmd == "pages" {
-        if s.screen == SCREEN_EDITOR { s.pages_open = true }
+        if s.screen == Screen.Editor { s.pages_open = true }
     } else if cmd.starts_with("rename-page ") {
         let rest = std.text.trim(cmd[12u64..cmd.len])
         let sp = rest.find(" ") ?? 0u64

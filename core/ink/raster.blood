@@ -189,3 +189,25 @@ pub fn tile_rgba8(px: [f32], w: u64, h: u64) -> Vec<u8> {
     }
     move out
 }
+
+/// Converts into a reusable RGBA buffer (resizing only when dimensions change).
+pub fn tile_rgba8_into(px: [f32], w: u64, h: u64, mut out: Vec<u8>) {
+    let need = w * h * 4u64
+    if out.len() != need { out = Vec.filled<u8>(need, 0u8) }
+    for i in 0..(w * h) {
+        let o = i * 4u64
+        let a = std.num.clamp<f32>(px[o + 3u64], 0.0, 1.0)
+        if a > 0.002 {
+            let inv = 1.0 / std.num.max<f32>(px[o + 3u64], 0.00001)
+            out[o] = ui.linear_to_srgb_u8(px[o] * inv)
+            out[o + 1u64] = ui.linear_to_srgb_u8(px[o + 1u64] * inv)
+            out[o + 2u64] = ui.linear_to_srgb_u8(px[o + 2u64] * inv)
+            out[o + 3u64] = std.num.clamp<f32>(a * 255.0 + 0.5, 0.0, 255.0).to_u8()
+        } else {
+            out[o] = 0u8
+            out[o + 1u64] = 0u8
+            out[o + 2u64] = 0u8
+            out[o + 3u64] = 0u8
+        }
+    }
+}

@@ -6,7 +6,7 @@ namespace bnhost
 /// First notebook in the library that has neither a cached thumbnail nor a failed attempt for
 /// its current revision. Hosts generate one per tick so large libraries never block a frame.
 pub fn home_thumb_missing(s: bn.State) -> Option<u64> {
-    if s.screen != bn.SCREEN_HOME || !s.host.folder_ready { return .None }
+    if s.screen != bn.Screen.Home || !s.host.folder_ready { return .None }
     for i in 0..s.doc.notebooks.len() {
         let nb = s.doc.notebooks[i]
         if nb.id != 0u64 && !s.library_thumb_known(nb.id, nb.updated_ns) {
@@ -132,7 +132,7 @@ pub fn release_page_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
 /// Keeps the page-preview cache scoped to the open page-manager session and current page
 /// identity/epoch; releases uploaded previews as soon as the sheet closes or pages change.
 pub fn sync_page_thumb_session(mut s: bn.State, host: u64) needs { ui.WindowHost } {
-    if s.screen != bn.SCREEN_EDITOR || !s.pages_open {
+    if s.screen != bn.Screen.Editor || !s.pages_open {
         if s.page_thumbs.items.len() > 0u64 { release_page_thumb_items(mut s, host) }
         s.page_thumbs.nb_id = 0u64
         s.page_thumbs.file = ""
@@ -157,7 +157,7 @@ pub fn sync_page_thumb_session(mut s: bn.State, host: u64) needs { ui.WindowHost
 /// current page-manager viewport are ever requested; the active page is filled first when
 /// visible, then the remaining visible pages top-to-bottom.
 pub fn next_page_thumb_target(s: bn.State) -> Option<u64> {
-    if s.screen != bn.SCREEN_EDITOR || !s.pages_open { return .None }
+    if s.screen != bn.Screen.Editor || !s.pages_open { return .None }
     let .Some((ni, pi)) = s.page_slot() else { return .None }
     let nb = s.doc.notebooks[ni]
     if nb.id == 0u64 || s.page_thumbs.nb_id != nb.id || s.page_thumbs.epoch != s.pdf.page_epoch { return .None }

@@ -132,14 +132,14 @@ fn banner_close(mut v: ui.View<Msg>, s: State, move msg: Msg) {
 
 fn update_banner(mut v: ui.View<Msg>, s: State, with_safe: bool) {
     let text = match s.update.stage {
-        UPDATE_DOWNLOADING => "Downloading update ${s.update.tag}…"
-        UPDATE_READY => "Update ${s.update.tag} is ready to install"
-        UPDATE_FAILED => "Update failed. Tap Retry."
-        UPDATE_CHECKING => "Checking for updates…"
-        UPDATE_UP_TO_DATE => "Bloodnotes ${APP_VERSION} is up to date"
+        .Downloading => "Downloading update ${s.update.tag}…"
+        .Ready => "Update ${s.update.tag} is ready to install"
+        .Failed => "Update failed. Tap Retry."
+        .Checking => "Checking for updates…"
+        .UpToDate => "Bloodnotes ${APP_VERSION} is up to date"
         _ => ""
     }
-    let bgc = if s.update.stage == UPDATE_FAILED { COL_DANGER_SOFT } else { COL_ACCENT_SOFT }
+    let bgc = if s.update.stage == UpdateStage.Failed { COL_DANGER_SOFT } else { COL_ACCENT_SOFT }
     let st = v.style(ui.Style { bg: .Some(bgc) })
     let msg_st = v.style(text_style(font(12.5, ui.FACE_SEMIBOLD), COL_INK))
     let top_pad = if with_safe { s.view.safe_top } else { 0.0 }
@@ -150,9 +150,9 @@ fn update_banner(mut v: ui.View<Msg>, s: State, with_safe: bool) {
         v.row("msg_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.text("m", text, msg_st)
         }
-        if s.update.stage == UPDATE_READY {
+        if s.update.stage == UpdateStage.Ready {
             small_action(mut v, "Install", Msg.InstallUpdate)
-        } else if s.update.stage == UPDATE_FAILED {
+        } else if s.update.stage == UpdateStage.Failed {
             small_action(mut v, "Retry", Msg.CheckUpdate)
         }
         banner_close(mut v, s, Msg.DismissUpdate)
@@ -179,10 +179,10 @@ fn notice_banner(mut v: ui.View<Msg>, s: State, with_safe: bool) {
 /// keep the same geometry whether a banner is showing or not. The first banner reserves the
 /// status-bar/cutout inset; the clock, notch and camera cutout never overlap its text.
 fn banner_overlay(mut v: ui.View<Msg>, s: State) {
-    if s.update.stage == UPDATE_NONE && s.host.notice.len() == 0u64 { return }
+    if s.update.stage == UpdateStage.Idle && s.host.notice.len() == 0u64 { return }
     v.col("banner_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
         let first = true
-        if s.update.stage != UPDATE_NONE {
+        if s.update.stage != UpdateStage.Idle {
             update_banner(mut v, s, first)
             first = false
         }

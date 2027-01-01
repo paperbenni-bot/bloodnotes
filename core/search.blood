@@ -1,0 +1,264 @@
+/// Global/open-notebook search: pure hit computation over notebook metadata, loaded pages,
+/// cached archive texts and cached PDF texts, plus host-index target selection.
+namespace bn
+
+fn text_find_ci(hay: str, needle: str) -> Option<u64> {
+    if needle.len() == 0u64 { return .Some(0u64) }
+    let h = std.text.ascii_lower_str(hay)
+    let n = std.text.ascii_lower_str(needle)
+    let at = h.find(n) ?? 0xFFFF_FFFF_FFFF_FFFFu64
+    if at == 0xFFFF_FFFF_FFFF_FFFFu64 { .None } else { .Some(at) }
+}
+
+fn text_contains_query(hay: str, query: str) -> bool {
+    text_find_ci(hay, query) is .Some(_)
+}
+
+/// Snippet of the matching line, clipped to ~120 UTF-8 characters around the match.
+pub fn search_snippet(text: str, query: str) -> str {
+    let parts = std.text.split(text, "\n")
+    let out = ""
+    for pi in 0..parts.len() {
+        let line = std.text.trim(parts[pi])
+        if line.len() == 0u64 || !text_contains_query(line, query) { continue }
+        let byte_ix = text_find_ci(line, query) ?? 0u64
+        let before = 28u64
+        let after = 90u64
+        // Walk back up to `before` characters from the match start.
+        let start = byte_ix
+        let back = 0u64
+        while start > 0u64 && back < before {
+            let prev = start - 1u64
+            while prev > 0u64 && (line.byte(prev) & 0xC0u8) == 0x80u8 { prev -= 1u64 }
+            start = prev
+            back += 1u64
+        }
+        let end = std.num.min<u64>(line.len(), byte_ix + after)
+        let cut = end
+        while cut > start && cut < line.len() && (line.byte(cut) & 0xC0u8) == 0x80u8 { cut -= 1u64 }
+        if start > 0u64 { out.push("…") }
+        out.push(line[start..cut].clone())
+        if cut < line.len() { out.push("…") }
+        return out
+    }
+    // Fallback: clip the start of the text.
+    let cut = std.num.min<u64>(text.len(), 120u64)
+    let end = cut
+    while end > 0u64 && end < text.len() && (text.byte(end) & 0xC0u8) == 0x80u8 { end -= 1u64 }
+    text[0u64..end].clone()
+}
+
+fn find_pdf_doc(s: State, nb_id: u64, updated_ns: u64) -> Option<u64> {
+    for i in 0..s.search.pdf_docs.len() {
+        let d = s.search.pdf_docs[i]
+        if d.nb_id == nb_id && d.updated_ns == updated_ns { return .Some(i) }
+    }
+    .None
+}
+
+fn find_text_doc(s: State, nb_id: u64, updated_ns: u64) -> Option<u64> {
+    for i in 0..s.search.text_docs.len() {
+        let d = s.search.text_docs[i]
+        if d.nb_id == nb_id && d.updated_ns == updated_ns { return .Some(i) }
+    }
+    .None
+}
+
+fn push_search_hits_for(mut s: State, nb: Notebook, query: str) {
+    let pages = nb.pages.len()
+    let pdf_ix = find_pdf_doc(s, nb.id, nb.updated_ns)
+    let text_ix = find_text_doc(s, nb.id, nb.updated_ns)
+    for pi in 0..pages {
+        let page = nb.pages[pi]
+        let title = page.title.clone()
+        let label = if title.len() > 0u64 { title.clone() } else { "Page ${pi + 1u64}" }
+        let matched = false
+        let snippet = ""
+        let source = 0u8
+        if title.len() > 0u64 && text_contains_query(title, query) {
+            snippet = title.clone()
+            matched = true
+        }
+        if !matched && page.loaded {
+            for k in 0..page.texts.len() {
+                let tx = page.texts[k].text
+                if text_contains_query(tx, query) {
+                    snippet = search_snippet(tx, query)
+                    source = 1u8
+                    matched = true
+                    break
+                }
+            }
+        }
+        if !matched && text_ix is .Some(tix) {
+            let doc = s.search.text_docs[tix]
+            if pi < doc.pages.len() {
+                let tx = doc.pages[pi]
+                if text_contains_query(tx, query) {
+                    snippet = search_snippet(tx, query)
+                    source = 3u8
+                    matched = true
+                }
+            }
+        }
+        if !matched && pdf_ix is .Some(pix) && page_has_pdf(nb, pi) {
+            let doc = s.search.pdf_docs[pix]
+            let ix = page.pdf_ix
+            if ix >= 0i32 && ix.to_u64() < doc.pages.len() {
+                let tx = doc.pages[ix.to_u64()]
+                if text_contains_query(tx, query) {
+                    snippet = search_snippet(tx, query)
+                    source = 2u8
+                    matched = true
+                }
+            }
+        }
+        if matched {
+            s.search.hits.push(SearchHit { nb_id: nb.id, page_ix: pi, label, snippet, source })
+        }
+    }
+}
+
+/// Recomputes `s.search.hits` for the current query and screen context. Home searches the
+/// whole library; the editor searches the open notebook while its search panel is open.
+pub fn refresh_search(mut s: State) {
+    let query = std.text.trim(s.search_text).clone()
+    let hits: Vec<SearchHit> = []
+    s.search.hits = move hits
+    if query.len() == 0u64 { return }
+    if s.screen == Screen.Home {
+        for i in 0..s.doc.notebooks.len() {
+            push_search_hits_for(mut s, s.doc.notebooks[i], query)
+        }
+    } else if s.screen == Screen.Editor && s.search.open {
+        if s.page_slot() is .Some((ni, _)) {
+            push_search_hits_for(mut s, s.doc.notebooks[ni], query)
+        }
+    }
+}
+
+/// Sets the search query and recomputes hits immediately from any already-loaded data.
+pub fn set_search_text(mut s: State, text: str) {
+    s.search_text = text.clone()
+    refresh_search(mut s)
+}
+
+/// True when a query is active in the current screen context.
+pub fn search_active(s: State) -> bool {
+    if std.text.trim(s.search_text).len() == 0u64 { return false }
+    s.screen == Screen.Home || (s.screen == Screen.Editor && s.search.open)
+}
+
+/// True when a notebook card on home should remain visible for the current query.
+pub fn search_note_matches(s: State, nb: Notebook, query: str) -> bool {
+    if query.len() == 0u64 { return true }
+    if text_contains_query(nb.title, query) { return true }
+    for i in 0..nb.pages.len() {
+        let pt = nb.pages[i].title
+        if pt.len() > 0u64 && text_contains_query(pt, query) { return true }
+    }
+    for h in 0..s.search.hits.len() {
+        if s.search.hits[h].nb_id == nb.id { return true }
+    }
+    false
+}
+
+/// Host indexing target: `(nb_id, is_pdf, updated_ns)` for the next visible notebook that
+/// still lacks a search text/PDF index for its current revision.
+pub fn next_search_target(s: State) -> Option<(u64, bool, u64)> {
+    if !search_active(s) { return .None }
+    let only: u64 = if s.screen == Screen.Home { 0u64 } else { s.open_id }
+    // Current open notebook first (editor search or home with just-opened note), then library.
+    if only != 0u64 {
+        if notebook_index(s.doc, only) is .Some(ni) {
+            let nb = s.doc.notebooks[ni]
+            if nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64 && find_pdf_doc(s, nb.id, nb.updated_ns) is .None {
+                return .Some((nb.id, true, nb.updated_ns))
+            }
+            if find_text_doc(s, nb.id, nb.updated_ns) is .None {
+                return .Some((nb.id, false, nb.updated_ns))
+            }
+        }
+    }
+    if s.screen != Screen.Home { return .None }
+    for i in 0..s.doc.notebooks.len() {
+        let nb = s.doc.notebooks[i]
+        if nb.id == only { continue }
+        if nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64 && find_pdf_doc(s, nb.id, nb.updated_ns) is .None {
+            return .Some((nb.id, true, nb.updated_ns))
+        }
+        if find_text_doc(s, nb.id, nb.updated_ns) is .None {
+            return .Some((nb.id, false, nb.updated_ns))
+        }
+    }
+    .None
+}
+
+pub fn search_work_pending(s: State) -> bool {
+    next_search_target(s) is .Some(_)
+}
+
+fn replace_pdf_doc(mut s: State, nb_id: u64, updated_ns: u64, move pages: Vec<str>) {
+    let i = 0u64
+    while i < s.search.pdf_docs.len() {
+        if s.search.pdf_docs[i].nb_id == nb_id {
+            let _ = s.search.pdf_docs.remove(i) ?? SearchPdfDoc {}
+        } else { i += 1u64 }
+    }
+    s.search.pdf_docs.push(SearchPdfDoc { nb_id, updated_ns, pages })
+}
+
+fn replace_text_doc(mut s: State, nb_id: u64, updated_ns: u64, move pages: Vec<str>) {
+    let i = 0u64
+    while i < s.search.text_docs.len() {
+        if s.search.text_docs[i].nb_id == nb_id {
+            let _ = s.search.text_docs.remove(i) ?? SearchTextDoc {}
+        } else { i += 1u64 }
+    }
+    s.search.text_docs.push(SearchTextDoc { nb_id, updated_ns, pages })
+}
+
+/// Host callback: stores extracted PDF page texts (empty on failure) and refreshes hits.
+pub fn ingest_search_pdf(mut s: State, nb_id: u64, updated_ns: u64, move pages: Vec<str>) {
+    replace_pdf_doc(mut s, nb_id, updated_ns, move pages)
+    refresh_search(mut s)
+}
+
+/// Host callback: stores extracted archive page texts (title + typed boxes) and refreshes hits.
+pub fn ingest_search_text(mut s: State, nb_id: u64, updated_ns: u64, move pages: Vec<str>) {
+    replace_text_doc(mut s, nb_id, updated_ns, move pages)
+    refresh_search(mut s)
+}
+
+/// Jumps the editor to `page_ix` using the active layout (used by search result taps).
+pub fn jump_to_page(mut s: State, page_ix: u64) {
+    let .Some((ni, _)) = s.page_slot() else { return }
+    let total = s.doc.notebooks[ni].pages.len()
+    if total == 0u64 { return }
+    let ix = std.num.min<u64>(page_ix, total - 1u64)
+    stop_fling_for_touch(mut s)
+    if is_continuous_layout(s) {
+        scroll_to_page(mut s, ix)
+    } else {
+        s.page_ix = ix
+        reset_view(mut s)
+    }
+    reset_history(mut s)
+    s.pages_open = false
+    reset_page_scroll(mut s)
+    s.overlay = Overlay.Closed
+    note_zoom_activity(mut s)
+}
+
+/// Opens a home search hit in its notebook at the matching page.
+pub fn open_search_hit(mut s: State, nb_id: u64, page_ix: u64) {
+    if notebook_index(s.doc, nb_id) is .None { return }
+    s.search.open = false
+    s.search_text = ""
+    refresh_search(mut s)
+    if s.screen != Screen.Editor || s.open_id != nb_id {
+        open_notebook(mut s, nb_id)
+    }
+    jump_to_page(mut s, page_ix)
+    refresh_search(mut s)
+}

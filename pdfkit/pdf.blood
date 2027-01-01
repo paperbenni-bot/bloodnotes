@@ -18,6 +18,13 @@ extern service Pdfium {
     fn set_stroke_color(obj: u64, r: u32, g: u32, b: u32, a: u32) -> i32 = "bn_pdf_set_stroke_color"
     fn set_fill_color(obj: u64, r: u32, g: u32, b: u32, a: u32) -> i32 = "bn_pdf_set_fill_color"
     fn set_stroke_width(obj: u64, width: f32) -> i32 = "bn_pdf_set_stroke_width"
+    fn load_standard_font(doc: u64, name: [u8]) -> u64 = "bn_pdf_load_standard_font"
+    fn close_font(font: u64) = "bn_pdf_close_font"
+    fn add_text_line(
+        doc: u64, page: u64, font: u64, utf8: [u8], x: f32, y: f32, size: f32,
+        r: u32, g: u32, b: u32
+    ) -> i32 = "bn_pdf_add_text_line"
+    fn page_text_utf8(doc: u64, index: i32, mut out: [u8]) -> u64 = "bn_pdf_page_text_utf8"
     fn set_line_cap(obj: u64, cap: i32) -> i32 = "bn_pdf_set_line_cap"
     fn set_line_join(obj: u64, join: i32) -> i32 = "bn_pdf_set_line_join"
     fn insert_object(page: u64, obj: u64) -> i32 = "bn_pdf_insert_object"
@@ -143,6 +150,45 @@ pub fn worker_shutdown() needs { Pdfium } {
     Pdfium.worker_shutdown()
 }
 
+// --- text extraction (search) ----------------------------------------------
+
+fn extract_text_buf(doc: u64, index: i32, cap: u64) -> str needs { Pdfium } {
+    if doc == 0u64 || cap == 0u64 { return "" }
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let dst = buf.items.slice_mut(0u64, cap)
+    let need = Pdfium.page_text_utf8(doc, index, mut dst)
+    if need == 0u64 || need > cap { return "" }
+    (std.text.from_utf8_slice(dst[0u64..need]) ?? "").clone()
+}
+
+/// Extracts page texts for up to `max_pages` PDF pages in one document open (used for search
+/// indexing). Pages with no text yield `""`.
+pub fn page_texts(data: [u8], max_pages: u64) -> Vec<str> needs { Pdfium } {
+    let out: Vec<str> = []
+    if data.len() == 0u64 || max_pages == 0u64 { return out }
+    let doc = Pdfium.doc_from_mem(data, 0u64)
+    if doc == 0u64 { return out }
+    defer Pdfium.close_doc(doc)
+    let n = Pdfium.page_count(doc)
+    if n <= 0i32 { return out }
+    let total = std.num.min<u64>(n.to_u64(), max_pages)
+    for i in 0..total {
+        let text = extract_text_buf(doc, i.to_i32(), 256u64 * 1024u64)
+        // Retry a larger buffer once when the page text overflowed the initial capacity.
+        if text.len() == 0u64 {
+            let retry = Vec.filled<u8>(1024u64 * 1024u64, 0u8)
+            let dst = retry.items.slice_mut(0u64, 1024u64 * 1024u64)
+            let need = Pdfium.page_text_utf8(doc, i.to_i32(), mut dst)
+            if need > 0u64 && need <= 1024u64 * 1024u64 {
+                out.push((std.text.from_utf8_slice(dst[0u64..need]) ?? "").clone())
+                continue
+            }
+        }
+        out.push(move text)
+    }
+    out
+}
+
 // --- vector export ---------------------------------------------------------
 
 fn rgb(rgb_hex: u32) -> (u32, u32, u32) {
@@ -217,6 +263,30 @@ fn draw_page_strokes(page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32) ne
     }
 }
 
+/// Adds editable, selectable text boxes as PDFium text objects (Helvetica). Line wrapping
+/// matches the editor/preview estimate from `bn.text_box_lines`.
+fn draw_page_texts(page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32, doc: u64, font: u64) needs { Pdfium } {
+    if font == 0u64 || page_rec.texts.len() == 0u64 { return }
+    for ti in 0..page_rec.texts.len() {
+        let tb = page_rec.texts[ti]
+        if tb.text.len() == 0u64 { continue }
+        let (r, g, b) = rgb(tb.color)
+        let sz = std.num.clamp<f32>(tb.size, 1.0, 500.0)
+        let lines = bn.text_box_lines(tb.text, sz, std.num.max<f32>(tb.w, 1.0))
+        let line_h = sz * bn.TEXT_LINE_H
+        for li in 0..lines.len() {
+            let line = lines[li]
+            if line.len() == 0u64 { continue }
+            let top = tb.y + li.to_f32() * line_h + sz * 0.88
+            let x = map_x(tb.x, sx)
+            let y = map_y(top, sy, lh)
+            let _ = Pdfium.add_text_line(
+                doc, page, font, std.bytes.of_str(line), x, y, sz * sy, r, g, b
+            )
+        }
+    }
+}
+
 /// Adds every stroke as real PDF path objects to the matching pages of a copy of `data` and
 /// returns the annotated PDF bytes (text, links and pages of the original stay intact).
 /// Paper pages appended after the PDF pages of a mixed notebook become new PDF pages.
@@ -229,6 +299,8 @@ pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Opt
     if original_count <= 0i32 { return .None }
     let lw = if page_w >= 50.0 && page_w <= 10000.0 { page_w } else { bn.PAGE_W }
     let lh = if page_h >= 50.0 && page_h <= 10000.0 { page_h } else { bn.PAGE_H }
+    let font = Pdfium.load_standard_font(doc, std.bytes.of_str("Helvetica"))
+    defer { if font != 0u64 { Pdfium.close_font(font) } }
     for pi in 0..pages.len() {
         let page_rec = pages[pi]
         let pdf_ix = page_rec.pdf_ix
@@ -238,7 +310,10 @@ pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Opt
             let pw = Pdfium.page_width(page).to_f32()
             let ph = Pdfium.page_height(page).to_f32()
             if pw > 0.0 && ph > 0.0 {
-                draw_page_strokes(page, page_rec, pw / lw, ph / lh, lh)
+                let sx = pw / lw
+                let sy = ph / lh
+                draw_page_strokes(page, page_rec, sx, sy, lh)
+                draw_page_texts(page, page_rec, sx, sy, lh, doc, font)
                 let _ = Pdfium.generate_content(page)
             }
             Pdfium.close_page(page)
@@ -248,6 +323,7 @@ pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Opt
             let page = Pdfium.page_new(doc, new_index, lw, lh)
             if page == 0u64 { continue }
             draw_page_strokes(page, page_rec, 1.0, 1.0, lh)
+            draw_page_texts(page, page_rec, 1.0, 1.0, lh, doc, font)
             let _ = Pdfium.generate_content(page)
             Pdfium.close_page(page)
         }

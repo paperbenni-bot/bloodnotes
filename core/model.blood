@@ -5,6 +5,7 @@ namespace bn
 pub const PAGE_W: f32 = 595.0
 pub const PAGE_H: f32 = 842.0
 
+/// Persisted paper-template wire codes (`.bnote` JSON format values; not runtime UI state).
 pub const TEMPLATE_BLANK: u8 = 0u8
 pub const TEMPLATE_RULED: u8 = 1u8
 pub const TEMPLATE_GRID: u8 = 2u8
@@ -13,6 +14,9 @@ pub const TEMPLATE_COUNT: u64 = 4u64
 /// Page template override meaning "use the notebook's template".
 pub const PAGE_TEMPLATE_INHERIT: u8 = 255u8
 
+/// Ink tool codes stored directly in `.bnote` strokes and read by PDF export/thumbnail code.
+/// They stay numeric because they are part of the on-disk format; runtime UI state
+/// (`Screen`, `Overlay`, `Gesture`, `PageLayout`, `PointerKind`, `UpdateStage`) uses enums.
 pub const TOOL_PEN: u8 = 0u8
 pub const TOOL_HIGHLIGHT: u8 = 1u8
 pub const TOOL_ERASER: u8 = 2u8
@@ -21,7 +25,8 @@ pub const TOOL_ELLIPSE: u8 = 4u8
 pub const TOOL_RECT: u8 = 5u8
 pub const TOOL_LASSO: u8 = 6u8
 pub const TOOL_SELECT_RECT: u8 = 7u8
-pub const TOOL_MAX: u8 = 7u8
+pub const TOOL_TEXT: u8 = 8u8
+pub const TOOL_MAX: u8 = 8u8
 
 pub fn is_shape_tool(tool: u8) -> bool {
     tool == TOOL_LINE || tool == TOOL_ELLIPSE || tool == TOOL_RECT
@@ -52,9 +57,22 @@ pub struct Stroke {
     pub points: Vec<Pt> = []
 }
 
+/// Editable text box placed on a page: top-left in page points, wrap width in points,
+/// font size in points and 0xRRGGBB ink colour. Persisted in `PageData`.
+@derive(std.Json)
+pub struct TextBox {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 260.0
+    pub text: str = ""
+    pub size: f32 = 18.0
+    pub color: u32 = 0x23262D
+}
+
 @derive(std.Json)
 pub struct Page {
     pub strokes: Vec<Stroke> = []
+    pub texts: Vec<TextBox> = []
     /// False for placeholder pages of a lazy-loaded v2 archive (strokes read on demand).
     pub loaded: bool = true
     /// Runtime-only content revision for low-res page-preview caches (never serialized).
@@ -73,6 +91,7 @@ pub struct Page {
 @derive(std.Json)
 pub struct PageData {
     pub strokes: Vec<Stroke> = []
+    pub texts: Vec<TextBox> = []
     pub template: u8 = PAGE_TEMPLATE_INHERIT
     pub title: str = ""
 }
@@ -403,6 +422,57 @@ pub fn folder_path(doc: Doc, id: u64) -> str {
         out.push(names[i])
     }
     out
+}
+
+/// Folder ids from the top-level ancestor down to `id` (empty for root/unknown).
+pub fn folder_chain(doc: Doc, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let cur = id
+    let guard = 0u64
+    while cur != 0u64 && guard < 128u64 {
+        if folder_index(doc, cur) is .Some(_) {
+            out.push(cur)
+            let p = folder_parent(doc, cur)
+            if p == cur || p == 0u64 { break }
+            cur = p
+        } else {
+            break
+        }
+        guard += 1u64
+    }
+    out.reverse()
+    move out
+}
+
+/// True when `folder` is `ancestor` itself or nested somewhere beneath it.
+pub fn folder_is_descendant(doc: Doc, folder: u64, ancestor: u64) -> bool {
+    if folder == 0u64 || ancestor == 0u64 { return false }
+    let cur = folder
+    let guard = 0u64
+    while cur != 0u64 && guard < 128u64 {
+        if cur == ancestor { return true }
+        let p = folder_parent(doc, cur)
+        if p == cur || p == 0u64 { break }
+        cur = p
+        guard += 1u64
+    }
+    false
+}
+
+pub fn can_move_folder(doc: Doc, id: u64, parent: u64) -> bool {
+    if id == 0u64 || folder_index(doc, id) is .None { return false }
+    if parent != 0u64 && folder_index(doc, parent) is .None { return false }
+    if parent == id { return false }
+    !folder_is_descendant(doc, parent, id)
+}
+
+/// Reparents folder `id` under `parent` (0 = top level), rejecting cycles/self moves.
+pub fn move_folder(mut doc: Doc, id: u64, parent: u64) -> bool {
+    if !can_move_folder(doc, id, parent) { return false }
+    let .Some(fi) = folder_index(doc, id) else { return false }
+    if doc.folders[fi].parent == parent { return false }
+    doc.folders[fi].parent = parent
+    true
 }
 
 /// Number of notes directly inside folder `id`.

@@ -173,7 +173,7 @@ pub fn seed_demo_doc(mut s: State) -> u64 {
 /// Reset document/editor state while keeping host capabilities (icons, safe areas, updater).
 pub fn reset_doc_state(mut s: State) {
     s.doc = Doc {}
-    s.screen = SCREEN_HOME
+    s.screen = Screen.Home
     s.open_id = 0u64
     s.page_ix = 0u64
     s.tool = TOOL_PEN
@@ -185,7 +185,7 @@ pub fn reset_doc_state(mut s: State) {
     s.view.zoom = 1.0
     s.view.pan_x = 0.0
     s.view.pan_y = 0.0
-    s.view.page_layout = PAGE_LAYOUT_SINGLE
+    s.view.page_layout = PageLayout.Single
     s.view.page_layout_auto = true
     s.chrome_hidden = false
     s.finger_draw = false
@@ -196,14 +196,14 @@ pub fn reset_doc_state(mut s: State) {
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
     s.pages_open = false
-    s.overlay = OVERLAY_NONE
+    s.overlay = Overlay.Closed
     s.overlay_id = 0u64
     s.overlay_text = ""
     s.home_folder = 0u64
     s.search_text = ""
     s.input.pressure = 0.55
-    s.input.tool_kind = TOOLKIND_UNKNOWN
-    s.input.gesture = GESTURE_NONE
+    s.input.tool_kind = PointerKind.Unknown
+    s.input.gesture = Gesture.Idle
     s.input.gesture_moved = false
     s.input.scroll_drag_active = false
     s.input.fling_active = false
@@ -298,7 +298,7 @@ pub fn load_demo(mut s: State, name: str) {
     if name == "folder" {
         s.host.folder_ready = false
         s.host.folder_label = ""
-        s.screen = SCREEN_HOME
+        s.screen = Screen.Home
         return
     }
     s.host.folder_ready = true
@@ -308,7 +308,7 @@ pub fn load_demo(mut s: State, name: str) {
     }
     let first = seed_demo_doc(mut s)
     if name == "templates" {
-        s.screen = SCREEN_TEMPLATES
+        s.screen = Screen.Templates
     } else if name == "editor" || name == "pen" {
         open_notebook(mut s, first)
     } else if name == "highlight" {
@@ -326,22 +326,20 @@ pub fn load_demo(mut s: State, name: str) {
         open_notebook(mut s, first)
         fire(mut s, Msg.NextPage)
     } else if name == "update" {
-        s.view.safe_top = 32.0
-        s.view.safe_bottom = 16.0
-        s.update.stage = UPDATE_READY
+        set_safe_insets(mut s, 32.0, 16.0)
+        s.update.stage = UpdateStage.Ready
         s.update.tag = "v0.2.3"
-        s.screen = SCREEN_EDITOR
+        s.screen = Screen.Editor
         fire(mut s, Msg.OpenNotebook(first))
     } else if name == "update_failed" {
-        s.view.safe_top = 32.0
-        s.view.safe_bottom = 16.0
-        s.update.stage = UPDATE_FAILED
+        set_safe_insets(mut s, 32.0, 16.0)
+        s.update.stage = UpdateStage.Failed
         s.update.tag = "v0.2.3"
-        s.screen = SCREEN_EDITOR
+        s.screen = Screen.Editor
         fire(mut s, Msg.OpenNotebook(first))
     } else if name == "plus" {
         s.plus_menu_open = true
-        s.screen = SCREEN_HOME
+        s.screen = Screen.Home
     } else if name == "stress" || name == "flood" {
         let flood = name == "flood"
         let rows: u64 = if flood { 100u64 } else { 50u64 }
@@ -383,7 +381,7 @@ pub fn load_demo(mut s: State, name: str) {
             let p = 0.28 + 0.62 * u + 0.08 * std.f32.sin(u * 17.0)
             pts.push(Pt { x, y, p: std.num.clamp<f32>(p, 0.05, 0.95) })
         }
-        s.input.gesture = GESTURE_DRAW
+        s.input.gesture = Gesture.Draw
         s.input.current = Stroke { tool: TOOL_PEN, color: 0x2F5BFF, size: 5.0, points: move pts }
     } else if name == "grid" {
         if notebook_index(s.doc, 3u64) is .Some(i) {
@@ -396,6 +394,6 @@ pub fn load_demo(mut s: State, name: str) {
             open_notebook(mut s, id)
         }
     } else {
-        s.screen = SCREEN_HOME
+        s.screen = Screen.Home
     }
 }

@@ -26,10 +26,10 @@ features:
     details: Each notebook is one .bnote ZIP archive in a folder you pick with Android's document picker or pass as --folder on Linux — metadata, one compressed entry per page (inflated only when shown), and optional embedded PDF. Folders live in a shared library.json beside your notes. No database, no lock-in.
   - title: Sync with Syncthing
     details: Use a synced folder and edits made on either device show up on the other. Last writer wins per file; conflict copies stay separate files.
-  - title: Stylus-first, shapes and selection
-    details: Pressure-sensitive pen width, stylus eraser button, a hand/pencil toggle for finger scrolling or finger drawing (hold it for a tooltip), two-finger pan/zoom, and stylus-priority palm handling on Android. Draw straight lines, ellipses and rectangles from a drag preview, then lasso- or box-select strokes to drag them around or delete them. Mouse and trackpad work on desktop.
+  - title: Stylus-first, shapes, selection and text
+    details: Pressure-sensitive pen width, stylus eraser tip and a barrel-button hold-to-erase mode, a hand/pencil toggle for finger scrolling or finger drawing (hold it for a tooltip), two-finger pan/zoom, and stylus-priority palm handling on Android. Draw straight lines, ellipses and rectangles from a drag preview, lasso- or box-select strokes to drag them around or delete them, and place editable wrapped text boxes with the T tool. Mouse and trackpad work on desktop.
   - title: A real notebook, organised
-    details: A Notewise-inspired home with search, nested folders and real cached page thumbnails; a virtualized page manager that renders and caches only visible page previews and flings on touch; blank, ruled, grid and dot templates; 40-step undo/redo; transient zoom and page scrubbers; tap-to-hide chrome with Android fullscreen; an in-app updater.
+    details: A Notewise-inspired home with tappable nested-folder breadcrumbs, folder moves, compact responsive cards and real cached page thumbnails; global search across titles, typed text and imported-PDF text with jump-to-page results (also in the editor); a virtualized page manager that renders and caches only visible page previews and flings on touch; blank, ruled, grid and dot templates; 40-step undo/redo; transient zoom and page scrubbers; stable tap-to-hide chrome with Android fullscreen; an in-app updater.
   - title: Handles scribble-filled pages
     details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke, indexed spatially and bounded to the visible grid + 8. Panning shows fast 128 px previews upgraded within a per-frame CPU budget; blank tiles are skipped; dense pages up to 100k+ points stay fluid.
   - title: Flick with real inertia
@@ -46,6 +46,8 @@ features:
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pdf.png" alt="Annotated PDF" style="border-radius:18px"><figcaption>PDF notebook — highlighter + pen ink, exported as vector PDF</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/editor.png" alt="Editor" style="border-radius:18px"><figcaption>Editor — pressure ink, highlighter, options pill, toolbar</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/tools.png" alt="Shapes and selection" style="border-radius:18px"><figcaption>Drawing tools — line, ellipse and rectangle, plus lasso/rect stroke selection with drag-move and delete</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/text.png" alt="Text tool" style="border-radius:18px"><figcaption>Text tool — editable wrapped text boxes with colour and size options</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/search.png" alt="Search" style="border-radius:18px"><figcaption>PDF and notebook search — matching pages with snippets and tap-to-jump</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/zoom.png" alt="Zoomed ink" style="border-radius:18px"><figcaption>160% zoom — strokes stay sharp</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/templates.png" alt="Templates" style="border-radius:18px"><figcaption>Template picker</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/highlight.png" alt="Highlighter" style="border-radius:18px"><figcaption>Highlighter palette</figcaption></figure>
@@ -67,7 +69,17 @@ features:
 
 ## Status
 
-vBNVERSIONTOKEN focuses on page-manager performance and a full set of drawing/selection tools:
+vBNVERSIONTOKEN adds a text tool, library/PDF search with jump-to-page, stylus barrel-button erasing, breadcrumb folder navigation and smoother preview tiling:
+
+- **Text tool:** the T toolbar button places editable wrapped text boxes on any page. Tap empty space to create or an existing box to edit it in the floating field panel (Android IME + desktop keyboard); choose pen colours/sizes in the options pill, commit with Done (one undo step) or Delete. Boxes persist in page payloads (`texts`), render crisply with the UI text renderer, appear in thumbnails/page previews via shared bitmap glyph rendering, and export as real selectable PDF text.
+- **Search with jump to matching pages:** the home top bar searches the whole library and a search button in the editor top bar searches the open notebook. Hits cover notebook/page titles, typed text, archived page text and PDF text extracted with PDFium; matching pages show snippets and tapping one jumps to that page. Indexing runs incrementally on host ticks with per-notebook revision-keyed caches.
+- **Stylus barrel-button eraser:** Android reports stylus primary/secondary button state as wire event 210; holding the barrel button turns the next stylus touch or an active pen stroke into an eraser, and releasing returns to the selected pen/highlighter.
+- **Home navigation:** nested folders expose tappable breadcrumbs back to any ancestor, folders can move into/out of other folders (cycle/self guarded), and compact ~160 dp cards fit up to 8 columns on large tablets instead of only a few oversized cards.
+- **Smoothness and hidden-chrome stability:** soft-mode 128 px preview tiles now build under a shared per-frame CPU budget on first open, page/scale changes, panning and catch-up (full tiles upgrade within the same budget while the active low-res underlay keeps ink readable); blank previews are skipped; scratch buffers are reused; ZIP central directories parse once per visible-page batch; PDF thumbnail and 2048 px page uploads are capped at one texture per frame; tap-to-hide chrome freezes editor layout safe insets so Android immersive transitions never move or rebuild the page ink.
+- **Tech-debt cleanup:** runtime states use enums (`Screen`, `Overlay`, `Gesture`, `PointerKind`, `UpdateStage`, `PageLayout`, `PageBtnKind`) while persisted `.bnote` wire codes stay numeric and documented; Android event handling and desktop CLI parsing are split into helpers; text editing and search live in dedicated core modules.
+- 63 pure-Blood tests, lint/dead-code clean, 33 Lucide icons bundled, signed APK and Linux build.
+
+v0.12.0 focused on page-manager performance and a full set of drawing/selection tools:
 
 - **Virtualized, cached page manager:** the Pages sheet builds only rows intersecting its
   viewport and requests previews only for pages actually visible. Opening it no longer inflates

@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.12.0, arm64-v8a, Android 9+)** | [bloodnotes-0.12.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.12.0.apk) |
-| **Linux bundle (v0.12.0, x86_64)** | [bloodnotes-0.12.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.12.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.13.0, arm64-v8a, Android 9+)** | [bloodnotes-0.13.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.13.0.apk) |
+| **Linux bundle (v0.13.0, x86_64)** | [bloodnotes-0.13.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.13.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,48 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.12.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.13.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.12.0 — virtualized, cached and kinetic page manager; line/ellipse/rectangle drawing tools; lasso and rectangle stroke selection.**
+> **Status: v0.13.0 — text tool, library/PDF search with jump-to-page, stylus barrel-button eraser, breadcrumb folder navigation and smoother preview tiling.**
+> - **Text tool.** A new **T** tool places editable text boxes on any page (tap empty
+>   space to create, tap an existing box to edit it). A floating field panel works with the
+>   Android IME bridge and desktop keyboard; colour and size come from the options pill,
+>   Done commits with one undo step, and Delete removes the box. Text wraps to its box width,
+>   stays crisp at every zoom via the UI text renderer, appears in page-thumbnail/page-manager
+>   previews, and exports to annotated PDFs as real selectable PDF text (Helvetica). Boxes
+>   persist in each page payload (`texts`) with backward-compatible decoding of older notes.
+> - **Search with jump to matching pages.** The top search bar on home searches the whole
+>   library, and a search button in the editor top bar searches the open notebook. Results
+>   match notebook/page titles, typed text boxes, archived page text, and text extracted from
+>   imported PDFs through PDFium; matching pages show a snippet and tapping one jumps straight
+>   to that page. Indexing runs incrementally on host ticks with per-notebook caches keyed by
+>   revision, so typing stays responsive.
+> - **Stylus barrel-button eraser.** The Android host reads stylus primary/secondary button
+>   state and reports changes as wire event 210. Holding the barrel button turns the next
+>   stylus touch (or a pen stroke already in progress) into an eraser; releasing it returns to
+>   the selected pen/highlighter, with toolbar/options feedback while held.
+> - **Home navigation and layout.** Nested folders show tappable breadcrumbs back to any
+>   ancestor; folders can be moved into or out of other folders (with cycle/self guards) via
+>   the folder action sheet; and cards use a compact ~160 dp grid target so large tablets show
+>   up to 8 columns instead of only a few oversized cards.
+> - **Smoothness and hidden-chrome stability.** Soft-mode 128 px preview tile bakes now run
+>   under a shared per-frame CPU budget for first opens, page/scale changes, panning and
+>   catch-up (full tiles upgrade under the same budget while the low-res active page underlay
+>   keeps ink readable); blank previews are skipped; preview/tile scratch buffers are reused;
+>   ZIP central directories parse once per visible-page batch; PDF thumbnail and 2048 px page
+>   uploads are capped at one texture per frame. Tap-to-hide chrome now freezes editor layout
+>   safe insets so Android immersive transitions cannot rescale/reposition the page or
+>   rebuild ink tiles over the writing.
+> - **Tech-debt cleanup.** Runtime states use enums (`Screen`, `Overlay`, `Gesture`,
+>   `PointerKind`, `UpdateStage`, `PageLayout`, `PageBtnKind`) while persisted `.bnote` wire
+>   codes stay numeric and documented; Android event handling and desktop CLI parsing were
+>   split into focused helpers; text editing and search live in their own core modules.
+> - 63 pure-Blood tests, lint/dead-code clean, 33 Lucide icons bundled, signed APK and Linux
+>   build.
+>
+> **v0.12.0 — virtualized, cached and kinetic page manager; line/ellipse/rectangle drawing tools; lasso and rectangle stroke selection.**
 > - **Virtualized, cached page manager.** The Pages sheet now builds only the rows intersecting its
 >   viewport and requests previews only for pages actually visible. It no longer inflates the
 >   whole archive on open: each visible page is inflated individually from its compressed entry.
@@ -330,20 +367,29 @@ binary, so keep the folder together).
   &nbsp;
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/settings.png" width="23%" alt="Settings sheet: Notes folder, update check, website and version">
 </p>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/text.png" width="30%" alt="Text tool: editable wrapped text boxes placed on a ruled page, with colour and size options">
+  &nbsp;
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/search.png" width="30%" alt="Search: PDF text search results with page snippets and tap-to-jump">
+  &nbsp;
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/page-grid.png" width="30%" alt="Pages sheet: virtualized thumbnail grid with per-page rename and delete">
+</p>
 
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
 the APK. They live in the separate [paperbenni-bot/assets](https://github.com/paperbenni-bot/assets)
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.12.0
+## What works in v0.13.0
 
 - **Library, folders and thumbnails.** A Notewise-inspired home with search, one mixed grid of
   nested folders and notes, cover-cropped first-page thumbnails on fixed-height cards (text above,
   long titles shrink only the preview), ••• note/folder action sheets, rename/delete notes, and a
   Settings sheet for the Notes folder, updates and website. Folders create inside the current
-  folder, navigate back to their parent, show subfolder counts, move with notes via full paths,
-  and delete recursively (descendant notes move to the parent).
+  folder, navigate with tappable breadcrumbs or back to any ancestor, show subfolder counts,
+  move with notes via full paths, and delete recursively (descendant notes move to the parent).
+  Folders can be moved into/out of other folders from their action sheet (cycles rejected),
+  and the compact responsive grid fits up to eight columns on large tablets.
   Template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
   Single / Vertical / Horizontal page layouts (PDFs default to vertical continuous; layout choice
   persists per notebook).
@@ -365,10 +411,23 @@ refreshed only for major visual releases, not for every app release.
   deadzone filtering so parallel two-finger scrolling never jitters the zoom. On Android, tapping
   Search or any dialog text field opens the system keyboard through the hidden-EditText IME
   bridge with selection and caret sync.
+- **Text tool.** The **T** toolbar button places editable text boxes on any page: tap empty
+  space to create, tap a box to edit it; type in the floating field panel (Android IME and
+  desktop keyboard), pick pen colours/sizes in the options pill, press Done to commit (one undo
+  step) or Delete to remove. Text wraps to the box width, draws crisp with the real UI font at
+  every zoom, appears in page thumbnails and page-manager previews through the shared bitmap
+  preview rasterizer, and is written into annotated PDF exports as real selectable text.
+- **Search.** The home top bar searches the whole library and the editor top-bar search button
+  searches the open notebook. Matches cover notebook/page titles, typed text boxes, archived
+  page text and PDF text extracted via PDFium; matching pages list a snippet and tapping one
+  jumps to that page. Extraction is incremental on host ticks with per-notebook caches keyed
+  by revision.
 - **Touch modes and chrome.** The hand/pencil icon at the right of the bottom toolbar toggles
   finger scrolling (default) and finger drawing/erasing; holding it shows a tooltip. In draw
   mode two fingers still pan and zoom. A single finger tap toggles all editor chrome; on Android
-  hiding chrome also enters immersive fullscreen (status and navigation bars hidden). A finger
+  hiding chrome also enters immersive fullscreen (status and navigation bars hidden); editor
+  layout safe insets are frozen while hidden, so hiding/showing chrome never shifts, rescales
+  or rebuilds the page/ink tiles. A finger
   tap in draw mode cancels the pending stroke instead of leaving a dot. Continuous layouts get
   a full-height right-edge page scrubber (top = first page, bottom = last) that fades out 2.5 s
   after activity. The page indicator opens a **Pages** sheet for jumping to, renaming and
@@ -377,7 +436,9 @@ refreshed only for major visual releases, not for every app release.
 - **Stylus support.** On Android the patched host forwards `MotionEvent` pressure/tool type,
   consumes every coalesced historical sample in time order, pressure changes pen width, the
   stylus eraser button erases, and a stylus landing while a finger/palm is down cancels the
-  finger stroke. Palm touches reported as `TOOL_TYPE_PALM` are ignored. A finger pans or draws
+  finger stroke. Holding the stylus barrel button (primary or secondary) temporarily turns the
+  pen into an eraser (even mid-stroke) and releasing it returns to the selected pen/highlighter.
+  Palm touches reported as `TOOL_TYPE_PALM` are ignored. A finger pans or draws
   according to the bottom-bar mode toggle; stylus input always draws/erases. Desktop uses a
   constant 0.55 pressure.
 - **Plain-file storage v2 and Syncthing.** One `.bnote` ZIP archive per notebook in the chosen
@@ -408,7 +469,8 @@ refreshed only for major visual releases, not for every app release.
   textures (max 2048 px, LRU 2) so neighbouring pages stay crisp while scrolling without
   blocking interactive work. **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original
   PDF plus every stroke as real PDF path objects (pressure widths for pen, translucent Multiply
-  highlighter), so text stays selectable and links survive. Exported `*-annotated.pdf` files are
+  highlighter) and every text box as real PDF text objects, so text stays selectable and links
+  survive. Search extracts page text with PDFium to find and jump to matching pages. Exported `*-annotated.pdf` files are
   not auto-imported as notebooks.
 - **Updater.** Same flow as the Set game: GitHub latest release → background download → banner
   with Install; Android uses PackageInstaller, Linux replaces the binary and restarts.
@@ -448,7 +510,8 @@ WILL and Android stylus guidance point at the same set of techniques):
    - appended highlighter: only tiles it touches are re-baked from scratch, preserving
      highlighters-under-pen order everywhere else;
    - undo/redo/erase: visible tiles are marked stale and re-baked lazily when visible;
-   - page or zoom change: old tiles are released and the visible grid is rebuilt.
+   - page or zoom change (and first open): old tiles are released and the visible grid is
+    rebuilt from budgeted 128 px previews upgraded to full tiles under the frame budget.
    The cache is sized to `visible_grid + 8` (never evicting tiles claimed by the current frame);
    the spatial index for a page is kept across zoom changes and updated incrementally; blank
    tiles skip raster/upload entirely.
@@ -565,9 +628,9 @@ gesture (preview tiles + catch-up) without a touch screen.
 
 ## Roadmap
 
-- **Next** — velocity-aware tile prefetch; PDF text search (PDFium text API) with jump-to-page;
-  share sheet on Android; text boxes; partial-stroke eraser; PDF outlines; per-page tile cache
-  reuse across page switches; higher-resolution previews for non-active pages on demand.
+- **Next** — velocity-aware tile prefetch; share sheet on Android; partial-stroke eraser; PDF
+  outlines/bookmarks; per-page tile cache reuse across page switches; higher-resolution
+  previews for non-active pages on demand; text box resize handles and richer fonts.
 - **Later** — true multiply-blended highlighter rendering; images; handwriting OCR; tape;
   audio; optional infinite canvas; hand-drawn scribble-to-fill shapes.
 

@@ -43,23 +43,24 @@ pub fn api_url() -> str needs { std.sys.Env } {
     if custom.len() > 0u64 { custom } else { API_URL }
 }
 
-fn write_status(dir: str, stage: u64, tag: str) needs { std.sys.Fs } {
-    let line = "$stage $tag\n"
+fn write_status(dir: str, stage: bn.UpdateStage, tag: str) needs { std.sys.Fs } {
+    let line = "${bn.update_stage_code(stage)} $tag\n"
     let _ = try { std.sys.Fs.write_atomic(status_path(dir), std.bytes.of_str(line))?; true } catch { std.sys.IoError { .. } => false }
 }
 
 pub fn reset_status(dir: str) needs { std.sys.Fs } {
-    write_status(dir, bn.UPDATE_NONE, "")
+    write_status(dir, bn.UpdateStage.Idle, "")
     write_request(dir, 0u64)
 }
 
-/// Read `(stage, tag)` from the status file; `(0, "")` when missing or unreadable.
-pub fn read_status(dir: str) -> (u64, str) needs { std.sys.Fs } {
-    let raw = try { std.sys.Fs.read_regular_bounded(status_path(dir), 128u64)? } catch { std.sys.IoError { .. } => return (0u64, "") }
-    let text = try { raw.into_str()? } catch { std.Malformed { .. } => return (0u64, "") }
-    if text.len() == 0u64 { return (0u64, "") }
+/// Read `(stage, tag)` from the status file; `(None, "")` when missing or unreadable.
+pub fn read_status(dir: str) -> (bn.UpdateStage, str) needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded(status_path(dir), 128u64)? } catch { std.sys.IoError { .. } => return (bn.UpdateStage.Idle, "") }
+    let text = try { raw.into_str()? } catch { std.Malformed { .. } => return (bn.UpdateStage.Idle, "") }
+    if text.len() == 0u64 { return (bn.UpdateStage.Idle, "") }
     let first = text.byte(0u64)
-    let stage: u64 = if first >= 48u8 && first <= 57u8 { (first - 48u8).to_u64() } else { 0u64 }
+    let code: u64 = if first >= 48u8 && first <= 57u8 { (first - 48u8).to_u64() } else { 0u64 }
+    let stage = bn.update_stage_from_code(code)
     let parts = text.split(" ")
     let tag = if parts.len() >= 2u64 { "${std.text.trim_end(parts[1])}" } else { "" }
     (stage, tag)
@@ -79,7 +80,7 @@ fn read_request(dir: str) -> u64 needs { std.sys.Fs } {
 /// Queue an immediate manual check and mark the status file as checking.
 pub fn request_manual(dir: str) needs { std.sys.Fs } {
     write_request(dir, 1u64)
-    write_status(dir, bn.UPDATE_CHECKING, "")
+    write_status(dir, bn.UpdateStage.Checking, "")
 }
 
 fn fetch_release(api: str) -> Option<Release> needs { http.Client } {
@@ -119,18 +120,18 @@ fn asset_url(release: Release) -> str {
 /// when nothing is newer or the network fails; manual checks report those outcomes.
 fn check_and_download(dir: str, api: str, manual: bool) needs { http.Client, std.sys.Fs } {
     let .Some(rel) = fetch_release(api) else {
-        if manual { write_status(dir, bn.UPDATE_FAILED, "") }
+        if manual { write_status(dir, bn.UpdateStage.Failed, "") }
         return
     }
     let tag = "${rel.tag_name}"
     if !bn.version_newer(tag, bn.APP_VERSION) {
-        if manual { write_status(dir, bn.UPDATE_UP_TO_DATE, "") }
+        if manual { write_status(dir, bn.UpdateStage.UpToDate, "") }
         return
     }
-    write_status(dir, bn.UPDATE_DOWNLOADING, tag)
+    write_status(dir, bn.UpdateStage.Downloading, tag)
     let url = asset_url(rel)
     if url.len() == 0u64 {
-        write_status(dir, bn.UPDATE_FAILED, tag)
+        write_status(dir, bn.UpdateStage.Failed, tag)
         return
     }
     let req = http.ClientRequest.get(url)
@@ -143,19 +144,19 @@ fn check_and_download(dir: str, api: str, manual: bool) needs { http.Client, std
         .with_max_response_bytes(MAX_ASSET_BYTES)
     let resp = try { http.execute_with_redirects(req, http.RedirectConfig {})? } catch {
         http.ClientError.Request { .. } | http.ClientError.Response { .. } => {
-            write_status(dir, bn.UPDATE_FAILED, tag)
+            write_status(dir, bn.UpdateStage.Failed, tag)
             return
         }
     }
     if !resp.is_ok() || resp.body.len() < 4096u64 {
-        write_status(dir, bn.UPDATE_FAILED, tag)
+        write_status(dir, bn.UpdateStage.Failed, tag)
         return
     }
     let wrote = try { std.sys.Fs.write_atomic(download_path(dir), resp.body)?; true } catch { std.sys.IoError { .. } => false }
     if wrote {
-        write_status(dir, bn.UPDATE_READY, tag)
+        write_status(dir, bn.UpdateStage.Ready, tag)
     } else {
-        write_status(dir, bn.UPDATE_FAILED, tag)
+        write_status(dir, bn.UpdateStage.Failed, tag)
     }
 }
 
@@ -180,30 +181,30 @@ pub fn worker(dir: str, api: str) needs { http.Client, std.sys.Fs, std.tasks.Tas
 /// up to date) do not poll until a new manual check switches back to checking.
 pub fn poll(mut s: bn.State) needs { std.sys.Env, std.sys.Fs } {
     if s.update.dismissed { return }
-    if s.update.stage == bn.UPDATE_READY || s.update.stage == bn.UPDATE_FAILED
-        || s.update.stage == bn.UPDATE_UP_TO_DATE {
+    if s.update.stage == bn.UpdateStage.Ready || s.update.stage == bn.UpdateStage.Failed
+        || s.update.stage == bn.UpdateStage.UpToDate {
         return
     }
     let dir = cache_dir()
     let (stage, tag) = read_status(dir)
-    if stage == bn.UPDATE_NONE { return }
-    if stage == bn.UPDATE_CHECKING {
-        s.update.stage = bn.UPDATE_CHECKING
+    if stage == bn.UpdateStage.Idle { return }
+    if stage == bn.UpdateStage.Checking {
+        s.update.stage = bn.UpdateStage.Checking
         s.update.tag = ""
         return
     }
-    if stage == bn.UPDATE_UP_TO_DATE {
-        s.update.stage = bn.UPDATE_UP_TO_DATE
+    if stage == bn.UpdateStage.UpToDate {
+        s.update.stage = bn.UpdateStage.UpToDate
         s.update.tag = ""
         return
     }
-    if stage == bn.UPDATE_FAILED && tag.len() == 0u64 {
-        s.update.stage = bn.UPDATE_FAILED
+    if stage == bn.UpdateStage.Failed && tag.len() == 0u64 {
+        s.update.stage = bn.UpdateStage.Failed
         s.update.tag = ""
         return
     }
     if tag.len() == 0u64 { return }
-    if stage == bn.UPDATE_READY && !bn.version_newer(tag, bn.APP_VERSION) { return }
+    if stage == bn.UpdateStage.Ready && !bn.version_newer(tag, bn.APP_VERSION) { return }
     s.update.stage = stage
     s.update.tag = tag
 }

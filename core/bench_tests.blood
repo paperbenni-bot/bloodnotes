@@ -1,0 +1,151 @@
+/// Release benchmarks for hot ink/selection paths (`blood bench core/`).
+namespace bn
+
+fn bench_page_12_strokes() -> Page {
+    let p = Page {}
+    for s in 0..12u64 {
+        let pts: Vec<Pt> = []
+        for i in 0..24u64 {
+            let u = i.to_f32() / 23.0
+            pts.push(Pt {
+                x: 50.0 + u * 500.0,
+                y: 120.0 + s.to_f32() * 45.0 + std.f32.sin(u * 9.0 + s.to_f32()) * 18.0,
+                p: 0.45 + 0.3 * u
+            })
+        }
+        p.strokes.push(Stroke { tool: TOOL_PEN, color: 0x23262D, size: 3.4, points: move pts })
+    }
+    move p
+}
+
+/// One 512px continuous-layout neighbor ink preview (allocate + tessellate + raster + rgba8).
+pub fn bench_ink_preview_512(mut b: std.perf.Bencher) -> u64 {
+    let p = bench_page_12_strokes()
+    let lw: u64 = 365u64
+    let lh: u64 = 512u64
+    let lsc: f32 = 512.0 / 842.0
+    let acc = 0u64
+    while b.step() {
+        let px = Vec.filled<f32>(lw * lh * 4u64, 0.0)
+        let xf = Xform { ox: 0.0, oy: 0.0, scale: lsc, feather: 0.7 }
+        let scratch: Vec<InkTri> = []
+        for pass in 0..2u64 {
+            let want_hl = pass == 0u64
+            for i in 0..p.strokes.len() {
+                let st = p.strokes[i]
+                if (st.tool == TOOL_HIGHLIGHT) != want_hl { continue }
+                scratch.clear()
+                stroke_tris(mut scratch, st, xf, false)
+                raster_tris(mut px, lw, lh, scratch.view_of())
+            }
+        }
+        let rgba = tile_rgba8(px.view_of(), lw, lh)
+        acc = acc.wrapping_add(rgba[0u64].to_u64())
+    }
+    acc
+}
+
+/// Current cost of an empty page preview (what `prepare_page_previews` used to upload).
+pub fn bench_empty_preview_512(mut b: std.perf.Bencher) -> u64 {
+    let lw: u64 = 365u64
+    let lh: u64 = 512u64
+    let acc = 0u64
+    while b.step() {
+        let px = Vec.filled<f32>(lw * lh * 4u64, 0.0)
+        let rgba = tile_rgba8(px.view_of(), lw, lh)
+        acc = acc.wrapping_add(rgba[0u64].to_u64())
+    }
+    acc
+}
+
+/// 12 preview tiles (128px) baked for a newly settled page camera.
+pub fn bench_preview_tiles_128(mut b: std.perf.Bencher) -> u64 {
+    let p = bench_page_12_strokes()
+    let size: u64 = 128u64
+    let tscale: f32 = 0.7
+    let tile_page: f32 = 256.0 / tscale
+    let acc = 0u64
+    while b.step() {
+        let mut_total = 0u64
+        for ty in 0..3u64 {
+            for tx in 0..4u64 {
+                let px = Vec.filled<f32>(size * size * 4u64, 0.0)
+                let px0 = tx.to_f32() * tile_page
+                let py0 = ty.to_f32() * tile_page
+                let pscale = tscale * size.to_f32() / 256.0
+                let xf = Xform { ox: -px0 * pscale, oy: -py0 * pscale, scale: pscale, feather: 0.7 }
+                let scratch: Vec<InkTri> = []
+                for i in 0..p.strokes.len() {
+                    scratch.clear()
+                    stroke_tris(mut scratch, p.strokes[i], xf, false)
+                    raster_tris(mut px, size, size, scratch.view_of())
+                }
+                let rgba = tile_rgba8(px.view_of(), size, size)
+                mut_total = mut_total.wrapping_add(rgba[0u64].to_u64())
+            }
+        }
+        acc = acc.wrapping_add(mut_total)
+    }
+    acc
+}
+
+fn bench_dense_strokes(n: u64) -> Page {
+    let p = Page {}
+    for s in 0..n {
+        let pts: Vec<Pt> = []
+        for i in 0..12u64 {
+            let u = i.to_f32() / 11.0
+            let x = 60.0 + (s.to_f32() * 37.0) % 480.0 + u * 40.0
+            let y = 80.0 + (s.to_f32() * 53.0) % 680.0 + std.f32.sin(u * 5.0 + s.to_f32()) * 10.0
+            pts.push(Pt { x, y, p: 0.5 })
+        }
+        p.strokes.push(Stroke { tool: TOOL_PEN, color: 0x23262D, size: 3.2, points: move pts })
+    }
+    move p
+}
+
+/// One 128px tile preview bake over a dense page (500 strokes in its cell).
+pub fn bench_dense_tile_preview_128(mut b: std.perf.Bencher) -> u64 {
+    let p = bench_dense_strokes(500u64)
+    let size: u64 = 128u64
+    let tscale: f32 = 0.7
+    let px0: f32 = 0.0
+    let py0: f32 = 0.0
+    let pscale = tscale * size.to_f32() / 256.0
+    let xf = Xform { ox: -px0 * pscale, oy: -py0 * pscale, scale: pscale, feather: 0.7 }
+    let acc = 0u64
+    while b.step() {
+        let px = Vec.filled<f32>(size * size * 4u64, 0.0)
+        let scratch: Vec<InkTri> = []
+        for i in 0..p.strokes.len() {
+            scratch.clear()
+            stroke_tris(mut scratch, p.strokes[i], xf, false)
+            raster_tris(mut px, size, size, scratch.view_of())
+        }
+        let rgba = tile_rgba8(px.view_of(), size, size)
+        acc = acc.wrapping_add(rgba[0u64].to_u64())
+    }
+    acc
+}
+
+/// Realistic 128px preview tile bake: spatial-index query + raster of only intersecting strokes.
+pub fn bench_indexed_tile_preview_128(mut b: std.perf.Bencher) -> u64 {
+    let p = bench_dense_strokes(2000u64)
+    let nb = Notebook { page_w: 595.0, page_h: 842.0 }
+    let c = InkCache {}
+    ensure_index(mut c, nb, 0u64, p, 0u64)
+    let size: u64 = 128u64
+    let tscale: f32 = 1.28
+    let tile_page: f32 = 256.0 / tscale
+    let acc = 0u64
+    while b.step() {
+        let px0 = 1.0 * tile_page
+        let py0 = 2.0 * tile_page
+        let hits = query_tile_strokes(mut c, px0, py0, px0 + tile_page, py0 + tile_page)
+        let t = InkTile { tx: 1u64, ty: 2u64, image: 0u32, pixels: Vec.filled<f32>(size * size * 4u64, 0.0), empty: false, hi_ready: false, rev: 0u64, stroke_count: 0u64, last_used: 0u64 }
+        raster_tile_full(mut t, p, hits.view_of(), 1u64, 2u64, tile_page, tscale, size)
+        acc = acc.wrapping_add(t.pixels[0u64].to_bits().to_u64() & 1u64)
+        acc = acc.wrapping_add(hits.len())
+    }
+    acc
+}

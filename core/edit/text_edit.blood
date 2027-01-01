@@ -1,0 +1,134 @@
+/// Text tool state transitions: open edit/new boxes, commit/cancel/delete with page undo,
+/// and keep the Android IME bridge's live draft in sync.
+namespace bn
+
+pub fn set_text_draft(mut s: State, text: str) {
+    if !s.text.active { return }
+    s.text.draft = text.clone()
+    s.content_rev += 1u64
+}
+
+fn clear_text_edit(mut s: State) {
+    s.text.active = false
+    s.text.is_new = true
+    s.text.index = 0u64
+    s.text.x = 0.0
+    s.text.y = 0.0
+    s.text.w = TEXT_BOX_DEFAULT_W
+    s.text.size = 18.0
+    s.text.color = 0x23262D
+    s.text.draft = ""
+}
+
+/// Commits the draft box into the page (if it has text) and pushes one undo snapshot.
+/// `save = false` discards the draft (used when switching away or cancelling).
+pub fn finish_text_edit(mut s: State, save: bool) {
+    if !s.text.active { return }
+    if !save {
+        clear_text_edit(mut s)
+        s.content_rev += 1u64
+        return
+    }
+    let draft = std.text.trim(s.text.draft).clone()
+    if s.page_slot() is .Some((ni, pi)) {
+        let page = s.doc.notebooks[ni].pages[pi]
+        if !s.text.is_new && s.text.index < page.texts.len() {
+            let old = page.texts[s.text.index]
+            if draft.len() == 0u64 {
+                snapshot_page(mut s)
+                let _ = s.doc.notebooks[ni].pages[pi].texts.remove(s.text.index) ?? TextBox {}
+                commit_pending(mut s)
+                note_ink_structural(mut s)
+                s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            } else if draft != old.text || s.text.color != old.color || s.text.size != old.size || s.text.x != old.x || s.text.y != old.y || s.text.w != old.w {
+                snapshot_page(mut s)
+                let tb = TextBox {
+                    x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color
+                }
+                s.doc.notebooks[ni].pages[pi].texts[s.text.index] = move tb
+                commit_pending(mut s)
+                note_ink_structural(mut s)
+                s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            }
+        } else if s.text.is_new && draft.len() > 0u64 {
+            let (pw, ph) = s.page_size()
+            let tb = clamp_text_box(TextBox {
+                x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color
+            }, pw, ph)
+            snapshot_page(mut s)
+            s.doc.notebooks[ni].pages[pi].texts.push(move tb)
+            commit_pending(mut s)
+            note_ink_structural(mut s)
+            s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+        }
+    }
+    clear_text_edit(mut s)
+    s.content_rev += 1u64
+}
+
+pub fn delete_text_edit(mut s: State) {
+    if !s.text.active { return }
+    if !s.text.is_new {
+        if s.page_slot() is .Some((ni, pi)) {
+            let n = s.doc.notebooks[ni].pages[pi].texts.len()
+            if s.text.index < n {
+                snapshot_page(mut s)
+                let _ = s.doc.notebooks[ni].pages[pi].texts.remove(s.text.index) ?? TextBox {}
+                commit_pending(mut s)
+                note_ink_structural(mut s)
+                s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            }
+        }
+    }
+    clear_text_edit(mut s)
+    s.content_rev += 1u64
+}
+
+/// Handles a text-tool tap at page point `(x, y)`: opens an existing box for editing or starts
+/// a new box at the tapped position. Returns true so the caller can focus the text field.
+fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
+    if s.text.active { finish_text_edit(mut s, true) }
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let (pw, ph) = s.page_size()
+    if text_box_hit(page, x, y) is .Some(ix) {
+        let tb = page.texts[ix]
+        s.text.active = true
+        s.text.is_new = false
+        s.text.index = ix
+        s.text.x = tb.x
+        s.text.y = tb.y
+        s.text.w = tb.w
+        s.text.size = tb.size
+        s.text.color = tb.color
+        s.text.draft = tb.text.clone()
+        return true
+    }
+    let w = std.num.min<f32>(TEXT_BOX_DEFAULT_W, std.num.max<f32>(TEXT_BOX_MIN_W, pw - 24.0))
+    let probe = clamp_text_box(TextBox {
+        x, y, w, text: "", size: text_size_for_ix(s.size_ix), color: s.pen_color
+    }, pw, ph)
+    s.text.active = true
+    s.text.is_new = true
+    s.text.index = 0u64
+    s.text.x = probe.x
+    s.text.y = probe.y
+    s.text.w = probe.w
+    s.text.size = text_size_for_ix(s.size_ix)
+    s.text.color = s.pen_color
+    s.text.draft = ""
+    true
+}
+
+/// Agent script helper: set the text tool, place a committed text box at normalized page
+/// coordinates and optionally edit an existing box.
+pub fn agent_text(mut s: State, nx: f32, ny: f32, text: str) {
+    if s.page_slot() is .None { return }
+    s.tool = TOOL_TEXT
+    clear_selection(mut s)
+    let (pw, ph) = s.page_size()
+    let _ = open_text_at(mut s, nx * pw, ny * ph)
+    s.text.draft = text.clone()
+    finish_text_edit(mut s, true)
+    s.content_rev += 1u64
+}

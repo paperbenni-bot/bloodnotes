@@ -1,0 +1,270 @@
+/// Editable page text: approximate wrapping shared by editing, hit-testing, low-res previews
+/// and PDF export, plus the pure-Blood monochrome rasterizer used for thumbnails/previews.
+namespace bn
+
+/// Approximate average character advance as a fraction of the font size. The editor uses real
+/// font metrics; this estimate drives wrapping for previews, hit boxes and PDF text lines.
+pub const TEXT_ADVANCE: f32 = 0.60
+/// Line height as a fraction of the font size.
+pub const TEXT_LINE_H: f32 = 1.32
+pub const TEXT_BOX_DEFAULT_W: f32 = 260.0
+pub const TEXT_BOX_MIN_W: f32 = 80.0
+pub const TEXT_SIZE_CHOICES: [f32; 3] = [14.0, 18.0, 24.0]
+
+pub fn text_size_ix(size: f32) -> u64 {
+    let best = 0u64
+    let best_d = 9999.0
+    for i in 0..3u64 {
+        let d = std.f32.abs(TEXT_SIZE_CHOICES[i] - size)
+        if d < best_d {
+            best_d = d
+            best = i
+        }
+    }
+    best
+}
+
+pub fn text_size_for_ix(ix: u8) -> f32 {
+    let i = std.num.min<u64>(ix.to_u64(), 2u64)
+    TEXT_SIZE_CHOICES[i]
+}
+
+fn utf8_step(s: str, i: u64) -> u64 {
+    if i >= s.len() { return 0u64 }
+    let b = s.byte(i)
+    let n: u64 = if b < 128u8 { 1u64 }
+        else if (b & 0xE0u8) == 0xC0u8 { 2u64 }
+        else if (b & 0xF0u8) == 0xE0u8 { 3u64 }
+        else if (b & 0xF8u8) == 0xF0u8 { 4u64 }
+        else { 1u64 }
+    if i + n > s.len() { s.len() - i } else { n }
+}
+
+/// Rough codepoint count for wrap decisions and box sizing.
+pub fn text_char_count(s: str) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let step = utf8_step(s, i)
+        if step == 0u64 { break }
+        n += 1u64
+        i += step
+    }
+    n
+}
+
+fn text_max_chars(size: f32, w: f32) -> u64 {
+    let sz = if size > 1.0 { size } else { 1.0 }
+    let width = if w > 1.0 { w } else { 1.0 }
+    let n = (width / (sz * TEXT_ADVANCE)).to_u64()
+    std.num.max<u64>(n, 1u64)
+}
+
+/// Word-wraps `text` into lines that fit `w` page points at `size` pt. Newlines start a new
+/// line; long words split mid-word. Always returns at least one line.
+pub fn text_box_lines(text: str, size: f32, w: f32) -> Vec<str> {
+    let lines: Vec<str> = []
+    if text.len() == 0u64 {
+        lines.push("")
+        return move lines
+    }
+    let max_chars = text_max_chars(size, w)
+    let line = ""
+    let line_chars = 0u64
+    let last_space = 0xFFFF_FFFF_FFFF_FFFFu64
+    let i = 0u64
+    while i < text.len() {
+        let step = utf8_step(text, i)
+        if step == 0u64 { break }
+        let ch = text[i..i + step].clone()
+        if ch == "\n" {
+            lines.push(line.clone())
+            line = ""
+            line_chars = 0u64
+            last_space = 0xFFFF_FFFF_FFFF_FFFFu64
+            i += step
+            continue
+        }
+        if line_chars >= max_chars {
+            if last_space != 0xFFFF_FFFF_FFFF_FFFFu64 {
+                lines.push(line[0u64..last_space].clone())
+                let rest = line[last_space + 1u64..line.len()].clone()
+                line = rest
+                line_chars = text_char_count(line)
+            } else {
+                lines.push(line.clone())
+                line = ""
+                line_chars = 0u64
+            }
+            last_space = 0xFFFF_FFFF_FFFF_FFFFu64
+        }
+        if ch == " " {
+            last_space = line.len()
+        }
+        line.push(ch)
+        line_chars += 1u64
+        i += step
+    }
+    lines.push(line)
+    move lines
+}
+
+/// Estimated rendered height in page points for a text box.
+pub fn text_box_height(tb: TextBox) -> f32 {
+    let size = if tb.size > 1.0 { tb.size } else { 1.0 }
+    let width = if tb.w > 1.0 { tb.w } else { 1.0 }
+    let lines = text_box_lines(tb.text, size, width)
+    let n = std.num.max<u64>(lines.len(), 1u64)
+    n.to_f32() * size * TEXT_LINE_H + 2.0
+}
+
+/// Bounding box of a text box (for hit testing and selection outlines).
+pub fn text_box_bbox(tb: TextBox) -> InkBBox {
+    let h = text_box_height(tb)
+    InkBBox { x0: tb.x, y0: tb.y, x1: tb.x + std.num.max<f32>(tb.w, 1.0), y1: tb.y + h }
+}
+
+/// Index of the topmost text box containing page point `(x, y)`, if any.
+pub fn text_box_hit(page: Page, x: f32, y: f32) -> Option<u64> {
+    let n = page.texts.len()
+    let k = n
+    while k > 0u64 {
+        k -= 1u64
+        let tb = page.texts[k]
+        let b = text_box_bbox(tb)
+        if x >= b.x0 - 4.0 && x <= b.x1 + 4.0 && y >= b.y0 - 4.0 && y <= b.y1 + 4.0 {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+/// True when a visible text box carries actual content.
+pub fn page_has_text(page: Page) -> bool {
+    for i in 0..page.texts.len() {
+        if page.texts[i].text.len() > 0u64 { return true }
+    }
+    false
+}
+
+/// True when a page has anything the editor/previews must draw (ink or text).
+pub fn page_has_content(page: Page) -> bool {
+    page.strokes.len() > 0u64 || page_has_text(page)
+}
+
+/// Clamps a text box's origin so it stays inside the page bounds.
+pub fn clamp_text_box(tb: TextBox, page_w: f32, page_h: f32) -> TextBox {
+    let w = std.num.clamp<f32>(tb.w, TEXT_BOX_MIN_W, std.num.max<f32>(TEXT_BOX_MIN_W, page_w - 16.0))
+    let probe = TextBox { x: tb.x, y: tb.y, w, text: tb.text.clone(), size: tb.size, color: tb.color }
+    let h = text_box_height(probe)
+    let max_x = std.num.max<f32>(8.0, page_w - w - 8.0)
+    let max_y = std.num.max<f32>(8.0, page_h - std.num.min<f32>(h, 60.0) - 8.0)
+    TextBox {
+        x: std.num.clamp<f32>(tb.x, 8.0, max_x)
+        y: std.num.clamp<f32>(tb.y, 8.0, max_y)
+        w
+        text: tb.text.clone()
+        size: tb.size
+        color: tb.color
+    }
+}
+
+fn text_glyph_bits(g: TextGlyph, col: u64, row: u64) -> bool {
+    if row < 8u64 {
+        ((g.lo >> (row * 8u64 + col)) & 1u64) != 0u64
+    } else {
+        ((g.hi.to_u64() >> col) & 1u64) != 0u64
+    }
+}
+
+fn text_glyph_coverage(g: TextGlyph, x0: u64, x1: u64, y0: u64, y1: u64) -> (u64, u64) {
+    let total = 0u64
+    let on = 0u64
+    let y = y0
+    while y < y1 && y < 9u64 {
+        let x = x0
+        while x < x1 && x < 8u64 {
+            total += 1u64
+            if text_glyph_bits(g, x, y) { on += 1u64 }
+            x += 1u64
+        }
+        y += 1u64
+    }
+    (on, total)
+}
+
+/// Composites all text boxes of a page onto a straight-alpha RGBA8 image (thumbnails, page
+/// previews, cached page tiles). Only ASCII glyphs have bitmap shapes; other codepoints render
+/// as `?` here, while the editor and PDF export use real Unicode text.
+pub fn draw_page_text_bitmap(mut out: Vec<u8>, w: u64, h: u64, page: Page, page_w: f32, page_h: f32) {
+    if w == 0u64 || h == 0u64 || out.len() != w * h * 4u64 { return }
+    if !(page_w > 1.0 && page_h > 1.0) { return }
+    if page.texts.len() == 0u64 { return }
+    let sx = w.to_f32() / page_w
+    let sy = h.to_f32() / page_h
+    for ti in 0..page.texts.len() {
+        let tb = page.texts[ti]
+        if tb.text.len() == 0u64 { continue }
+        let size = std.num.clamp<f32>(tb.size, 1.0, 500.0)
+        let box_w = std.num.max<f32>(tb.w, 1.0)
+        let lines = text_box_lines(tb.text, size, box_w)
+        let r = ((tb.color >> 16u32) & 0xFFu32).to_u8()
+        let gch = ((tb.color >> 8u32) & 0xFFu32).to_u8()
+        let bch = (tb.color & 0xFFu32).to_u8()
+        let cw = std.num.max<i64>(1i64, std.f32.round(size * TEXT_ADVANCE * sx).to_i64())
+        let chh = std.num.max<i64>(1i64, std.f32.round(size * 0.92 * sy).to_i64())
+        let lh = std.num.max<i64>(chh, std.f32.round(size * TEXT_LINE_H * sy).to_i64())
+        let base_x = std.f32.round(tb.x * sx).to_i64()
+        let base_y = std.f32.round(tb.y * sy).to_i64()
+        for li in 0..lines.len() {
+            let line = lines[li]
+            let cy0 = base_y + li.to_i64() * lh
+            if cy0 >= h.to_i64() { break }
+            if cy0 + chh <= 0i64 { continue }
+            let cx0 = base_x
+            let i = 0u64
+            let col_ix = 0u64
+            while i < line.len() {
+                let step = utf8_step(line, i)
+                if step == 0u64 { break }
+                let code = if step == 1u64 {
+                    line.byte(i).to_u64()
+                } else { 63u64 }
+                let gi = if code >= 32u64 && code <= 126u64 { code - 32u64 } else { 63u64 - 32u64 }
+                let glyph = TEXT_FONT_8X9[gi]
+                let cx = cx0 + col_ix.to_i64() * cw
+                if cx >= w.to_i64() { break }
+                if cx + cw > 0i64 && code != 32u64 {
+                    let dy = 0i64
+                    while dy < chh {
+                        let py = cy0 + dy
+                        if py >= 0i64 && py < h.to_i64() {
+                            let y0 = (dy * 9i64 / chh).to_u64()
+                            let y1 = ((dy + 1i64) * 9i64 / chh).to_u64()
+                            let dx = 0i64
+                            while dx < cw {
+                                let px = cx + dx
+                                if px >= 0i64 && px < w.to_i64() {
+                                    let x0 = (dx * 8i64 / cw).to_u64()
+                                    let x1 = ((dx + 1i64) * 8i64 / cw).to_u64()
+                                    let (on, total) = text_glyph_coverage(glyph, x0, x1, y0, y1)
+                                    if total > 0u64 && on * 4u64 >= total {
+                                        let o = (py.to_u64() * w + px.to_u64()) * 4u64
+                                        out[o] = r
+                                        out[o + 1u64] = gch
+                                        out[o + 2u64] = bch
+                                        out[o + 3u64] = 255u8
+                                    }
+                                }
+                                dx += 1i64
+                            }
+                        }
+                        dy += 1i64
+                    }
+                }
+                i += step
+                col_ix += 1u64
+            }
+        }
+    }
+}

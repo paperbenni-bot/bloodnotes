@@ -21,6 +21,8 @@ const EV_GESTURE_ZOOM: u32 = 207u32
 const EV_GESTURE_END: u32 = 208u32
 /// Host touch scroll drag ended: `a` = 0 release (start fling) / 1 cancel.
 const EV_SCROLL_END: u32 = 209u32
+/// Host stylus barrel button changed: `a` = 1 pressed (hold erases) / 0 released (back to pen).
+const EV_STYLUS_BUTTON: u32 = 210u32
 
 extern service AndroidUpdateHost {
     fn check(handle: u64) -> u64 = "blood_android_update_check"
@@ -102,13 +104,13 @@ struct App {
     ime_last_text: str = ""
 }
 
-fn wire_stage(a: i32) -> u64 {
+fn wire_stage(a: i32) -> bn.UpdateStage {
     match a {
-        1i32 => bn.UPDATE_DOWNLOADING
-        2i32 => bn.UPDATE_READY
-        3i32 => bn.UPDATE_FAILED
-        5i32 => bn.UPDATE_UP_TO_DATE
-        _ => bn.UPDATE_NONE
+        1i32 => bn.UpdateStage.Downloading
+        2i32 => bn.UpdateStage.Ready
+        3i32 => bn.UpdateStage.Failed
+        5i32 => bn.UpdateStage.UpToDate
+        _ => bn.UpdateStage.Idle
     }
 }
 
@@ -143,6 +145,23 @@ fn pdf_bytes_for_nb(handle: u64, s: bn.State, nb: bn.Notebook) -> Vec<u8> needs 
         return bn.embedded_pdf_from_archive(arch.view_of())
     }
     read_storage(handle, nb.pdf)
+}
+
+/// Indexes one notebook for search (PDF text or archived typed text), then refreshes hits.
+fn index_one_search(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
+    let .Some((nb_id, is_pdf, updated)) = bn.next_search_target(app.state) else { return false }
+    let .Some(ni) = bn.notebook_index(app.state.doc, nb_id) else { return false }
+    let nb = app.state.doc.notebooks[ni].clone()
+    if is_pdf {
+        let data = pdf_bytes_for_nb(handle, app.state, nb)
+        bnhost.ingest_search_pdf(mut app.state, nb_id, updated, data.view_of())
+    } else {
+        let arch = read_storage(handle, nb.file)
+        bnhost.ingest_search_text(mut app.state, nb_id, updated, arch.view_of())
+    }
+    app.surface.inner.window.invalidate()
+    app.dirty = true
+    true
 }
 
 /// Generates or loads one home-screen notebook thumbnail (cache hit fast path; cache misses
@@ -238,7 +257,7 @@ fn ensure_archive(handle: u64, mut s: bn.State, nb_id: u64, file: str) -> bool n
 /// SAF when needed).
 fn ensure_page_loaded(handle: u64, mut app: App) needs { AndroidStorageHost } {
     let .Some((ni, _)) = app.state.page_slot() else { return }
-    if app.state.screen != bn.SCREEN_EDITOR { return }
+    if app.state.screen != bn.Screen.Editor { return }
     if bn.visible_page_needs_archive(app.state) {
         let nb = app.state.doc.notebooks[ni]
         let nbid = nb.id
@@ -252,7 +271,7 @@ fn ensure_page_loaded(handle: u64, mut app: App) needs { AndroidStorageHost } {
 
 fn ensure_all_pages_loaded(handle: u64, mut app: App) -> bool needs { AndroidStorageHost } {
     let .Some((ni, _)) = app.state.page_slot() else { return false }
-    if app.state.screen != bn.SCREEN_EDITOR { return false }
+    if app.state.screen != bn.Screen.Editor { return false }
     let nb = app.state.doc.notebooks[ni]
     if bn.has_unloaded_pages(app.state) {
         let nbid = nb.id
@@ -524,6 +543,388 @@ pub fn blood_android_close(handle: u64) -> bool needs { bnpdf.Pdfium } {
     dropped
 }
 
+/// One-time per-process host initialization before the first event is handled.
+fn ensure_android_ready(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
+    if !app.icons_ready {
+        app.icons_ready = true
+        app.state.host.icons = bn.upload_icon_images(handle)
+    }
+    if !app.pdf_inited {
+        app.pdf_inited = true
+        bnpdf.init()
+    }
+    if !app.folder_loaded {
+        app.folder_loaded = true
+        load_folder(handle, mut app)
+    }
+}
+
+/// Wire events that never enter the Blood UI scene (raw hardware samples, IME text,
+/// gestures, insets, updater status). Returns the host request flags when consumed.
+fn handle_wire_event(
+    handle: u64,
+    mut app: App,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    text: [u8],
+) -> Option<u32> needs { AndroidStorageHost, ui.WindowHost } {
+    if kind == EV_RAW_POINTER {
+        bn.set_pointer_sample(mut app.state, a.to_f32() / 4096.0, bn.pointer_kind_from_android(mods))
+        return .Some(0u32)
+    }
+    if kind == EV_IME_TEXT {
+        if app.ime_active {
+            let text_str = std.text.from_utf8_slice(text) ?? ""
+            if app.ime_kind == 1u64 {
+                app.state.overlay_text = text_str.clone()
+            } else if app.ime_kind == 2u64 {
+                bn.set_search_text(mut app.state, text_str.clone())
+            } else if app.ime_kind == 3u64 {
+                bn.set_text_draft(mut app.state, text_str.clone())
+            }
+            app.ime_last_text = text_str.clone()
+            app.ime_pending_sel = true
+            app.ime_sel_a = a
+            app.ime_sel_b = b
+            if a < b {
+                app.ime_sent_a = a
+                app.ime_sent_b = b
+            } else {
+                app.ime_sent_a = b
+                app.ime_sent_b = a
+            }
+            app.dirty = true
+            app.surface.inner.window.invalidate()
+        }
+        let flags = ui.android.Surface.requests(app.surface, 0u32, true)
+        if app.ime_kind == 2u64 && bn.search_work_pending(app.state) { flags = flags | ui.android.REQ_WANTS_FRAME }
+        return .Some(flags)
+    }
+    if kind == EV_STYLUS_BUTTON {
+        bn.set_stylus_button(mut app.state, a != 0)
+        app.surface.inner.window.invalidate()
+        return .Some(ui.android.Surface.requests(app.surface, 0u32, true))
+    }
+    if kind == EV_METRICS {
+        bn.set_display_scale(mut app.state, a.to_f32() / 1000.0)
+        app.surface.inner.window.invalidate()
+        return .Some(ui.android.Surface.requests(app.surface, 0u32, true))
+    }
+    if kind == EV_GESTURE_ZOOM {
+        let ratio = a.to_f32() / 4096.0
+        app.state.input.zoom_gesture_active = true
+        app.state.input.pan_gesture_active = false
+        bn.gesture_zoom(mut app.state, ratio)
+        app.state.input.gesture_accum_y = 0.0
+        app.surface.inner.window.invalidate()
+        return .Some(ui.android.Surface.requests(app.surface, 0u32, true))
+    }
+    if kind == EV_GESTURE_PAN {
+        let dx = a.to_f32() / 16.0
+        let dy = b.to_f32() / 16.0
+        if app.state.input.gesture == bn.Gesture.Draw { return .Some(0u32) }
+        if app.state.view.zoom <= 1.01 && !bn.is_continuous_layout(app.state)
+            && !app.state.input.zoom_gesture_active {
+            app.state.input.gesture_accum_y += dy
+            if app.state.input.gesture_accum_y <= -100.0 {
+                bn.fire(mut app.state, bn.Msg.NextPage)
+                app.state.input.gesture_accum_y = 0.0
+            } else if app.state.input.gesture_accum_y >= 100.0 {
+                bn.fire(mut app.state, bn.Msg.PrevPage)
+                app.state.input.gesture_accum_y = 0.0
+            }
+        } else {
+            // Core tracks pan samples with host timestamps and owns pan_gesture_active,
+            // so a flick can hand off to the pure-Blood kinetic fling on end_gesture.
+            bn.gesture_pan_at(mut app.state, dx, dy, now_ns)
+            app.state.input.gesture_accum_y = 0.0
+        }
+        app.surface.inner.window.invalidate()
+        return .Some(ui.android.Surface.requests(app.surface, 0u32, true))
+    }
+    if kind == EV_GESTURE_END {
+        bn.end_gesture_at(mut app.state, now_ns)
+        ensure_page_loaded(handle, mut app)
+        app.surface.inner.window.invalidate()
+        let flags = ui.android.Surface.requests(app.surface, 0u32, true)
+        return .Some(if app.state.input.fling_active { flags | ui.android.REQ_WANTS_FRAME } else { flags })
+    }
+    if kind == EV_SCROLL_END {
+        if app.state.screen == bn.Screen.Editor && app.state.pages_open {
+            if a == 0 {
+                bn.fire(mut app.state, bn.Msg.PageManagerScrollEnd { t_ns: now_ns })
+            } else {
+                bn.fire(mut app.state, bn.Msg.PageManagerScrollCancel)
+            }
+            app.surface.inner.window.invalidate()
+        }
+        app.dirty = true
+        let flags = ui.android.Surface.requests(app.surface, 0u32, true)
+        return .Some(if bn.page_scroll_fling_active(app.state) { flags | ui.android.REQ_WANTS_FRAME } else { flags })
+    }
+    if kind == EV_INSETS {
+        bn.set_safe_insets(mut app.state, a.to_f32() / 16.0, b.to_f32() / 16.0)
+        app.surface.inner.window.invalidate()
+        return .Some(ui.android.Surface.requests(app.surface, 0u32, true))
+    }
+    if kind == EV_INSETS_SIDE {
+        app.state.view.safe_left = std.num.clamp<f32>(a.to_f32() / 16.0, 0.0, 200.0)
+        app.state.view.safe_right = std.num.clamp<f32>(b.to_f32() / 16.0, 0.0, 200.0)
+        app.surface.inner.window.invalidate()
+        return .Some(ui.android.Surface.requests(app.surface, 0u32, true))
+    }
+    if kind == EV_UPDATE {
+        let stage = wire_stage(a)
+        if stage != bn.UpdateStage.Idle {
+            app.state.update.stage = stage
+            if text.len() > 0u64 {
+                app.state.update.tag = (std.text.from_utf8_slice(text) ?? "").clone()
+            }
+            app.state.update.dismissed = false
+        }
+        app.surface.inner.window.invalidate()
+        return .Some(ui.android.Surface.requests(app.surface, 0u32, true))
+    }
+    .None
+}
+
+/// Services host-request flags raised by the core state after a routed UI event.
+fn process_host_requests(
+    handle: u64,
+    mut app: App,
+) needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, AndroidUpdateHost, AndroidLinkHost, ui.WindowHost } {
+    if app.state.host.load_all_pages_requested {
+        app.state.host.load_all_pages_requested = false
+        let loaded = ensure_all_pages_loaded(handle, mut app)
+        if loaded { app.surface.inner.window.invalidate(); app.dirty = true }
+    }
+    apply_page_followups(handle, mut app)
+    if app.state.host.library_dirty {
+        let json = bn.library_index_json(app.state.doc)
+        if AndroidStorageHost.write_note(handle, std.bytes.of_str("library.json"), std.bytes.of_str(json)) != 0u64 {
+            app.state.host.library_dirty = false
+        }
+    }
+    if app.state.host.delete_requested {
+        app.state.host.delete_requested = false
+        if app.state.host.delete_file.len() > 0u64 {
+            let _ = AndroidStorageHost.delete_note(handle, std.bytes.of_str(app.state.host.delete_file))
+            app.state.host.delete_file = ""
+        }
+    }
+    if app.state.host.delete_thumb_id != 0u64 {
+        let tid = app.state.host.delete_thumb_id
+        app.state.host.delete_thumb_id = 0u64
+        let _ = AndroidCacheHost.delete_cache(handle, std.bytes.of_str(bn.thumb_cache_name(tid)))
+    }
+    if app.state.host.folder_requested {
+        app.state.host.folder_requested = false
+        let _ = AndroidStorageHost.pick_folder(handle)
+    }
+    if app.state.host.folder_refresh_requested {
+        app.state.host.folder_refresh_requested = false
+        load_folder(handle, mut app)
+    }
+    if app.state.host.import_pdf_requested {
+        app.state.host.import_pdf_requested = false
+        let _ = AndroidStorageHost.pick_pdf(handle)
+    }
+    if app.state.host.open_url_requested {
+        app.state.host.open_url_requested = false
+        let _ = AndroidLinkHost.open(handle, std.bytes.of_str(bn.APP_URL))
+    }
+    if app.state.update.check_requested {
+        app.state.update.check_requested = false
+        let _ = AndroidUpdateHost.manual_check(handle)
+        app.surface.inner.window.invalidate()
+    }
+    if app.state.update.install_requested {
+        app.state.update.install_requested = false
+        let _ = AndroidUpdateHost.install(handle)
+        app.surface.inner.window.invalidate()
+    }
+    if app.state.host.export_requested {
+        app.state.host.export_requested = false
+        ensure_page_loaded(handle, mut app)
+        export_current(handle, mut app.state)
+        app.dirty = true
+    }
+    if app.state.host.save_requested && app.state.host.save_id != 0u64 {
+        if save_current(handle, mut app.state) {
+            app.state.host.save_requested = false
+            app.state.host.save_id = 0u64
+            app.state.host.dirty = false
+        }
+    }
+}
+
+/// Android display-link frame: advance inertia/flings, prepare background/tile/preview work,
+/// draw the scene, then apply any selection returned by the IME bridge.
+fn tick_android_frame(
+    handle: u64,
+    mut app: App,
+    now_ns: u64,
+) needs { AndroidStorageHost, AndroidCacheHost, AndroidImeHost, bnpdf.Pdfium, ui.WindowHost } {
+    let hint_changed = bn.update_editor_hints(mut app.state, now_ns)
+    let tick_busy = app.state.input.fling_active || app.state.ink.tile_pending
+        || bn.page_scroll_fling_active(app.state) || bnhost.pdf_wants_frame(app.state)
+    bn.fling_tick(mut app.state, now_ns)
+    let page_scroll_changed = bn.page_scroll_tick(mut app.state, now_ns)
+    ensure_page_loaded(handle, mut app)
+    let pdf_view_changed = prepare_pdf_view(handle, mut app)
+    // Prepare the tile grid once per frame, not per input sample: stylus/finger batches
+    // deliver several historical events before a single tick. Preview tiles created during
+    // panning upgrade within a small per-frame CPU budget; keep scheduling ticks until every
+    // visible tile is full resolution.
+    let pdf_thumbs_changed = bnhost.prepare_pdf_thumbs(mut app.state, handle)
+    let pdf_hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
+    let previews_changed = bn.prepare_page_previews(mut app.state, handle)
+    bn.prepare_ink_cache(mut app.state, handle)
+    let home_thumb_changed = if app.state.screen == bn.Screen.Home && bnhost.home_thumbs_pending(app.state) {
+        load_one_home_thumb(handle, mut app)
+    } else {
+        false
+    }
+    let page_thumb_changed = if bnhost.page_thumbs_pending(app.state) {
+        load_visible_page_thumbs(handle, mut app)
+    } else {
+        false
+    }
+    let search_changed = if bn.search_work_pending(app.state) { index_one_search(handle, mut app) } else { false }
+    if tick_busy || hint_changed || pdf_view_changed || pdf_thumbs_changed || pdf_hi_changed
+        || previews_changed || home_thumb_changed || page_thumb_changed || page_scroll_changed
+        || search_changed
+        || app.state.input.fling_active || app.state.ink.tile_pending
+        || bn.page_scroll_fling_active(app.state) || bnhost.pdf_wants_frame(app.state) {
+        app.surface.inner.window.invalidate()
+    }
+    ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
+    if app.ime_active && app.ime_pending_sel {
+        let sel_ev = ui.engine.HostEvent {
+            kind: ui.ios.EV_SELECT
+            mods: 0u32
+            a: app.ime_sel_a
+            b: app.ime_sel_b
+            t_ns: now_ns
+        }
+        ui.android.route_with(mut app.surface.inner.window, mut app.state, sel_ev, bn.draw, bn.on)
+        app.ime_pending_sel = false
+        app.surface.inner.window.invalidate()
+        app.dirty = true
+    } else if app.ime_active {
+        let cur = app.surface.inner.window.slab.shown.ime_cursor
+        if cur.active != 0u32 {
+            let sa = cur.sel_start.to_i32()
+            let sb = cur.sel_end.to_i32()
+            if sa != app.ime_sent_a || sb != app.ime_sent_b {
+                let ok = AndroidImeHost.select(handle, sa, sb)
+                if ok != 0u64 {
+                    app.ime_sent_a = sa
+                    app.ime_sent_b = sb
+                }
+            }
+        }
+    }
+    if app.state.ink.tile_pending || app.state.input.fling_active
+        || bn.page_scroll_fling_active(app.state)
+        || bnhost.pdf_wants_frame(app.state) || bnhost.home_thumbs_pending(app.state)
+        || bnhost.page_thumbs_pending(app.state) || bn.search_work_pending(app.state) {
+        app.dirty = true
+    }
+}
+
+/// Non-frame event preparation: load the active page lazily and refresh PDF caches that
+/// affect the next draw.
+fn prepare_android_idle(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
+    ensure_page_loaded(handle, mut app)
+    let view_changed = prepare_pdf_view(handle, mut app)
+    let hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
+    let search_changed = if bn.search_work_pending(app.state) { index_one_search(handle, mut app) } else { false }
+    if view_changed || hi_changed || search_changed {
+        app.surface.inner.window.invalidate()
+        app.dirty = true
+    }
+}
+
+/// Keeps the hidden Android EditText in step with Blood's focused simple text field.
+fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost, ui.WindowHost } {
+    let focused = app.surface.inner.window.focused()
+    let search_id = ui.key("home_root").child("home_col").child("header").child("search").child("search_field")
+    let editor_search_id = ui.key("editor_root").child("search_wrap").child("search_panel").child("search_row").child("search_field")
+    let home_dialog_id = ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
+    let editor_dialog_id = ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
+    let text_field_id = ui.key("editor_root").child("text_wrap").child("text_panel").child("text_field")
+    let found_kind: u64 = if focused.is_none() { 0u64 }
+        else if focused == home_dialog_id || focused == editor_dialog_id { 1u64 }
+        else if focused == search_id || focused == editor_search_id { 2u64 }
+        else if focused == text_field_id { 3u64 }
+        else { 0u64 }
+    let found_text = if found_kind == 1u64 { app.state.overlay_text.clone() }
+        else if found_kind == 2u64 { app.state.search_text.clone() }
+        else if found_kind == 3u64 { app.state.text.draft.clone() }
+        else { "" }
+    if found_kind != 0u64 {
+        if !app.ime_active || app.ime_kind != found_kind {
+            app.ime_active = true
+            app.ime_kind = found_kind
+            app.ime_pending_sel = false
+            app.ime_sent_a = -1i32
+            app.ime_sent_b = -1i32
+            app.ime_last_text = found_text.clone()
+            let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
+        } else if found_text != app.ime_last_text {
+            // App code reset the field (e.g. search clear button): reseed the hidden editor.
+            app.ime_last_text = found_text.clone()
+            app.ime_pending_sel = false
+            app.ime_sent_a = -1i32
+            app.ime_sent_b = -1i32
+            let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
+        } else if kind == ui.engine.EV_UP {
+            let _ = AndroidImeHost.resume(handle)
+        }
+    } else if app.ime_active {
+        app.ime_active = false
+        app.ime_kind = 0u64
+        app.ime_pending_sel = false
+        app.ime_sent_a = -1i32
+        app.ime_sent_b = -1i32
+        app.ime_last_text = ""
+        let _ = AndroidImeHost.hide(handle)
+    }
+}
+
+fn sync_android_immersive(handle: u64, mut app: App) needs { AndroidWindowHost } {
+    let want_immersive = app.state.screen == bn.Screen.Editor && app.state.chrome_hidden
+    if want_immersive != app.immersive {
+        app.immersive = want_immersive
+        let _ = AndroidWindowHost.set_immersive(handle, if want_immersive { 1u64 } else { 0u64 })
+        app.surface.inner.window.invalidate()
+        app.dirty = true
+    }
+}
+
+/// Final host flags for one event: pending-work frame requests plus editor raw capture.
+fn finish_android_flags(mut app: App, kind: u32) -> u32 {
+    let dirty = app.dirty
+    app.dirty = false
+    let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
+    let busy = app.state.input.fling_active || app.state.ink.tile_pending
+        || bn.page_scroll_fling_active(app.state) || bn.page_previews_pending(app.state)
+        || bnhost.pdf_wants_frame(app.state) || app.state.zoom_hint_visible
+        || app.state.side_hint_visible || bnhost.home_thumbs_pending(app.state)
+        || bnhost.page_thumbs_pending(app.state) || bn.search_work_pending(app.state)
+    let flags = if busy { flags | ui.android.REQ_WANTS_FRAME } else { flags }
+    if kind == ui.engine.EV_DOWN && app.state.screen == bn.Screen.Editor
+        && !app.state.pages_open && app.state.overlay == bn.Overlay.Closed {
+        flags | 16u32
+    } else {
+        flags
+    }
+}
+
 @export("blood_android_event")
 pub fn blood_android_event(
     handle: u64,
@@ -537,134 +938,16 @@ pub fn blood_android_event(
 ) -> u32 needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, AndroidUpdateHost, AndroidLinkHost, AndroidWindowHost, AndroidImeHost, ui.WindowHost } {
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     let result = std.hot.try_with_box_mut<App, u32>(handle) { mut app =>
-        if !app.icons_ready {
-            app.icons_ready = true
-            app.state.host.icons = bn.upload_icon_images(handle)
-        }
-        if !app.pdf_inited {
-            app.pdf_inited = true
-            bnpdf.init()
-        }
-        if !app.folder_loaded {
-            app.folder_loaded = true
-            load_folder(handle, mut app)
-        }
+        ensure_android_ready(handle, mut app)
         app.state.view.reduce_motion = reduce_motion
-        if kind == EV_RAW_POINTER {
-            bn.set_pointer_sample(mut app.state, a.to_f32() / 4096.0, mods.to_u8())
-            return 0u32
-        }
-        if kind == EV_IME_TEXT {
-            if app.ime_active {
-                let text_str = std.text.from_utf8_slice(text) ?? ""
-                if app.ime_kind == 1u64 {
-                    app.state.overlay_text = text_str.clone()
-                } else if app.ime_kind == 2u64 {
-                    app.state.search_text = text_str.clone()
-                }
-                app.ime_last_text = text_str.clone()
-                app.ime_pending_sel = true
-                app.ime_sel_a = a
-                app.ime_sel_b = b
-                if a < b {
-                    app.ime_sent_a = a
-                    app.ime_sent_b = b
-                } else {
-                    app.ime_sent_a = b
-                    app.ime_sent_b = a
-                }
-                app.dirty = true
-                app.surface.inner.window.invalidate()
-            }
-            return ui.android.Surface.requests(app.surface, 0u32, true)
-        }
-        if kind == EV_METRICS {
-            bn.set_display_scale(mut app.state, a.to_f32() / 1000.0)
-            app.surface.inner.window.invalidate()
-            return ui.android.Surface.requests(app.surface, 0u32, true)
-        }
-        if kind == EV_GESTURE_ZOOM {
-            let ratio = a.to_f32() / 4096.0
-            app.state.input.zoom_gesture_active = true
-            app.state.input.pan_gesture_active = false
-            bn.gesture_zoom(mut app.state, ratio)
-            app.state.input.gesture_accum_y = 0.0
-            app.surface.inner.window.invalidate()
-            return ui.android.Surface.requests(app.surface, 0u32, true)
-        }
-        if kind == EV_GESTURE_PAN {
-            let dx = a.to_f32() / 16.0
-            let dy = b.to_f32() / 16.0
-            if app.state.input.gesture == bn.GESTURE_DRAW { return 0u32 }
-            if app.state.view.zoom <= 1.01 && !bn.is_continuous_layout(app.state)
-                && !app.state.input.zoom_gesture_active {
-                app.state.input.gesture_accum_y += dy
-                if app.state.input.gesture_accum_y <= -100.0 {
-                    bn.fire(mut app.state, bn.Msg.NextPage)
-                    app.state.input.gesture_accum_y = 0.0
-                } else if app.state.input.gesture_accum_y >= 100.0 {
-                    bn.fire(mut app.state, bn.Msg.PrevPage)
-                    app.state.input.gesture_accum_y = 0.0
-                }
-            } else {
-                // Core tracks pan samples with host timestamps and owns pan_gesture_active,
-                // so a flick can hand off to the pure-Blood kinetic fling on end_gesture.
-                bn.gesture_pan_at(mut app.state, dx, dy, now_ns)
-                app.state.input.gesture_accum_y = 0.0
-            }
-            app.surface.inner.window.invalidate()
-            return ui.android.Surface.requests(app.surface, 0u32, true)
-        }
-        if kind == EV_GESTURE_END {
-            bn.end_gesture_at(mut app.state, now_ns)
-            ensure_page_loaded(handle, mut app)
-            app.surface.inner.window.invalidate()
-            let flags = ui.android.Surface.requests(app.surface, 0u32, true)
-            return if app.state.input.fling_active { flags | ui.android.REQ_WANTS_FRAME } else { flags }
-        }
-        if kind == EV_SCROLL_END {
-            if app.state.screen == bn.SCREEN_EDITOR && app.state.pages_open {
-                if a == 0 {
-                    bn.fire(mut app.state, bn.Msg.PageManagerScrollEnd { t_ns: now_ns })
-                } else {
-                    bn.fire(mut app.state, bn.Msg.PageManagerScrollCancel)
-                }
-                app.surface.inner.window.invalidate()
-            }
-            app.dirty = true
-            let flags = ui.android.Surface.requests(app.surface, 0u32, true)
-            if bn.page_scroll_fling_active(app.state) { flags |= ui.android.REQ_WANTS_FRAME }
+        if handle_wire_event(handle, mut app, kind, mods, a, b, now_ns, text) is .Some(flags) {
             return flags
-        }
-        if kind == EV_INSETS {
-            app.state.view.safe_top = std.num.clamp<f32>(a.to_f32() / 16.0, 0.0, 200.0)
-            app.state.view.safe_bottom = std.num.clamp<f32>(b.to_f32() / 16.0, 0.0, 200.0)
-            app.surface.inner.window.invalidate()
-            return ui.android.Surface.requests(app.surface, 0u32, true)
-        }
-        if kind == EV_INSETS_SIDE {
-            app.state.view.safe_left = std.num.clamp<f32>(a.to_f32() / 16.0, 0.0, 200.0)
-            app.state.view.safe_right = std.num.clamp<f32>(b.to_f32() / 16.0, 0.0, 200.0)
-            app.surface.inner.window.invalidate()
-            return ui.android.Surface.requests(app.surface, 0u32, true)
-        }
-        if kind == EV_UPDATE {
-            let stage = wire_stage(a)
-            if stage != bn.UPDATE_NONE {
-                app.state.update.stage = stage
-                if text.len() > 0u64 {
-                    app.state.update.tag = (std.text.from_utf8_slice(text) ?? "").clone()
-                }
-                app.state.update.dismissed = false
-            }
-            app.surface.inner.window.invalidate()
-            return ui.android.Surface.requests(app.surface, 0u32, true)
         }
         if kind == ui.engine.EV_RESIZE {
             app.state.view.width = std.num.max<f32>(1.0, a.to_f32() / 16.0)
             app.state.view.height = std.num.max<f32>(1.0, b.to_f32() / 16.0)
         }
-        if kind == ui.engine.EV_FOCUS && app.state.screen == bn.SCREEN_HOME {
+        if kind == ui.engine.EV_FOCUS && app.state.screen == bn.Screen.Home {
             load_folder(handle, mut app)
         }
         if !app.update_started && kind != ui.engine.EV_TICK {
@@ -673,211 +956,16 @@ pub fn blood_android_event(
         }
         if kind != ui.engine.EV_TICK { app.dirty = true }
         ui.android.route_with(mut app.surface.inner.window, mut app.state, ev, bn.draw, bn.on)
-        if app.state.host.load_all_pages_requested {
-            app.state.host.load_all_pages_requested = false
-            let loaded = ensure_all_pages_loaded(handle, mut app)
-            if loaded { app.surface.inner.window.invalidate(); app.dirty = true }
-        }
-        apply_page_followups(handle, mut app)
-        if app.state.host.library_dirty {
-            let json = bn.library_index_json(app.state.doc)
-            if AndroidStorageHost.write_note(handle, std.bytes.of_str("library.json"), std.bytes.of_str(json)) != 0u64 {
-                app.state.host.library_dirty = false
-            }
-        }
-        if app.state.host.delete_requested {
-            app.state.host.delete_requested = false
-            if app.state.host.delete_file.len() > 0u64 {
-                let _ = AndroidStorageHost.delete_note(handle, std.bytes.of_str(app.state.host.delete_file))
-                app.state.host.delete_file = ""
-            }
-        }
-        if app.state.host.delete_thumb_id != 0u64 {
-            let tid = app.state.host.delete_thumb_id
-            app.state.host.delete_thumb_id = 0u64
-            let _ = AndroidCacheHost.delete_cache(handle, std.bytes.of_str(bn.thumb_cache_name(tid)))
-        }
-        if app.state.host.folder_requested {
-            app.state.host.folder_requested = false
-            let _ = AndroidStorageHost.pick_folder(handle)
-        }
-        if app.state.host.folder_refresh_requested {
-            app.state.host.folder_refresh_requested = false
-            load_folder(handle, mut app)
-        }
-        if app.state.host.import_pdf_requested {
-            app.state.host.import_pdf_requested = false
-            let _ = AndroidStorageHost.pick_pdf(handle)
-        }
-        if app.state.host.open_url_requested {
-            app.state.host.open_url_requested = false
-            let _ = AndroidLinkHost.open(handle, std.bytes.of_str(bn.APP_URL))
-        }
-        if app.state.update.check_requested {
-            app.state.update.check_requested = false
-            let _ = AndroidUpdateHost.manual_check(handle)
-            app.surface.inner.window.invalidate()
-        }
-        if app.state.update.install_requested {
-            app.state.update.install_requested = false
-            let _ = AndroidUpdateHost.install(handle)
-            app.surface.inner.window.invalidate()
-        }
-        if app.state.host.export_requested {
-            app.state.host.export_requested = false
-            ensure_page_loaded(handle, mut app)
-            export_current(handle, mut app.state)
-            app.dirty = true
-        }
-        if app.state.host.save_requested && app.state.host.save_id != 0u64 {
-            if save_current(handle, mut app.state) {
-                app.state.host.save_requested = false
-                app.state.host.save_id = 0u64
-                app.state.host.dirty = false
-            }
-        }
+        process_host_requests(handle, mut app)
         if kind == ui.engine.EV_TICK {
-            // Android's display link is the frame clock for the pure-Blood fling too: advance
-            // inertia first, then load/prepare everything for the settled camera and draw.
-            // Direct state mutation below happens outside route_with, so invalidate the scene
-            // whenever a fling/preview frame changed something; otherwise frame_with sees an
-            // Idle scene and skips drawing (state moves but the screen freezes until touch).
-            let hint_changed = bn.update_editor_hints(mut app.state, now_ns)
-            let tick_busy = app.state.input.fling_active || app.state.ink.tile_pending
-                || bn.page_scroll_fling_active(app.state) || bnhost.pdf_wants_frame(app.state)
-            bn.fling_tick(mut app.state, now_ns)
-            let page_scroll_changed = bn.page_scroll_tick(mut app.state, now_ns)
-            ensure_page_loaded(handle, mut app)
-            let pdf_view_changed = prepare_pdf_view(handle, mut app)
-            // Prepare the tile grid once per frame, not per input sample: stylus/finger batches
-            // deliver several historical events before a single tick. Preview tiles created
-            // during panning upgrade within a small per-frame CPU budget; keep scheduling
-            // ticks until every visible tile is full resolution.
-            let pdf_thumbs_changed = bnhost.prepare_pdf_thumbs(mut app.state, handle)
-            let pdf_hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
-            bn.prepare_page_previews(mut app.state, handle)
-            bn.prepare_ink_cache(mut app.state, handle)
-            let home_thumb_changed = if app.state.screen == bn.SCREEN_HOME && bnhost.home_thumbs_pending(app.state) {
-                load_one_home_thumb(handle, mut app)
-            } else {
-                false
-            }
-            let page_thumb_changed = if bnhost.page_thumbs_pending(app.state) {
-                load_visible_page_thumbs(handle, mut app)
-            } else {
-                false
-            }
-            if tick_busy || hint_changed || pdf_view_changed || pdf_thumbs_changed || pdf_hi_changed || home_thumb_changed || page_thumb_changed || page_scroll_changed
-                || app.state.input.fling_active || app.state.ink.tile_pending
-                || bn.page_scroll_fling_active(app.state)
-                || bnhost.pdf_wants_frame(app.state) {
-                app.surface.inner.window.invalidate()
-            }
-            ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
-            if app.ime_active && app.ime_pending_sel {
-                let sel_ev = ui.engine.HostEvent {
-                    kind: ui.ios.EV_SELECT
-                    mods: 0u32
-                    a: app.ime_sel_a
-                    b: app.ime_sel_b
-                    t_ns: now_ns
-                }
-                ui.android.route_with(mut app.surface.inner.window, mut app.state, sel_ev, bn.draw, bn.on)
-                app.ime_pending_sel = false
-                app.surface.inner.window.invalidate()
-                app.dirty = true
-            } else if app.ime_active {
-                let cur = app.surface.inner.window.slab.shown.ime_cursor
-                if cur.active != 0u32 {
-                    let sa = cur.sel_start.to_i32()
-                    let sb = cur.sel_end.to_i32()
-                    if sa != app.ime_sent_a || sb != app.ime_sent_b {
-                        let ok = AndroidImeHost.select(handle, sa, sb)
-                        if ok != 0u64 {
-                            app.ime_sent_a = sa
-                            app.ime_sent_b = sb
-                        }
-                    }
-                }
-            }
-            if app.state.ink.tile_pending || app.state.input.fling_active
-                || bn.page_scroll_fling_active(app.state)
-                || bnhost.pdf_wants_frame(app.state) || bnhost.home_thumbs_pending(app.state)
-                || bnhost.page_thumbs_pending(app.state) { app.dirty = true }
+            tick_android_frame(handle, mut app, now_ns)
         } else {
-            ensure_page_loaded(handle, mut app)
-            let view_changed = prepare_pdf_view(handle, mut app)
-            let hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
-            if view_changed || hi_changed {
-                app.surface.inner.window.invalidate()
-                app.dirty = true
-            }
+            prepare_android_idle(handle, mut app)
         }
         let _ = bnhost.sync_page_thumb_session(mut app.state, handle)
-        // Keep the hidden Android EditText in step with the focused text field. Simple fields
-        // are state-backed: dialog field (overlay_text) or home search field (search_text).
-        let focused = app.surface.inner.window.focused()
-        let search_id = ui.key("home_root").child("home_col").child("header").child("search").child("search_field")
-        let home_dialog_id = ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
-        let editor_dialog_id = ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
-        let found_kind: u64 = if focused.is_none() { 0u64 }
-            else if focused == home_dialog_id || focused == editor_dialog_id { 1u64 }
-            else if focused == search_id { 2u64 }
-            else { 0u64 }
-        let found_text = if found_kind == 1u64 { app.state.overlay_text.clone() }
-            else if found_kind == 2u64 { app.state.search_text.clone() }
-            else { "" }
-        if found_kind != 0u64 {
-            if !app.ime_active || app.ime_kind != found_kind {
-                app.ime_active = true
-                app.ime_kind = found_kind
-                app.ime_pending_sel = false
-                app.ime_sent_a = -1i32
-                app.ime_sent_b = -1i32
-                app.ime_last_text = found_text.clone()
-                let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
-            } else if found_text != app.ime_last_text {
-                // App code reset the field (e.g. search clear button): reseed the hidden editor.
-                app.ime_last_text = found_text.clone()
-                app.ime_pending_sel = false
-                app.ime_sent_a = -1i32
-                app.ime_sent_b = -1i32
-                let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
-            } else if kind == ui.engine.EV_UP {
-                let _ = AndroidImeHost.resume(handle)
-            }
-        } else if app.ime_active {
-            app.ime_active = false
-            app.ime_kind = 0u64
-            app.ime_pending_sel = false
-            app.ime_sent_a = -1i32
-            app.ime_sent_b = -1i32
-            app.ime_last_text = ""
-            let _ = AndroidImeHost.hide(handle)
-        }
-        let want_immersive = app.state.screen == bn.SCREEN_EDITOR && app.state.chrome_hidden
-        if want_immersive != app.immersive {
-            app.immersive = want_immersive
-            let _ = AndroidWindowHost.set_immersive(handle, if want_immersive { 1u64 } else { 0u64 })
-            app.surface.inner.window.invalidate()
-            app.dirty = true
-        }
-        let dirty = app.dirty
-        app.dirty = false
-        let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
-        if app.state.input.fling_active || app.state.ink.tile_pending
-            || bn.page_scroll_fling_active(app.state)
-            || bnhost.pdf_wants_frame(app.state) || app.state.zoom_hint_visible
-            || app.state.side_hint_visible || bnhost.home_thumbs_pending(app.state)
-            || bnhost.page_thumbs_pending(app.state) {
-            flags |= ui.android.REQ_WANTS_FRAME
-        }
-        if kind == ui.engine.EV_DOWN && app.state.screen == bn.SCREEN_EDITOR
-            && !app.state.pages_open && app.state.overlay == bn.OVERLAY_NONE {
-            flags | 16u32
-        } else {
-            flags
-        }
+        sync_ime_bridge(handle, mut app, kind)
+        sync_android_immersive(handle, mut app)
+        finish_android_flags(mut app, kind)
     }
     match result {
         .Some(flags) => flags
