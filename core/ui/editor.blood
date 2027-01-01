@@ -411,13 +411,23 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
         shadow_alpha: 0.18
         pad: ui.Insets.all(12.0)
     })
-    let w = std.num.min<f32>(430.0, vp.w - 24.0)
-    let h = std.num.min<f32>(640.0, vp.h - s.view.safe_top - s.view.safe_bottom - 40.0)
+    let w = std.num.min<f32>(520.0, vp.w - 24.0)
+    let h = std.num.min<f32>(690.0, vp.h - s.view.safe_top - s.view.safe_bottom - 40.0)
     let title_st = v.style(text_style(font(19.0, ui.FACE_BOLD), COL_INK))
     let sub_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_MUTED))
-    let num_st = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_INK))
-    let row_st = v.style(ui.Style { bg: .Some(COL_SURFACE), hover_bg: .Some(COL_MENU_HOVER), radius: 14.0 })
-    let chip_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 9.0 })
+    let badge_tx = v.style(text_style(font(11.0, ui.FACE_BOLD), COL_INK))
+    let badge_cur = v.style(text_style(font(11.0, ui.FACE_BOLD), COL_WHITE))
+    let cols = if w >= 500.0 { 4u64 } else if w >= 330.0 { 3u64 } else { 2u64 }
+    let inner_w = w - 24.0
+    let gap = 10.0
+    let cell_w = (inner_w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
+    let prev_h = cell_w * 1.28
+    let page_w = if nb.page_w >= 50.0 { nb.page_w } else { PAGE_W }
+    let page_h = if nb.page_h >= 50.0 { nb.page_h } else { PAGE_H }
+    let page_aspect = page_w / page_h
+    let area_aspect = cell_w / prev_h
+    let cover_w = if page_aspect < area_aspect { cell_w } else { prev_h * page_aspect }
+    let cover_h = if page_aspect < area_aspect { cell_w / page_aspect } else { prev_h }
     v.col("pages_wrap", ui.Box {
         w: .Fill, h: .Fill, align: .Center, justify: .Center,
         pad: ui.Insets { left: 12.0, top: s.view.safe_top + 12.0, right: 12.0, bottom: s.view.safe_bottom + 12.0 }
@@ -434,35 +444,83 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                 }
             }
             v.scroll("pages_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.col("pages_list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                    for i in 0..total {
-                        let page = nb.pages[i]
-                        let is_pdf = page_has_pdf(nb, i)
-                        let default_label = if is_pdf { "PDF page ${page.pdf_ix + 1i32}" } else { template_name(page_template(nb, page)) }
-                        let ptitle = if page.title.len() > 0u64 { page.title.clone() } else { default_label.clone() }
-                        let type_label = if page.title.len() > 0u64 { default_label.clone() } else { "" }
-                        v.row("prow_$i", ui.Box {
-                            w: .Fill, h: .Fixed(52.0), style: row_st, align: .Center, gap: 6.0,
-                            pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 }
-                        }) { mut v =>
-                            v.row("go", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, gap: 8.0 }) { mut v =>
-                                v.on_click(Msg.GoToPage(i))
-                                v.row("num_box", ui.Box { w: .Fixed(34.0), h: .Fixed(30.0), style: if i == s.page_ix { v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 10.0 }) } else { chip_st }, align: .Center, justify: .Center }) { mut v =>
-                                    v.text("n", "${i + 1u64}", num_st)
-                                }
-                                v.col("pt", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                                    v.text("t", ptitle, v.style(text_style(font(13.0, ui.FACE_SEMIBOLD), COL_INK)))
-                                    if type_label.len() > 0u64 {
-                                        v.text("ty", type_label, v.style(text_style(font(10.5, ui.FACE_MEDIUM), COL_MUTED)))
+                v.col("pages_grid", ui.Box { w: .Fill, h: .Hug, gap: gap }) { mut v =>
+                    let row_start = 0u64
+                    while row_start < total {
+                        v.row("prow_${row_start}", ui.Box { w: .Fill, h: .Hug, gap: gap, align: .Start }) { mut v =>
+                            for c in 0..cols {
+                                let i = row_start + c
+                                if i < total {
+                                    let page = nb.pages[i]
+                                    let is_pdf = page_has_pdf(nb, i)
+                                    let default_label = if is_pdf { "PDF page ${page.pdf_ix + 1i32}" } else { template_name(page_template(nb, page)) }
+                                    let has_title = page.title.len() > 0u64
+                                    let raw = s.page_thumb_image(nb.id, i, page.rev)
+                                    let current = i == s.page_ix
+                                    let prev_st = v.style(ui.Style {
+                                        bg: .Some(COL_CHIP_OFF)
+                                        radius: 10.0
+                                        clip_children: true
+                                        border_w: if current { 2.0 } else { 1.0 }
+                                        border: .Some(if current { COL_ACCENT } else { COL_LINE })
+                                    })
+                                    let badge_st = v.style(ui.Style {
+                                        bg: .Some(if current { COL_ACCENT } else { rgba(0xFFFFFF, 0.90) })
+                                        radius: 7.0
+                                        pad: ui.Insets.xy(6.0, 2.0)
+                                        shadow_blur: 4.0
+                                        shadow_dy: 1.0
+                                        shadow_alpha: 0.12
+                                    })
+                                    let chip_st = v.style(ui.Style {
+                                        bg: .Some(rgba(0xFFFFFF, 0.90))
+                                        radius: 6.0
+                                        pad: ui.Insets.xy(5.0, 2.0)
+                                    })
+                                    v.col("pcell_$i", ui.Box { w: .Fixed(cell_w), h: .Hug, gap: 4.0 }) { mut v =>
+                                        v.stack("pprev_$i", ui.Box { w: .Fixed(cell_w), h: .Fixed(prev_h), style: prev_st }) { mut v =>
+                                            v.on_click(Msg.GoToPage(i))
+                                            if raw != 0u32 {
+                                                v.col("fit", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                                    v.image("img", ui.Size { w: cover_w, h: cover_h }, ui.ImageId { raw })
+                                                }
+                                            } else {
+                                                v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+                                                    v.image("pi", ui.Size { w: 24.0, h: 24.0 }, s.icon_image(if is_pdf { ICON_FILE_TEXT } else { ICON_BOOK }, false))
+                                                    v.text("lbl", if has_title { page.title } else { default_label }, v.style(text_style(font(10.5, ui.FACE_MEDIUM), COL_MUTED)))
+                                                }
+                                            }
+                                            v.col("num_ov", ui.Box {
+                                                w: .Fill, h: .Fill, align: .Start, justify: .Start,
+                                                pad: ui.Insets.all(4.0)
+                                            }) { mut v =>
+                                                v.decorative()
+                                                v.row("badge", ui.Box { w: .Hug, h: .Hug, style: badge_st, align: .Center, justify: .Center }) { mut v =>
+                                                    v.text("n", "${i + 1u64}", if current { badge_cur } else { badge_tx })
+                                                }
+                                            }
+                                            if has_title {
+                                                v.col("title_ov", ui.Box {
+                                                    w: .Fill, h: .Fill, align: .End, justify: .End,
+                                                    pad: ui.Insets.all(5.0)
+                                                }) { mut v =>
+                                                    v.decorative()
+                                                    v.row("chip", ui.Box { w: .Hug, h: .Hug, style: chip_st, align: .Center }) { mut v =>
+                                                        v.text("t", page.title, v.style(text_style(font(9.5, ui.FACE_SEMIBOLD), COL_INK)))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        v.row("pactions_$i", ui.Box { w: .Fixed(cell_w), h: .Fixed(30.0), align: .Center, gap: 4.0 }) { mut v =>
+                                            v.row("grow", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => let _ = v }
+                                            page_small_button(mut v, s, "ren_$i", ICON_PENCIL, PageBtnKind.Rename, Msg.OpenRenamePage(i))
+                                            page_small_button(mut v, s, "del_$i", ICON_TRASH, if total > 1u64 { PageBtnKind.Delete } else { PageBtnKind.DeleteDisabled }, Msg.OpenDeletePage(i))
+                                        }
                                     }
                                 }
-                                if i == s.page_ix {
-                                    v.text("cur", "Current", v.style(text_style(font(10.5, ui.FACE_SEMIBOLD), COL_ACCENT)))
-                                }
                             }
-                            page_small_button(mut v, s, "ren_$i", ICON_PENCIL, PageBtnKind.Rename, Msg.OpenRenamePage(i))
-                            page_small_button(mut v, s, "del_$i", ICON_TRASH, if total > 1u64 { PageBtnKind.Delete } else { PageBtnKind.DeleteDisabled }, Msg.OpenDeletePage(i))
                         }
+                        row_start += cols
                     }
                 }
             }

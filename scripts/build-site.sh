@@ -24,8 +24,13 @@ cp -R site/.vitepress/dist/. dist/site/
 # from this repo.
 
 # Bake the version into every page (download links, labels) so the built site never contains
-# the placeholder and always links to the versioned release files.
-find dist/site -name '*.html' -print0 | xargs -0 sed -i "s/__VERSION__/$version/g"
+# a placeholder and always links to the versioned release files. The token avoids Markdown
+# emphasis syntax (`__...__` would render as bold) and URL percent-encoding.
+find dist/site -name '*.html' -print0 | xargs -0 sed -i "s/BNVERSIONTOKEN/$version/g"
+if grep -rqE 'BNVERSIONTOKEN|%25VERSION%25|__VERSION__|<strong>VERSION</strong>' dist/site --include='*.html'; then
+  echo "error: unreplaced VERSION placeholder in built site" >&2
+  exit 1
+fi
 
 cat > dist/site/version.json <<JSON
 {

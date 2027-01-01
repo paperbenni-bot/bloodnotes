@@ -9,6 +9,8 @@
 2. **Create or import.** The home screen has search, folder cards and a grid of real rendered
    note thumbnails; tap **•••** on a note for Rename / Move to folder / Delete, or on a folder
    to rename/delete it. Tap the **gear** for Settings (Notes folder, check for updates, website).
+   Tapping Search or any dialog text field (New folder, Rename, Move) opens the Android keyboard
+   through the hidden-EditText IME bridge, with caret and selection synced back to the field.
    Tap **+** for **New note** (opens the Blank / Ruled / Grid / Dots template picker), **New
    folder**, or **Import PDF** (with a **Link file / Embed in note** choice underneath; embedded
    PDFs live inside the `.bnote` archive, linked PDFs stay ordinary files in the folder).
@@ -20,9 +22,9 @@
    removes whole strokes. Undo/redo keeps 40 steps per page. The top page pill changes pages,
    adds a page and cycles the layout: **Single page → Vertical stack → Horizontal side by side**
    (PDFs default to vertical; the choice is saved in notebook metadata). Tapping the page
-   number opens the **Pages** sheet to jump to a page, rename it, delete it (PDF pages keep a
-   stable PDF-page mapping; the original PDF file is untouched) or add a page; the indicator
-   grows for 100+ page notebooks. The zoom pill (50–3200%; tap the percentage to fit) is
+   number opens the **Pages** sheet: a scrollable grid of page thumbnails to jump to a page,
+   rename it, delete it (PDF pages keep a stable PDF-page mapping; the original PDF file is
+   untouched) or add a page; the indicator grows for 100+ page notebooks. The zoom pill (50–3200%; tap the percentage to fit) is
    transient: it sits above the bottom colour bar on the right, appears after an actual scroll
    or zoom (drag, fling, pinch, page jump or scrubber), and fades out 1.2 s after activity stops.
    On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit. Drag with a finger on Android, or a mouse on desktop, to pan
@@ -39,7 +41,8 @@
    The hand/pencil icon at the right of the bottom toolbar switches one-finger behaviour between
    **finger scroll** (default) and **finger draw/erase**. Press and hold the icon to see a
    tooltip describing the current mode. In draw mode one finger draws or erases while two
-   fingers still pan and zoom. A single finger tap in the editor hides or shows all UI chrome; in
+   fingers pan and zoom simultaneously (pinch deadzone filtering keeps two-finger scrolling from
+   jittering the zoom). A single finger tap in the editor hides or shows all UI chrome; in
    draw mode a still finger tap cancels the pending stroke and toggles chrome without leaving a
    dot. On Android hiding chrome also enters immersive fullscreen and hides the status and
    navigation bars. Stylus taps always draw or erase.

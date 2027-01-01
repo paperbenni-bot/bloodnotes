@@ -94,6 +94,8 @@ pub struct FolderInfo {
     pub id: u64 = 0u64
     pub name: str = ""
     pub color: u32 = 0u32
+    /// Parent folder id; 0 = top level in the library.
+    pub parent: u64 = 0u64
 }
 
 /// Notebook-to-folder assignment stored in `library.json`.
@@ -354,6 +356,42 @@ pub fn folder_name(doc: Doc, id: u64) -> str {
     "Notes"
 }
 
+/// Parent folder id of `id`, or 0 for root/unknown folders.
+pub fn folder_parent(doc: Doc, id: u64) -> u64 {
+    if folder_index(doc, id) is .Some(i) {
+        let p = doc.folders[i].parent
+        if p != id && folder_index(doc, p) is .Some(_) { return p }
+    }
+    0u64
+}
+
+/// Human-readable path (e.g. "School / Physics") for folder `id`.
+pub fn folder_path(doc: Doc, id: u64) -> str {
+    let names: Vec<str> = []
+    let cur = id
+    let guard = 0u64
+    while cur != 0u64 && guard < 16u64 {
+        if folder_index(doc, cur) is .Some(i) {
+            names.push(doc.folders[i].name.clone())
+            let p = doc.folders[i].parent
+            if p == cur { break }
+            cur = p
+        } else {
+            break
+        }
+    }
+    if names.len() == 0u64 { return "Notes" }
+    let out = ""
+    let i = names.len()
+    while i > 0u64 {
+        i -= 1u64
+        if out.len() > 0u64 { out.push(" / ") }
+        out.push(names[i])
+    }
+    out
+}
+
+/// Number of notes directly inside folder `id`.
 pub fn folder_note_count(doc: Doc, id: u64) -> u64 {
     let n = 0u64
     for i in 0..doc.notebooks.len() {
@@ -362,27 +400,58 @@ pub fn folder_note_count(doc: Doc, id: u64) -> u64 {
     n
 }
 
-/// Adds a folder and returns its id.
-pub fn add_folder(mut doc: Doc, name: str, color: u32) -> u64 {
+/// Direct child folder count.
+pub fn folder_child_count(doc: Doc, id: u64) -> u64 {
+    let n = 0u64
+    for i in 0..doc.folders.len() {
+        if doc.folders[i].parent == id && doc.folders[i].id != id { n += 1u64 }
+    }
+    n
+}
+
+/// Adds a folder under `parent` (0 = root) and returns its id.
+pub fn add_folder_at(mut doc: Doc, name: str, color: u32, parent: u64 = 0u64) -> u64 {
     let id = std.num.max<u64>(doc.next_folder_id, 1u64)
     doc.next_folder_id = id + 1u64
-    doc.folders.push(FolderInfo { id, name: name.clone(), color })
+    let par = if parent != 0u64 && folder_index(doc, parent) is .Some(_) { parent } else { 0u64 }
+    doc.folders.push(FolderInfo { id, name: name.clone(), color, parent: par })
     id
 }
 
-/// Removes a folder and moves its notebooks back to the root.
+
+fn folder_in_list(ids: [u64], id: u64) -> bool {
+    for i in 0..ids.len() { if ids[i] == id { return true } }
+    false
+}
+
+/// Removes folder `id` and its descendants; notes in that subtree move to the deleted
+/// top-level folder's parent.
 pub fn remove_folder(mut doc: Doc, id: u64) -> bool {
-    if id == 0u64 { return false }
-    for i in 0..doc.folders.len() {
-        if doc.folders[i].id == id {
-            let _ = doc.folders.remove(i) ?? FolderInfo {}
-            for j in 0..doc.notebooks.len() {
-                if doc.notebooks[j].folder == id { doc.notebooks[j].folder = 0u64 }
-            }
-            return true
+    if id == 0u64 || folder_index(doc, id) is .None { return false }
+    let removed: Vec<u64> = [id]
+    let i = 0u64
+    while i < removed.len() {
+        let parent = removed[i]
+        for k in 0..doc.folders.len() {
+            let f = doc.folders[k]
+            if f.parent == parent && !folder_in_list(removed.view_of(), f.id) { removed.push(f.id) }
+        }
+        i += 1u64
+    }
+    let dest = folder_parent(doc, id)
+    for i in 0..doc.notebooks.len() {
+        if folder_in_list(removed.view_of(), doc.notebooks[i].folder) {
+            doc.notebooks[i].folder = dest
         }
     }
-    false
+    let kept: Vec<FolderInfo> = []
+    for i in 0..doc.folders.len() {
+        if !folder_in_list(removed.view_of(), doc.folders[i].id) {
+            kept.push(doc.folders[i].clone())
+        }
+    }
+    doc.folders = move kept
+    true
 }
 
 /// Applies a parsed `library.json` to a freshly scanned document. Unknown folder ids fall back
@@ -395,8 +464,12 @@ pub fn apply_library_index(mut doc: Doc, index: LibraryIndex) {
         if f.id == 0u64 || folder_index(doc, f.id) is .Some(_) { continue }
         let nm = std.text.trim(f.name)
         let name = if nm.len() > 0u64 { nm.clone() } else { "Folder" }
-        doc.folders.push(FolderInfo { id: f.id, name, color: f.color })
+        doc.folders.push(FolderInfo { id: f.id, name, color: f.color, parent: f.parent })
         if f.id >= doc.next_folder_id { doc.next_folder_id = f.id + 1u64 }
+    }
+    for i in 0..doc.folders.len() {
+        let p = doc.folders[i].parent
+        if p == doc.folders[i].id || folder_index(doc, p) is .None { doc.folders[i].parent = 0u64 }
     }
     for i in 0..doc.notebooks.len() { doc.notebooks[i].folder = 0u64 }
     for i in 0..index.notebook_folders.len() {

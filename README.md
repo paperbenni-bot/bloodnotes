@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.10.0, arm64-v8a, Android 9+)** | [bloodnotes-0.10.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.10.0.apk) |
-| **Linux bundle (v0.10.0, x86_64)** | [bloodnotes-0.10.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.10.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.11.0, arm64-v8a, Android 9+)** | [bloodnotes-0.11.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.11.0.apk) |
+| **Linux bundle (v0.11.0, x86_64)** | [bloodnotes-0.11.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.11.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,38 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.10.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.11.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.10.0 — Notewise-inspired library with folders and real cached note thumbnails, page manager, idle hi-res PDF neighbours, fullscreen chrome hiding.**
+> **Status: v0.11.0 — nested folder library with cropped cover thumbnails, page-thumbnail manager, Android keyboard input, and combined two-finger pan+zoom.**
+> - **Nested folders in one mixed grid.** Folders and notes share one grid at each level
+>   (folders first, then notes). Create a folder while inside another to nest it; back walks up
+>   a level, folder cards show note and subfolder counts, moving a note shows full folder paths
+>   (“School / Physics”), and deleting a folder removes its descendants while moving their notes
+>   to the parent folder. `library.json` persists each folder's `parent`.
+> - **Consistent home cards.** Note thumbnails crop-to-fill a fixed-aspect preview with no
+>   letterbox bars and no page squashing. Card text sits above the thumbnail; longer titles may
+>   shrink the preview but never change the shared card height.
+> - **Page manager grid.** The Pages sheet is a scrollable responsive grid (2–4 columns) of real
+>   page thumbnails rendered from the open notebook's paper/PDF pages, with current-page border
+>   and number badge, title chips, tap-to-jump, per-page rename/delete and an Add page footer.
+>   Previews load active-page-first then outward and are released when the sheet closes. On
+>   Android, overlays no longer request raw pointer capture, so touch scrolling works in the
+>   page manager and dialogs.
+> - **Android text fields open the real keyboard.** A hidden-EditText `ImeBridge` (same approach
+>   as blood-set) streams full UTF-8 text and UTF-16 selection through wire event 202, with
+>   show/resume/hide/select and caret sync for Blood's state-backed search and dialog fields
+>   (New folder, Rename note/folder, Rename page, Search).
+> - **Two-finger pan + zoom together.** A 5% pinch deadzone from the gesture-start span plus a
+>   0.2% frame threshold filters span jitter, while centroid pan deltas are always emitted —
+>   even during zoom — so two-finger scrolling moves without twitching the zoom and pinch-pan
+>   scales and moves simultaneously.
+> - **Website version fix.** Download links are baked from `AndroidManifest.xml` using a
+>   Markdown-safe `BNVERSIONTOKEN` and the site build fails if any placeholder survives.
+> - 51 pure-Blood tests, lint/dead-code clean, 27 Lucide icons bundled.
+>
+> **v0.10.0 — Notewise-inspired library with folders and real cached note thumbnails, page manager, idle hi-res PDF neighbours, fullscreen chrome hiding.**
 > - **New library home.** A Notewise-style home with search, folder cards, a responsive grid of real
 >   rendered first-page note thumbnails, and ••• action sheets for notes and folders. The footer
 >   is replaced by a **Settings** sheet (Notes folder, update check, website, app version).
@@ -282,12 +309,14 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.10.0
+## What works in v0.11.0
 
-- **Library, folders and thumbnails.** A Notewise-inspired home with search, folder cards (create,
-  rename, recolour, delete, move notes into), a responsive grid of rendered first-page note
-  thumbnails (cached per platform, invalidated by notebook revision), ••• note/folder action
-  sheets, rename/delete notes, and a Settings sheet for the Notes folder, updates and website.
+- **Library, folders and thumbnails.** A Notewise-inspired home with search, one mixed grid of
+  nested folders and notes, cover-cropped first-page thumbnails on fixed-height cards (text above,
+  long titles shrink only the preview), ••• note/folder action sheets, rename/delete notes, and a
+  Settings sheet for the Notes folder, updates and website. Folders create inside the current
+  folder, navigate back to their parent, show subfolder counts, move with notes via full paths,
+  and delete recursively (descendant notes move to the parent).
   Template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
   Single / Vertical / Horizontal page layouts (PDFs default to vertical continuous; layout choice
   persists per notebook).
@@ -297,8 +326,12 @@ refreshed only for major visual releases, not for every app release.
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
   The zoom pill is transient: it appears above the bottom bar after scroll/zoom activity and
   fades out 1.2 s after the last pan, fling, pinch or navigation. Desktop zooms with Ctrl/Cmd +
-  wheel or Ctrl/Cmd + `=` / `-` / `0`. The page pill number opens the page manager (jump,
-  rename, delete, add); 100+ page notebooks grow the indicator instead of truncating it.
+  wheel or Ctrl/Cmd + `=` / `-` / `0`. The page pill number opens the page manager: a scrollable
+  grid of real page thumbnails (tap to jump, rename, delete, add); 100+ page notebooks grow the
+  indicator instead of truncating it. Two-finger pan and zoom work simultaneously, with pinch
+  deadzone filtering so parallel two-finger scrolling never jitters the zoom. On Android, tapping
+  Search or any dialog text field opens the system keyboard through the hidden-EditText IME
+  bridge with selection and caret sync.
 - **Touch modes and chrome.** The hand/pencil icon at the right of the bottom toolbar toggles
   finger scrolling (default) and finger drawing/erasing; holding it shows a tooltip. In draw
   mode two fingers still pan and zoom. A single finger tap toggles all editor chrome; on Android

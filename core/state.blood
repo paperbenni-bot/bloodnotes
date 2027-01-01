@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.10.0"
+pub const APP_VERSION: str = "0.11.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -446,6 +446,7 @@ pub struct State {
     pub pdf: PdfState = PdfState {}
     pub ink: InkState = InkState {}
     pub library: LibraryState = LibraryState {}
+    pub page_thumbs: PageThumbState = PageThumbState {}
     pub host: HostState = HostState {}
     pub update: UpdateState = UpdateState {}
 }
@@ -551,6 +552,10 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.overlay_text = ""
     s.pages_open = false
     s.library.thumbs.clear()
+    s.page_thumbs.items.clear()
+    s.page_thumbs.nb_id = 0u64
+    s.page_thumbs.file = ""
+    s.page_thumbs.epoch = 0u64
     s.host.library_dirty = false
     s.host.delete_requested = false
     s.host.delete_file = ""

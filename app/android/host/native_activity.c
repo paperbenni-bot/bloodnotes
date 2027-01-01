@@ -141,6 +141,9 @@ typedef struct BloodAndroidHost {
     float                       pinch_cx_dp;
     float                       pinch_cy_dp;
     float                       pinch_span_dp;
+    float                       pinch_span_start_dp;
+    float                       pinch_zoom_ref_dp;
+    bool                        pinch_zooming;
     float                       origin_x_dp;
     float                       origin_y_dp;
     float                       previous_y_dp;
@@ -1354,7 +1357,7 @@ static bool blood_android_ime_call(
     JNIEnv *env = blood_android_jni_env(activity, &attached);
     if (env == NULL) return false;
     jclass cls = blood_android_app_class(
-        env, activity->clazz, "io.github.paperbennibot.bloodnotes.StorageBridge");
+        env, activity->clazz, "io.github.paperbennibot.bloodnotes.ImeBridge");
     bool ok = false;
     if (cls != NULL) {
         jmethodID method = (*env)->GetStaticMethodID(env, cls, method_name, signature);
@@ -1433,7 +1436,7 @@ BLOOD_ANDROID_EXPORT uint64_t blood_android_ime_select(
         JNIEnv *env = blood_android_jni_env(activity, &attached);
         if (env != NULL) {
             jclass cls = blood_android_app_class(
-                env, activity->clazz, "io.github.paperbennibot.bloodnotes.StorageBridge");
+                env, activity->clazz, "io.github.paperbennibot.bloodnotes.ImeBridge");
             if (cls != NULL) {
                 jmethodID method = (*env)->GetStaticMethodID(
                     env, cls, "select", "(Landroid/content/Context;II)V");
@@ -1460,8 +1463,8 @@ BLOOD_ANDROID_EXPORT void blood_android_ime_edit(
     jbyteArray arr = (jbyteArray)arr_raw;
     if (env == NULL || arr == NULL) return;
     jsize len = (*env)->GetArrayLength(env, arr);
-    if (len < 0 || len > 256) return;
-    uint8_t buf[256];
+    if (len < 0 || len > 1024) return;
+    uint8_t buf[1024];
     if (len > 0) {
         (*env)->GetByteArrayRegion(env, arr, 0, len, (jbyte *)buf);
     }
@@ -2899,6 +2902,7 @@ static bool blood_android_pinch_geometry(
 static void blood_android_end_pinch(BloodAndroidHost *host, uint64_t now_ns) {
     if (!host->pinch_active) return;
     host->pinch_active = false;
+    host->pinch_zooming = false;
     blood_android_reset_pointer(host);
     (void)blood_android_dispatch_pinned(
         host, BLOOD_ANDROID_EV_GESTURE_END, 0u, 0, 0, now_ns, NULL, 0, false);
@@ -2985,6 +2989,9 @@ static int blood_android_handle_motion(
                 host->pinch_cx_dp = cx;
                 host->pinch_cy_dp = cy;
                 host->pinch_span_dp = span;
+                host->pinch_span_start_dp = span;
+                host->pinch_zoom_ref_dp = span;
+                host->pinch_zooming = false;
                 return 1;
             }
             if (host->pinch_active) {
@@ -3031,18 +3038,39 @@ static int blood_android_handle_motion(
                 float dy = cy - host->pinch_cy_dp;
                 int32_t dx_fixed = blood_android_fixed16_dp(dx);
                 int32_t dy_fixed = blood_android_fixed16_dp(dy);
-                // Zoom first: while the app is in zoom-transform mode it ignores pan deltas
-                // so the cached texture scales exactly about the visible-area centre.
+                // Zoom first, then pan with the centroid: the app applies both on the same
+                // input event, so two-finger pinch and scroll happen simultaneously.
                 if (host->pinch_span_dp > 0.5f && span > 0.5f) {
-                    float ratio = span / host->pinch_span_dp;
-                    if (ratio < 0.5f) ratio = 0.5f;
-                    if (ratio > 2.0f) ratio = 2.0f;
-                    int32_t ratio_fixed = (int32_t)(ratio * 4096.0f + 0.5f);
-                    if (ratio_fixed != 4096) {
-                        (void)blood_android_dispatch_pinned(
-                            host, BLOOD_ANDROID_EV_GESTURE_ZOOM, 0u, ratio_fixed, 0, now_ns, NULL, 0, false);
+                    // 5% pinch deadzone from the gesture-start span: two fingers scrolling
+                    // roughly parallel jitter the span slightly; ignore that until a real
+                    // pinch is intended. Once started, only emit meaningful frame-to-frame
+                    // span changes (0.2%), so zoom never twitches while panning.
+                    bool emit_zoom = false;
+                    float ratio = 1.0f;
+                    float start = host->pinch_span_start_dp;
+                    if (!host->pinch_zooming) {
+                        if (start > 0.5f && fabsf(span - start) >= start * 0.05f) {
+                            host->pinch_zooming = true;
+                            ratio = span / host->pinch_zoom_ref_dp;
+                            emit_zoom = true;
+                        }
+                    } else {
+                        ratio = span / host->pinch_zoom_ref_dp;
+                        if (fabsf(ratio - 1.0f) > 0.002f) emit_zoom = true;
+                    }
+                    if (emit_zoom) {
+                        if (ratio < 0.5f) ratio = 0.5f;
+                        if (ratio > 2.0f) ratio = 2.0f;
+                        int32_t ratio_fixed = (int32_t)(ratio * 4096.0f + 0.5f);
+                        if (ratio_fixed != 4096) {
+                            (void)blood_android_dispatch_pinned(
+                                host, BLOOD_ANDROID_EV_GESTURE_ZOOM, 0u, ratio_fixed, 0, now_ns, NULL, 0, false);
+                            host->pinch_zoom_ref_dp = span;
+                        }
                     }
                 }
+                // Always pan with the moving centroid, even before the zoom deadzone is
+                // crossed or while zooming, so two-finger scroll and pinch-pan feel direct.
                 if (dx_fixed != 0 || dy_fixed != 0) {
                     (void)blood_android_dispatch_pinned(
                         host, BLOOD_ANDROID_EV_GESTURE_PAN, 0u, dx_fixed, dy_fixed, now_ns, NULL, 0, false);

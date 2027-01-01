@@ -1,7 +1,7 @@
 /// Android NativeActivity package: the C23 host and the Blood UI compile into one cdylib.
 Package {
     name: "bn_android"
-    version: "0.10.0"
+    version: "0.11.0"
     entry: "bnapp.main"
     deps: [
         Dep { name: "bncore", source: .Path { path: "../core" } },
@@ -41,6 +41,12 @@ Package {
             "blood_android_cache_write",
             "blood_android_cache_delete",
             "blood_android_set_immersive",
+            "blood_android_ime_show",
+            "blood_android_ime_resume",
+            "blood_android_ime_hide",
+            "blood_android_ime_select",
+            "blood_android_ime_edit",
+            "Java_io_github_paperbennibot_bloodnotes_ImeBridge_nativeEdit",
         ]
         common: Link {
             c_sources: [

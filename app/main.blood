@@ -7,6 +7,8 @@ namespace bnapp
 
 /// Wire event sent by our patched host: safe-area insets in 1/16 dp.
 const EV_INSETS: u32 = 200u32
+/// Wire event from the Java IME bridge: full UTF-8 text + UTF-16 selection (`a` anchor, `b` caret).
+const EV_IME_TEXT: u32 = 202u32
 const EV_UPDATE: u32 = 201u32
 const EV_INSETS_SIDE: u32 = 203u32
 /// Patched host event: `a` = pressure in 1/4096, `mods` = MotionEvent tool type.
@@ -32,6 +34,24 @@ extern service AndroidLinkHost {
 /// Android window controls: immersive fullscreen while the editor chrome is hidden.
 extern service AndroidWindowHost {
     fn set_immersive(handle: u64, on: u64) -> u64 = "blood_android_set_immersive"
+}
+
+/// Hidden Android EditText bridge: NativeActivity has no InputConnection, so the real IME
+/// edits a tiny hidden EditText and streams full UTF-8 text + UTF-16 selection back.
+extern service AndroidImeHost {
+    fn show(handle: u64, text: [u8]) -> u64 = "blood_android_ime_show"
+    fn resume(handle: u64) -> u64 = "blood_android_ime_resume"
+    fn hide(handle: u64) -> u64 = "blood_android_ime_hide"
+    fn select(handle: u64, start: i32, end: i32) -> u64 = "blood_android_ime_select"
+    fn edit(env: u64, arr: u64, start: i32, end: i32) = "blood_android_ime_edit"
+}
+
+@export("Java_io_github_paperbennibot_bloodnotes_ImeBridge_nativeEdit")
+pub fn ime_bridge_native_edit(env: u64, cls: u64, arr: u64, start: i32, end: i32) {
+    let _ = cls
+    provide { AndroidImeHost } {
+        AndroidImeHost.edit(env, arr, start, end)
+    }
 }
 
 /// Notes-folder bridge: a user-picked SAF tree with `.bnote` archives and `.pdf` files.
@@ -70,6 +90,14 @@ struct App {
     pdf_inited: bool = false
     update_started: bool = false
     immersive: bool = false
+    ime_active: bool = false
+    ime_kind: u64 = 0u64
+    ime_pending_sel: bool = false
+    ime_sel_a: i32 = 0i32
+    ime_sel_b: i32 = 0i32
+    ime_sent_a: i32 = -1i32
+    ime_sent_b: i32 = -1i32
+    ime_last_text: str = ""
 }
 
 fn wire_stage(a: i32) -> u64 {
@@ -245,10 +273,38 @@ fn pdf_bytes_for(handle: u64, mut s: bn.State) -> Vec<u8> needs { AndroidStorage
     read_storage(handle, nb.pdf)
 }
 
+/// Renders or marks one page-manager grid preview per call (active page first, then outward).
+fn load_one_page_thumb(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
+    let .Some(pi) = bnhost.next_page_thumb_target(app.state) else { return false }
+    let .Some((ni, _)) = app.state.page_slot() else { return false }
+    let nb = app.state.doc.notebooks[ni]
+    let dims = bnhost.page_manager_dims(nb)
+    let page = nb.pages[pi]
+    if !page.loaded {
+        bnhost.mark_page_thumb_missing(mut app.state, handle, nb.id, pi, page.rev, dims.w, dims.h)
+        return true
+    }
+    if bn.page_has_pdf(nb, pi) {
+        let pdf = pdf_bytes_for_nb(handle, app.state, nb)
+        if pdf.len() > 0u64 {
+            if bnhost.build_pdf_thumb(pdf.view_of(), page.pdf_ix, nb, page, dims) is .Some(rgba) {
+                bnhost.put_page_thumb(mut app.state, handle, nb.id, pi, page.rev, dims.w, dims.h, rgba)
+                return true
+            }
+        }
+        bnhost.mark_page_thumb_missing(mut app.state, handle, nb.id, pi, page.rev, dims.w, dims.h)
+        return true
+    }
+    let rgba = bnhost.build_paper_thumb(nb, page, dims)
+    bnhost.put_page_thumb(mut app.state, handle, nb.id, pi, page.rev, dims.w, dims.h, rgba)
+    true
+}
+
 /// Reads the chosen folder's `.bnote` archives (lazy pages) and `.pdf` files (new PDFs become
 /// notebooks; `pending_embed_import` embeds them into their archive instead of linking only).
 fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
     bnhost.release_library_thumbs(mut app.state, handle)
+    bnhost.release_page_thumbs(mut app.state, handle)
     if AndroidStorageHost.has_folder(handle) == 0u64 {
         app.state.host.folder_ready = false
         app.state.host.folder_label = ""
@@ -389,7 +445,7 @@ pub fn blood_android_event(
     now_ns: u64,
     reduce_motion: bool,
     text: [u8],
-) -> u32 needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, AndroidUpdateHost, AndroidLinkHost, AndroidWindowHost, ui.WindowHost } {
+) -> u32 needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, AndroidUpdateHost, AndroidLinkHost, AndroidWindowHost, AndroidImeHost, ui.WindowHost } {
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     let result = std.hot.try_with_box_mut<App, u32>(handle) { mut app =>
         if !app.icons_ready {
@@ -409,6 +465,30 @@ pub fn blood_android_event(
             bn.set_pointer_sample(mut app.state, a.to_f32() / 4096.0, mods.to_u8())
             return 0u32
         }
+        if kind == EV_IME_TEXT {
+            if app.ime_active {
+                let text_str = std.text.from_utf8_slice(text) ?? ""
+                if app.ime_kind == 1u64 {
+                    app.state.overlay_text = text_str.clone()
+                } else if app.ime_kind == 2u64 {
+                    app.state.search_text = text_str.clone()
+                }
+                app.ime_last_text = text_str.clone()
+                app.ime_pending_sel = true
+                app.ime_sel_a = a
+                app.ime_sel_b = b
+                if a < b {
+                    app.ime_sent_a = a
+                    app.ime_sent_b = b
+                } else {
+                    app.ime_sent_a = b
+                    app.ime_sent_b = a
+                }
+                app.dirty = true
+                app.surface.inner.window.invalidate()
+            }
+            return ui.android.Surface.requests(app.surface, 0u32, true)
+        }
         if kind == EV_METRICS {
             bn.set_display_scale(mut app.state, a.to_f32() / 1000.0)
             app.surface.inner.window.invalidate()
@@ -424,15 +504,11 @@ pub fn blood_android_event(
             return ui.android.Surface.requests(app.surface, 0u32, true)
         }
         if kind == EV_GESTURE_PAN {
-            if app.state.input.zoom_gesture_active {
-                // Ignore pan while pinching so the cached texture scales exactly about the
-                // visible-area centre; the settled camera is re-rendered at gesture end.
-                return ui.android.Surface.requests(app.surface, 0u32, false)
-            }
             let dx = a.to_f32() / 16.0
             let dy = b.to_f32() / 16.0
             if app.state.input.gesture == bn.GESTURE_DRAW { return 0u32 }
-            if app.state.view.zoom <= 1.01 && !bn.is_continuous_layout(app.state) {
+            if app.state.view.zoom <= 1.01 && !bn.is_continuous_layout(app.state)
+                && !app.state.input.zoom_gesture_active {
                 app.state.input.gesture_accum_y += dy
                 if app.state.input.gesture_accum_y <= -100.0 {
                     bn.fire(mut app.state, bn.Msg.NextPage)
@@ -581,14 +657,53 @@ pub fn blood_android_event(
             } else {
                 false
             }
-            if tick_busy || hint_changed || pdf_view_changed || pdf_thumbs_changed || pdf_hi_changed || home_thumb_changed
+            let all_pages_changed = if app.state.pages_open && bn.has_unloaded_pages(app.state) {
+                let ok = ensure_all_pages_loaded(handle, mut app)
+                if ok { app.surface.inner.window.invalidate() }
+                ok
+            } else {
+                false
+            }
+            let page_thumb_changed = if bnhost.page_thumbs_pending(app.state) {
+                load_one_page_thumb(handle, mut app)
+            } else {
+                false
+            }
+            if tick_busy || hint_changed || pdf_view_changed || pdf_thumbs_changed || pdf_hi_changed || home_thumb_changed || page_thumb_changed || all_pages_changed
                 || app.state.input.fling_active || app.state.ink.tile_pending
                 || bnhost.pdf_wants_frame(app.state) {
                 app.surface.inner.window.invalidate()
             }
             ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
+            if app.ime_active && app.ime_pending_sel {
+                let sel_ev = ui.engine.HostEvent {
+                    kind: ui.ios.EV_SELECT
+                    mods: 0u32
+                    a: app.ime_sel_a
+                    b: app.ime_sel_b
+                    t_ns: now_ns
+                }
+                ui.android.route_with(mut app.surface.inner.window, mut app.state, sel_ev, bn.draw, bn.on)
+                app.ime_pending_sel = false
+                app.surface.inner.window.invalidate()
+                app.dirty = true
+            } else if app.ime_active {
+                let cur = app.surface.inner.window.slab.shown.ime_cursor
+                if cur.active != 0u32 {
+                    let sa = cur.sel_start.to_i32()
+                    let sb = cur.sel_end.to_i32()
+                    if sa != app.ime_sent_a || sb != app.ime_sent_b {
+                        let ok = AndroidImeHost.select(handle, sa, sb)
+                        if ok != 0u64 {
+                            app.ime_sent_a = sa
+                            app.ime_sent_b = sb
+                        }
+                    }
+                }
+            }
             if app.state.ink.tile_pending || app.state.input.fling_active
-                || bnhost.pdf_wants_frame(app.state) || bnhost.home_thumbs_pending(app.state) { app.dirty = true }
+                || bnhost.pdf_wants_frame(app.state) || bnhost.home_thumbs_pending(app.state)
+                || bnhost.page_thumbs_pending(app.state) { app.dirty = true }
         } else {
             ensure_page_loaded(handle, mut app)
             let view_changed = prepare_pdf_view(handle, mut app)
@@ -597,6 +712,48 @@ pub fn blood_android_event(
                 app.surface.inner.window.invalidate()
                 app.dirty = true
             }
+        }
+        let _ = bnhost.sync_page_thumb_session(mut app.state, handle)
+        // Keep the hidden Android EditText in step with the focused text field. Simple fields
+        // are state-backed: dialog field (overlay_text) or home search field (search_text).
+        let focused = app.surface.inner.window.focused()
+        let search_id = ui.key("home_root").child("home_col").child("header").child("search").child("search_field")
+        let home_dialog_id = ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
+        let editor_dialog_id = ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
+        let found_kind: u64 = if focused.is_none() { 0u64 }
+            else if focused == home_dialog_id || focused == editor_dialog_id { 1u64 }
+            else if focused == search_id { 2u64 }
+            else { 0u64 }
+        let found_text = if found_kind == 1u64 { app.state.overlay_text.clone() }
+            else if found_kind == 2u64 { app.state.search_text.clone() }
+            else { "" }
+        if found_kind != 0u64 {
+            if !app.ime_active || app.ime_kind != found_kind {
+                app.ime_active = true
+                app.ime_kind = found_kind
+                app.ime_pending_sel = false
+                app.ime_sent_a = -1i32
+                app.ime_sent_b = -1i32
+                app.ime_last_text = found_text.clone()
+                let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
+            } else if found_text != app.ime_last_text {
+                // App code reset the field (e.g. search clear button): reseed the hidden editor.
+                app.ime_last_text = found_text.clone()
+                app.ime_pending_sel = false
+                app.ime_sent_a = -1i32
+                app.ime_sent_b = -1i32
+                let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
+            } else if kind == ui.engine.EV_UP {
+                let _ = AndroidImeHost.resume(handle)
+            }
+        } else if app.ime_active {
+            app.ime_active = false
+            app.ime_kind = 0u64
+            app.ime_pending_sel = false
+            app.ime_sent_a = -1i32
+            app.ime_sent_b = -1i32
+            app.ime_last_text = ""
+            let _ = AndroidImeHost.hide(handle)
         }
         let want_immersive = app.state.screen == bn.SCREEN_EDITOR && app.state.chrome_hidden
         if want_immersive != app.immersive {
@@ -610,10 +767,12 @@ pub fn blood_android_event(
         let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
         if app.state.input.fling_active || app.state.ink.tile_pending
             || bnhost.pdf_wants_frame(app.state) || app.state.zoom_hint_visible
-            || app.state.side_hint_visible || bnhost.home_thumbs_pending(app.state) {
+            || app.state.side_hint_visible || bnhost.home_thumbs_pending(app.state)
+            || bnhost.page_thumbs_pending(app.state) {
             flags |= ui.android.REQ_WANTS_FRAME
         }
-        if kind == ui.engine.EV_DOWN && app.state.screen == bn.SCREEN_EDITOR {
+        if kind == ui.engine.EV_DOWN && app.state.screen == bn.SCREEN_EDITOR
+            && !app.state.pages_open && app.state.overlay == bn.OVERLAY_NONE {
             flags | 16u32
         } else {
             flags

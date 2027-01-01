@@ -301,7 +301,7 @@ pub fn go_back(mut s: State) {
             return
         }
         if s.home_folder != 0u64 {
-            s.home_folder = 0u64
+            s.home_folder = folder_parent(s.doc, s.home_folder)
             s.search_text = ""
             return
         }
@@ -775,7 +775,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .LeaveFolder => {
-            s.home_folder = 0u64
+            s.home_folder = folder_parent(s.doc, s.home_folder)
             s.search_text = ""
             s.overlay = OVERLAY_NONE
         }
@@ -848,7 +848,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .CreateFolder => {
             let raw = std.text.trim(s.overlay_text)
             let name = if raw.len() > 0u64 { raw.clone() } else { "New folder" }
-            let _ = add_folder(mut s.doc, name, s.overlay_color.to_u32())
+            let parent = if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(_) { s.home_folder } else { 0u64 }
+            let _ = add_folder_at(mut s.doc, name, s.overlay_color.to_u32(), parent)
             s.overlay = OVERLAY_NONE
             s.overlay_id = 0u64
             s.host.library_dirty = true

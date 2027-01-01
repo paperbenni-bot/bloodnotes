@@ -172,6 +172,54 @@ fn load_one_home_thumb(mut s: bn.State) -> bool needs { std.sys.Env, std.sys.Fs,
     true
 }
 
+/// Renders or marks one page-manager grid preview per call.
+fn load_one_page_thumb(mut s: bn.State) -> bool needs { std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
+    let .Some(pi) = bnhost.next_page_thumb_target(s) else { return false }
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let host = s.host.window_host
+    if host == 0u64 { return false }
+    let nb = s.doc.notebooks[ni]
+    let dims = bnhost.page_manager_dims(nb)
+    let page = nb.pages[pi]
+    if !page.loaded {
+        bnhost.mark_page_thumb_missing(mut s, host, nb.id, pi, page.rev, dims.w, dims.h)
+        return true
+    }
+    if bn.page_has_pdf(nb, pi) {
+        let pdf = pdf_bytes_for_nb(s, nb, s.host.notes_path)
+        if pdf.len() > 0u64 {
+            if bnhost.build_pdf_thumb(pdf.view_of(), page.pdf_ix, nb, page, dims) is .Some(rgba) {
+                bnhost.put_page_thumb(mut s, host, nb.id, pi, page.rev, dims.w, dims.h, rgba)
+                return true
+            }
+        }
+        bnhost.mark_page_thumb_missing(mut s, host, nb.id, pi, page.rev, dims.w, dims.h)
+        return true
+    }
+    let rgba = bnhost.build_paper_thumb(nb, page, dims)
+    bnhost.put_page_thumb(mut s, host, nb.id, pi, page.rev, dims.w, dims.h, rgba)
+    true
+}
+
+fn prepare_page_thumbs(mut s: bn.State) needs { std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
+    if s.pages_open && bn.has_unloaded_pages(s) {
+        if s.page_slot() is .Some((ni, _)) {
+            let nb = s.doc.notebooks[ni]
+            let nbid = nb.id
+            let file = nb.file.clone()
+            let _ = ensure_archive(mut s, nbid, file, s.host.notes_path)
+            let _ = bn.inflate_all_pages(mut s)
+            s.content_rev += 1u64
+        }
+    }
+    bnhost.sync_page_thumb_session(mut s, s.host.window_host)
+    let guard = 0u64
+    while guard < 512u64 && bnhost.page_thumbs_pending(s) {
+        if !load_one_page_thumb(mut s) { break }
+        guard += 1u64
+    }
+}
+
 fn prepare_home_thumbs(mut s: bn.State) needs { std.sys.Env, std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
     let guard = 0u64
     while guard < 512u64 && bnhost.home_thumbs_pending(s) {
@@ -334,24 +382,27 @@ fn hint_deadline(s: bn.State) -> u64 {
     else { std.num.min<u64>(z, side) }
 }
 
+fn apply_load_all_pages(mut s: bn.State) needs { std.sys.Fs } {
+    if !s.host.load_all_pages_requested { return }
+    s.host.load_all_pages_requested = false
+    if s.screen == bn.SCREEN_EDITOR && s.page_slot() is .Some((ni2, _)) {
+        let nb = s.doc.notebooks[ni2]
+        if bn.has_unloaded_pages(s) {
+            let nbid = nb.id
+            let file = nb.file.clone()
+            let _ = ensure_archive(mut s, nbid, file, s.host.notes_path)
+        }
+        if bn.inflate_all_pages(mut s) { s.content_rev += 1u64 }
+    }
+}
+
 fn linux_on(
     mut s: bn.State,
     move msg: bn.Msg,
     move cmds: ui.Cmds<bn.Msg>,
 ) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, bnpdf.Pdfium, ui.WindowHost } {
     let out = bn.on(mut s, move msg, move cmds)
-    if s.host.load_all_pages_requested {
-        s.host.load_all_pages_requested = false
-        if s.screen == bn.SCREEN_EDITOR && s.page_slot() is .Some((ni2, _)) {
-            let nb = s.doc.notebooks[ni2]
-            if bn.has_unloaded_pages(s) {
-                let nbid = nb.id
-                let file = nb.file.clone()
-                let _ = ensure_archive(mut s, nbid, file, s.host.notes_path)
-            }
-            let _ = bn.inflate_all_pages(mut s)
-        }
-    }
+    apply_load_all_pages(mut s)
     if s.host.library_dirty && s.host.notes_path.len() > 0u64 {
         let json = bn.library_index_json(s.doc)
         ensure_dir(s.host.notes_path)
@@ -373,6 +424,17 @@ fn linux_on(
     if s.screen == bn.SCREEN_HOME && bnhost.home_thumbs_pending(s) {
         let _ = load_one_home_thumb(mut s)
     }
+    if s.pages_open && bn.has_unloaded_pages(s) {
+        if s.page_slot() is .Some((ni, _)) {
+            let nb = s.doc.notebooks[ni]
+            let nbid = nb.id
+            let file = nb.file.clone()
+            let _ = ensure_archive(mut s, nbid, file, s.host.notes_path)
+            if bn.inflate_all_pages(mut s) { s.content_rev += 1u64 }
+        }
+    }
+    let _ = bnhost.sync_page_thumb_session(mut s, s.host.window_host)
+    if bnhost.page_thumbs_pending(s) { let _ = load_one_page_thumb(mut s) }
     let hint_now = std.perf.now_ns()
     let _ = bn.update_editor_hints(mut s, hint_now)
     if (s.zoom_hint_visible || s.side_hint_visible) && !s.zoom_hint_tick_pending {
@@ -401,7 +463,10 @@ fn linux_on(
     if s.host.folder_refresh_requested {
         s.host.folder_refresh_requested = false
         if s.host.notes_path.len() > 0u64 {
-            if s.host.window_host != 0u64 { bnhost.release_library_thumbs(mut s, s.host.window_host) }
+            if s.host.window_host != 0u64 {
+                bnhost.release_library_thumbs(mut s, s.host.window_host)
+                bnhost.release_page_thumbs(mut s, s.host.window_host)
+            }
             load_folder(mut s, s.host.notes_path, false)
         }
     }
@@ -411,7 +476,10 @@ fn linux_on(
             pick_and_import_pdf(s.host.notes_path)
             let embed = s.host.pending_embed_import
             s.host.pending_embed_import = false
-            if s.host.window_host != 0u64 { bnhost.release_library_thumbs(mut s, s.host.window_host) }
+            if s.host.window_host != 0u64 {
+                bnhost.release_library_thumbs(mut s, s.host.window_host)
+                bnhost.release_page_thumbs(mut s, s.host.window_host)
+            }
             load_folder(mut s, s.host.notes_path, embed)
         }
     }
@@ -444,7 +512,8 @@ fn linux_on(
     // Linux has no per-frame app callback: while preview tiles are upgrading or background
     // PDF requests are in flight after a pan/fling, a lightweight self-perpetuating timer
     // keeps producing frames within the budget.
-    if (s.ink.tile_pending || bnhost.pdf_wants_frame(s) || bnhost.home_thumbs_pending(s)) && !s.input.fling_active
+    if (s.ink.tile_pending || bnhost.pdf_wants_frame(s) || bnhost.home_thumbs_pending(s)
+        || bnhost.page_thumbs_pending(s)) && !s.input.fling_active
         && !s.input.pan_gesture_active && !s.input.zoom_gesture_active && !s.input.tile_tick_pending {
         s.input.tile_tick_pending = true
         out.after(std.time.millis(8), bn.Msg.TileTick)
@@ -563,6 +632,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     }
     if exec.len() > 0u64 {
         bn.run_script(mut state, exec)
+        apply_load_all_pages(mut state)
     }
     if notes_dir.len() > 0u64 {
         ensure_page_loaded(mut state, notes_dir)
@@ -617,6 +687,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
             state.host.icons = bn.upload_icon_images(host)
             if interactive {
                 prepare_home_thumbs(mut state)
+                if state.pages_open { prepare_page_thumbs(mut state) }
                 provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
                     scope {
                         let task = fork { bnupd.worker(updater_dir, api) }
@@ -630,6 +701,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 let _ = bnhost.prepare_pdf_thumbs(mut state, host)
                 bnhost.wait_pdf_ready(mut state, host)
                 bn.prepare_page_previews(mut state, host)
+                prepare_page_thumbs(mut state)
                 bn.prepare_ink_cache(mut state, host)
                 if exec_live.len() > 0u64 {
                     // Agent/test hook: run each command as its own "event" and update the
@@ -643,6 +715,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                             let _ = bnhost.prepare_pdf_thumbs(mut state, host)
                             bnhost.wait_pdf_ready(mut state, host)
                             bn.prepare_page_previews(mut state, host)
+                            prepare_page_thumbs(mut state)
                             bn.prepare_ink_cache(mut state, host)
                         }
                     }

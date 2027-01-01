@@ -5,6 +5,8 @@ namespace bn
 
 /// Longest side of a cached home/library notebook thumbnail in pixels.
 pub const LIB_THUMB_MAX_SIDE: f32 = 256.0;
+/// Longest side of a page-manager page preview in pixels.
+pub const PAGE_THUMB_MAX_SIDE: f32 = 180.0;
 
 @derive(Copy, Show)
 pub struct ThumbDims {
@@ -18,15 +20,24 @@ pub struct ThumbImage {
     pub pixels: Vec<u8> = []
 }
 
-/// Thumbnail size preserving the notebook page aspect ratio.
-pub fn library_thumb_dims(page_w: f32, page_h: f32) -> ThumbDims {
+fn thumb_dims_max(page_w: f32, page_h: f32, max_side: f32) -> ThumbDims {
     let pw = if std.f32.is_finite(page_w) && page_w >= 50.0 && page_w <= 10000.0 { page_w } else { PAGE_W }
     let ph = if std.f32.is_finite(page_h) && page_h >= 50.0 && page_h <= 10000.0 { page_h } else { PAGE_H }
-    let max_side = std.num.max<f32>(std.num.max<f32>(pw, ph), 1.0)
-    let sc = LIB_THUMB_MAX_SIDE / max_side
+    let longest = std.num.max<f32>(std.num.max<f32>(pw, ph), 1.0)
+    let sc = max_side / longest
     let w = std.num.max<f32>(1.0, std.f32.round(pw * sc)).to_u32()
     let h = std.num.max<f32>(1.0, std.f32.round(ph * sc)).to_u32()
     ThumbDims { w, h }
+}
+
+/// Thumbnail size preserving the notebook page aspect ratio.
+pub fn library_thumb_dims(page_w: f32, page_h: f32) -> ThumbDims {
+    thumb_dims_max(page_w, page_h, LIB_THUMB_MAX_SIDE)
+}
+
+/// Smaller page-manager grid preview size preserving page aspect ratio.
+pub fn page_thumb_dims(page_w: f32, page_h: f32) -> ThumbDims {
+    thumb_dims_max(page_w, page_h, PAGE_THUMB_MAX_SIDE)
 }
 
 /// Cache file name beneath the platform cache directory.
@@ -219,6 +230,24 @@ pub struct LibraryState {
     pub thumbs: Vec<LibraryThumb> = []
 }
 
+@derive(Copy)
+pub struct PageThumb {
+    pub nb_id: u64 = 0u64
+    pub page_ix: u64 = 0u64
+    pub rev: u64 = 0u64
+    pub image: u32 = 0u32
+    pub w: u32 = 0u32
+    pub h: u32 = 0u32
+}
+
+/// Runtime page-manager preview cache for the open notebook (released when closed).
+pub struct PageThumbState {
+    pub items: Vec<PageThumb> = []
+    pub nb_id: u64 = 0u64
+    pub file: str = ""
+    pub epoch: u64 = 0u64
+}
+
 pub fn State.library_thumb_image(s: State, nb_id: u64, updated_ns: u64) -> u32 {
     for i in 0..s.library.thumbs.len() {
         let t = s.library.thumbs[i]
@@ -231,6 +260,22 @@ pub fn State.library_thumb_known(s: State, nb_id: u64, updated_ns: u64) -> bool 
     for i in 0..s.library.thumbs.len() {
         let t = s.library.thumbs[i]
         if t.nb_id == nb_id && t.updated_ns == updated_ns { return true }
+    }
+    false
+}
+
+pub fn State.page_thumb_image(s: State, nb_id: u64, pi: u64, rev: u64) -> u32 {
+    for i in 0..s.page_thumbs.items.len() {
+        let t = s.page_thumbs.items[i]
+        if t.nb_id == nb_id && t.page_ix == pi && t.rev == rev && t.image != 0u32 { return t.image }
+    }
+    0u32
+}
+
+pub fn State.page_thumb_known(s: State, nb_id: u64, pi: u64, rev: u64) -> bool {
+    for i in 0..s.page_thumbs.items.len() {
+        let t = s.page_thumbs.items[i]
+        if t.nb_id == nb_id && t.page_ix == pi && t.rev == rev { return true }
     }
     false
 }

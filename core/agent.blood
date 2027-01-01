@@ -143,7 +143,7 @@ fn run_cmd(mut s: State, cmd: str) {
         let name = std.text.trim(cmd[7u64..cmd.len])
         if name.len() > 0u64 {
             let cid = (s.doc.folders.len() % 6u64).to_u32()
-            let _ = add_folder(mut s.doc, name, cid)
+            let _ = add_folder_at(mut s.doc, name, cid)
             s.host.library_dirty = true
         }
     } else if cmd.starts_with("assign ") {

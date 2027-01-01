@@ -530,7 +530,7 @@ fn hi_page_done(s: bn.State, page_ix: u64, w: u32, h: u32) -> bool {
 /// never queued behind prefetch; at most two pages are kept in memory and one job is in flight.
 pub fn prepare_pdf_hi_pages(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfium, ui.WindowHost } {
     let changed = false
-    if s.screen != bn.SCREEN_EDITOR || !bn.is_continuous_layout(s) {
+    if s.screen != bn.SCREEN_EDITOR || !bn.is_continuous_layout(s) || s.pages_open {
         let had = s.pdf.hi_pages.len() > 0u64 || s.pdf.hi_reqs.len() > 0u64 || s.pdf.hi_nb != 0u64
         if had { release_pdf_hi(mut s, host) }
         return had
@@ -689,7 +689,7 @@ pub fn pdf_wants_frame(s: bn.State) -> bool {
         }
         let transforming2 = s.input.zoom_gesture_active || s.input.pan_gesture_active
             || s.input.gesture == bn.GESTURE_PAN || s.input.scroll_drag_active || s.input.fling_active
-        if !transforming2 && nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64 {
+        if !transforming2 && !s.pages_open && nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64 {
             let (want_w, want_h) = hi_target_dims(s, nb)
             let desired = hi_desired_pages(s, nb, pi)
             for d in 0..desired.len() {

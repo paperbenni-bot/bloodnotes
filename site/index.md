@@ -9,11 +9,11 @@ hero:
     alt: Bloodnotes
   actions:
     - theme: brand
-      text: Download APK v__VERSION__
-      link: https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-__VERSION__.apk
+      text: Download APK vBNVERSIONTOKEN
+      link: https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-BNVERSIONTOKEN.apk
     - theme: alt
-      text: Download Linux v__VERSION__
-      link: https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-__VERSION__-linux-x86_64.tar.gz
+      text: Download Linux vBNVERSIONTOKEN
+      link: https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-BNVERSIONTOKEN-linux-x86_64.tar.gz
     - theme: alt
       text: Source on GitHub
       link: https://github.com/paperbenni-bot/bloodnotes
@@ -41,7 +41,7 @@ features:
 ## Screenshots
 
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px;margin-top:18px">
-  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/home.png" alt="Library" style="border-radius:18px"><figcaption>Notes library — search, folders and rendered note thumbnails</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/home.png" alt="Library" style="border-radius:18px"><figcaption>Notes library — nested folders and notes in one grid, cover-cropped thumbnails, text above preview</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/plus.png" alt="Plus menu" style="border-radius:18px"><figcaption>Plus menu — new note, new folder, import PDF</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pdf.png" alt="Annotated PDF" style="border-radius:18px"><figcaption>PDF notebook — highlighter + pen ink, exported as vector PDF</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/editor.png" alt="Editor" style="border-radius:18px"><figcaption>Editor — pressure ink, highlighter, options pill, toolbar</figcaption></figure>
@@ -49,6 +49,7 @@ features:
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/templates.png" alt="Templates" style="border-radius:18px"><figcaption>Template picker</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/highlight.png" alt="Highlighter" style="border-radius:18px"><figcaption>Highlighter palette</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pages.png" alt="Continuous PDF pages" style="border-radius:18px"><figcaption>Continuous vertical PDF pages — prefetched full-resolution neighbours, side scrubber, crisp active page</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/page-grid.png" alt="Page manager grid" style="border-radius:18px"><figcaption>Pages sheet — scrollable grid of real page thumbnails, tap to jump, rename/delete, add page</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/stress.png" alt="Stress demo" style="border-radius:18px"><figcaption>2,500 strokes on one page through the tiled ink cache</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/live.png" alt="Live wet stroke" style="border-radius:18px"><figcaption>Wet stroke: memoized head + live tail + fading predicted tip</figcaption></figure>
   <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/folder.png" alt="Folder chooser" style="border-radius:18px"><figcaption>First-run Notes folder chooser</figcaption></figure>
@@ -57,15 +58,39 @@ features:
 
 ## Download
 
-- **Android (arm64-v8a, Android 9+):** [bloodnotes-__VERSION__.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-__VERSION__.apk)
-- **Linux (x86_64):** [bloodnotes-__VERSION__-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-__VERSION__-linux-x86_64.tar.gz) — extract and run `./bloodnotes-linux-x86_64` (contains the binary and `libpdfium.so`)
+- **Android (arm64-v8a, Android 9+):** [bloodnotes-BNVERSIONTOKEN.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-BNVERSIONTOKEN.apk)
+- **Linux (x86_64):** [bloodnotes-BNVERSIONTOKEN-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-BNVERSIONTOKEN-linux-x86_64.tar.gz) — extract and run `./bloodnotes-linux-x86_64` (contains the binary and `libpdfium.so`)
 - **Older versions / release notes:** [github.com/paperbenni-bot/bloodnotes/releases](https://github.com/paperbenni-bot/bloodnotes/releases) — every release keeps its versioned files, so downloads no longer collide in your Downloads folder.
 - **Latest release:** [github.com/paperbenni-bot/bloodnotes/releases](https://github.com/paperbenni-bot/bloodnotes/releases)
 - **Continuous build of `main`:** [releases/tag/continuous](https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous)
 
 ## Status
 
-v__VERSION__ is a big library and editor upgrade:
+vBNVERSIONTOKEN focuses on tactile library and editor polish:
+
+- **Nested folders in one mixed grid:** at every level folders and notes share a single grid
+  (folders first, then notes). Create a folder inside another to nest it, use the back arrow to
+  walk up, move notes via full paths like “School / Physics”, and delete folders recursively —
+  descendant notes move to the parent. Folder cards show note and subfolder counts.
+- **Consistent home cards:** first-page thumbnails crop-to-fill a fixed-aspect preview with no
+  letterbox bars and no page squashing; text sits above the preview and long titles shrink only
+  the preview, never the card height. Thumbnails stay cached per platform and invalidate by
+  notebook revision.
+- **Page manager grid:** the Pages sheet is now a scrollable responsive grid of real page
+  thumbnails (active page first, then outward) with current-page border/badge, title chips,
+  tap-to-jump, rename/delete and an Add page footer. It works on Android touch and releases its
+  preview images when closed.
+- **Android keyboard input:** tapping Search or any dialog field (New folder, Rename) now opens
+  the system keyboard through a hidden-EditText IME bridge with full text, selection and caret
+  sync.
+- **Combined two-finger pan + zoom:** pinch deadzone filtering removes span jitter from parallel
+  two-finger scrolling while centroid panning continues during zoom, so pan and zoom happen
+  together and vertical two-finger scrolling moves instead of twitching.
+- **Website downloads:** version placeholders are resolved from `AndroidManifest.xml` at build
+  time and checked, so links always show `bloodnotes-BNVERSIONTOKEN.apk` and the Linux bundle.
+- 51 pure-Blood tests, lint/dead-code clean, 27 Lucide icons bundled, signed APK and Linux build.
+
+v0.10.0 was a big library and editor upgrade:
 
 - **Notewise-inspired home:** search, folder cards, a responsive grid of real cached first-page
   note thumbnails, ••• action sheets, and a Settings sheet replacing the footer. Create, rename,

@@ -68,6 +68,11 @@ fn more_button(mut v: ui.View<Msg>, s: State, key: str, move msg: Msg) {
     }
 }
 
+fn home_card_h(card_w: f32) -> f32 {
+    let inner_w = card_w - 16.0
+    inner_w * 1.18 + 58.0
+}
+
 fn note_card(mut v: ui.View<Msg>, s: State, nb: Notebook, card_w: f32, ix: u64) {
     let card_st = v.style(ui.Style {
         bg: .Some(COL_SURFACE)
@@ -80,56 +85,55 @@ fn note_card(mut v: ui.View<Msg>, s: State, nb: Notebook, card_w: f32, ix: u64) 
         animate: true
         transition: .Curve(motion.SETTLE.enter)
     })
-    let title_st = v.style(text_style(font(14.0, ui.FACE_BOLD), COL_INK))
-    let meta_st = v.style(text_style(font(11.0, ui.FACE_MEDIUM), COL_MUTED))
+    let title_st = v.style(text_style(font(13.5, ui.FACE_BOLD), COL_INK))
+    let meta_st = v.style(text_style(font(10.5, ui.FACE_MEDIUM), COL_MUTED))
     let inner_w = card_w - 16.0
-    let area_h = std.num.min<f32>(inner_w * 1.30, 224.0)
-    let area_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 12.0, clip_children: true })
+    let base_h = inner_w * 1.18
+    let card_h = home_card_h(card_w)
+    let area_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 12.0, clip_children: true, border_w: 1.0, border: .Some(COL_LINE) })
     let (pw, ph) = (if nb.page_w >= 50.0 { nb.page_w } else { PAGE_W }, if nb.page_h >= 50.0 { nb.page_h } else { PAGE_H })
-    let aspect = pw / ph
-    let dw = inner_w - 18.0
-    let dh = dw / aspect
-    let fw = dw
-    let fh = dh
-    if fh > area_h - 18.0 {
-        fh = area_h - 18.0
-        fw = fh * aspect
-    }
+    // Crop-to-fill thumbnail: cover the preview box and let the rounded container clip the
+    // overflow. No letterboxed white/black bars, and the page is never squashed.
+    let src_aspect = pw / ph
+    let area_aspect = inner_w / base_h
+    let cover_w = if src_aspect < area_aspect { inner_w } else { base_h * src_aspect }
+    let cover_h = if src_aspect < area_aspect { inner_w / src_aspect } else { base_h }
     let raw = s.library_thumb_image(nb.id, nb.updated_ns)
-    let img_st = v.style(ui.Style {
-        radius: 8.0
-        clip_children: true
-        border_w: 1.0
-        border: .Some(COL_LINE)
-        shadow_blur: 10.0
-        shadow_dy: 3.0
-        shadow_alpha: 0.12
-    })
-    v.col("nb_${nb.id}", ui.Box { w: .Fixed(card_w), h: .Hug, style: card_st, gap: 8.0 }) { mut v =>
-        v.stack("preview", ui.Box { w: .Fixed(inner_w), h: .Fixed(area_h), style: area_st }) { mut v =>
-            v.on_click(Msg.OpenNotebook(nb.id))
-            v.col("fit", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                if raw != 0u32 {
-                    v.image_styled("thumb", ui.Size { w: fw, h: fh }, ui.ImageId { raw }, img_st)
-                } else {
-                    let fall_st = v.style(ui.Style { bg: .Some(rgb(cover_color(ix))), radius: 8.0, clip_children: true })
-                    v.stack("fallback", ui.Box { w: .Fixed(fw), h: .Fixed(fh), style: fall_st }) { mut v =>
-                        cover_art(mut v, fw, fh)
-                        v.col("fc", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                            v.image("fi", ui.Size { w: 28.0, h: 28.0 }, s.icon_image(if nb.pdf_pages > 0u32 { ICON_FILE_TEXT } else { ICON_BOOK }, true))
-                        }
-                    }
-                }
-            }
-        }
-        v.row("info", ui.Box { w: .Fixed(inner_w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+    v.col("nb_${nb.id}", ui.Box { w: .Fixed(card_w), h: .Fixed(card_h), style: card_st, gap: 6.0 }) { mut v =>
+        v.row("info", ui.Box { w: .Fixed(inner_w), h: .Hug, gap: 5.0, align: .Start }) { mut v =>
+            v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                 v.on_click(Msg.OpenNotebook(nb.id))
-                v.text("t", nb.title, title_st)
+                v.text_box("t", nb.title, .Fill, .Hug, title_st)
                 v.text("m", meta_text(nb), meta_st)
             }
             more_button(mut v, s, "more", Msg.OpenNoteMenu(nb.id))
         }
+        v.stack("preview", ui.Box { w: .Fixed(inner_w), h: .Fill, style: area_st }) { mut v =>
+            v.on_click(Msg.OpenNotebook(nb.id))
+            if raw != 0u32 {
+                v.col("fit", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.image("thumb", ui.Size { w: cover_w, h: cover_h }, ui.ImageId { raw })
+                }
+            } else {
+                let fall_st = v.style(ui.Style { bg: .Some(rgb(cover_color(ix))), radius: 0.0 })
+                v.stack("fallback", ui.Box { w: .Fill, h: .Fill, style: fall_st }) { mut v =>
+                    cover_art(mut v, inner_w, base_h)
+                    v.col("fc", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.image("fi", ui.Size { w: 30.0, h: 30.0 }, s.icon_image(if nb.pdf_pages > 0u32 { ICON_FILE_TEXT } else { ICON_BOOK }, true))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn folder_meta_text(s: State, folder: FolderInfo) -> str {
+    let n = folder_note_count(s.doc, folder.id)
+    let c = folder_child_count(s.doc, folder.id)
+    if c > 0u64 {
+        "$n ${plural(n, "note", "notes")} · $c ${plural(c, "folder", "folders")}"
+    } else {
+        "$n ${plural(n, "note", "notes")}"
     }
 }
 
@@ -138,7 +142,7 @@ fn folder_card(mut v: ui.View<Msg>, s: State, folder: FolderInfo, card_w: f32) {
         bg: .Some(COL_SURFACE)
         hover_bg: .Some(COL_CARD_HOVER)
         radius: 18.0
-        pad: ui.Insets.all(10.0)
+        pad: ui.Insets.all(8.0)
         shadow_blur: 14.0
         shadow_dy: 5.0
         shadow_alpha: 0.07
@@ -146,22 +150,24 @@ fn folder_card(mut v: ui.View<Msg>, s: State, folder: FolderInfo, card_w: f32) {
         transition: .Curve(motion.SETTLE.enter)
     })
     let name_st = v.style(text_style(font(13.5, ui.FACE_BOLD), COL_INK))
-    let meta_st = v.style(text_style(font(11.0, ui.FACE_MEDIUM), COL_MUTED))
-    let tile_st = v.style(ui.Style { bg: .Some(rgb(cover_color(folder.color.to_u64()))), radius: 13.0 })
-    let count = folder_note_count(s.doc, folder.id)
-    v.col("folder_${folder.id}", ui.Box { w: .Fixed(card_w), h: .Hug, style: card_st, gap: 8.0 }) { mut v =>
-        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            v.on_click(Msg.OpenFolder(folder.id))
-            v.row("tile", ui.Box { w: .Fixed(46.0), h: .Fixed(46.0), style: tile_st, align: .Center, justify: .Center }) { mut v =>
-                v.image("fi", ui.Size { w: 24.0, h: 24.0 }, s.icon_image(ICON_FOLDER, true))
+    let meta_st = v.style(text_style(font(10.5, ui.FACE_MEDIUM), COL_MUTED))
+    let tile_st = v.style(ui.Style { bg: .Some(rgb(cover_color(folder.color.to_u64()))), radius: 12.0, clip_children: true })
+    let inner_w = card_w - 16.0
+    let card_h = home_card_h(card_w)
+    v.col("folder_${folder.id}", ui.Box { w: .Fixed(card_w), h: .Fixed(card_h), style: card_st, gap: 6.0 }) { mut v =>
+        v.row("info", ui.Box { w: .Fixed(inner_w), h: .Hug, gap: 5.0, align: .Start }) { mut v =>
+            v.col("labels", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                v.on_click(Msg.OpenFolder(folder.id))
+                v.text_box("n", folder.name, .Fill, .Hug, name_st)
+                v.text("c", folder_meta_text(s, folder), meta_st)
             }
-            v.row("spacer", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => let _ = v }
             more_button(mut v, s, "more", Msg.OpenFolderMenu(folder.id))
         }
-        v.col("labels", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        v.stack("preview", ui.Box { w: .Fixed(inner_w), h: .Fill, style: tile_st }) { mut v =>
             v.on_click(Msg.OpenFolder(folder.id))
-            v.text("n", folder.name, name_st)
-            v.text("c", "$count ${plural(count, "note", "notes")}", meta_st)
+            v.col("fc", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.image("fi", ui.Size { w: 42.0, h: 42.0 }, s.icon_image(ICON_FOLDER, true))
+            }
         }
     }
 }
@@ -512,7 +518,8 @@ fn move_note_overlay(mut v: ui.View<Msg>, s: State, nb: Notebook) {
             folder_pick_row(mut v, s, "root", ICON_HOUSE, "All notes", nb.folder == 0u64, Msg.MoveNoteTo(0u64))
             for i in 0..s.doc.folders.len() {
                 let f = s.doc.folders[i]
-                folder_pick_row(mut v, s, "f_${f.id}", ICON_FOLDER, f.name, nb.folder == f.id, Msg.MoveNoteTo(f.id))
+                let path = folder_path(s.doc, f.id)
+                folder_pick_row(mut v, s, "f_${f.id}", ICON_FOLDER, path, nb.folder == f.id, Msg.MoveNoteTo(f.id))
             }
             if s.doc.folders.len() == 0u64 {
                 v.row("hint", ui.Box { w: .Fill, h: .Fixed(42.0), pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
@@ -666,18 +673,6 @@ fn home_overlay(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-fn section_label(mut v: ui.View<Msg>, s: State, key: str, title: str, count: u64) {
-    let lbl = v.style(text_style(font(12.0, ui.FACE_SEMIBOLD), COL_MUTED))
-    let num_st = v.style(text_style(font(11.0, ui.FACE_MEDIUM), COL_FAINT))
-    v.row(key, ui.Box {
-        w: .Fill, h: .Hug, align: .Center, gap: 8.0,
-        pad: ui.Insets { left: 2.0, top: 2.0, right: 2.0, bottom: 0.0 }
-    }) { mut v =>
-        v.text("t", title, lbl)
-        v.text("n", "$count", num_st)
-    }
-}
-
 fn home_screen(mut v: ui.View<Msg>, s: State) {
     let vp = v.vp()
     let title_st = v.style(text_style(font(28.0, ui.FACE_BOLD), COL_INK))
@@ -691,11 +686,12 @@ fn home_screen(mut v: ui.View<Msg>, s: State) {
     let folder_valid = in_folder && folder_index(s.doc, s.home_folder) is .Some(_)
     let folder_nm = if folder_valid { folder_name(s.doc, s.home_folder) } else { "" }
     let heading = if folder_valid { folder_nm.clone() } else { "Notes" }
+    let direct_notes = if folder_valid { folder_note_count(s.doc, s.home_folder) } else { 0u64 }
+    let direct_folders = if folder_valid { folder_child_count(s.doc, s.home_folder) } else { 0u64 }
     let sub = if searching {
-        "Search results"
+        if query.len() > 0u64 { "Search results" } else { "" }
     } else if folder_valid {
-        let n = folder_note_count(s.doc, s.home_folder)
-        "$n ${plural(n, "note", "notes")}"
+        "$direct_notes ${plural(direct_notes, "note", "notes")} · $direct_folders ${plural(direct_folders, "folder", "folders")}"
     } else if count == 0u64 {
         "Your notebooks, PDFs and handwriting in one place"
     } else {
@@ -772,66 +768,48 @@ fn home_screen(mut v: ui.View<Msg>, s: State) {
                 }
                 v.scroll("library", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.col("lib_content", ui.Box {
-                        w: .Fill, h: .Hug, gap: 12.0,
+                        w: .Fill, h: .Hug, gap: 14.0,
                         pad: ui.Insets { left: pad, top: 4.0, right: pad, bottom: s.view.safe_bottom + 106.0 }
                     }) { mut v =>
-                        // Folders are shown at the root and while searching; inside a folder the
-                        // user is already browsing its contents.
+                        // One mixed list of folders and notes for the current level (or global
+                        // search results). Folders come first, then notes, in the same grid.
                         let fids: Vec<u64> = []
-                        if !in_folder || searching {
-                            for i in 0..s.doc.folders.len() {
-                                let f = s.doc.folders[i]
-                                if !searching || text_contains_ci(f.name, query) { fids.push(f.id) }
+                        let list_parent = if folder_valid && !searching { s.home_folder } else { 0u64 }
+                        for i in 0..s.doc.folders.len() {
+                            let f = s.doc.folders[i]
+                            if searching {
+                                if text_contains_ci(f.name, query) { fids.push(f.id) }
+                            } else if f.parent == list_parent {
+                                fids.push(f.id)
                             }
                         }
-                        if fids.len() > 0u64 {
-                            v.col("folders_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                                section_label(mut v, s, "folders_label", "FOLDERS", fids.len())
-                                let fi = 0u64
-                                while fi < fids.len() {
-                                    v.row("frow_${fi}", ui.Box { w: .Fill, h: .Hug, gap: gap, align: .Start }) { mut v =>
-                                        let j = 0u64
-                                        while j < cols {
-                                            if fi + j < fids.len() {
-                                                if folder_index(s.doc, fids[fi + j]) is .Some(k) {
-                                                    let f = s.doc.folders[k].clone()
-                                                    folder_card(mut v, s, f, card_w)
-                                                }
-                                            }
-                                            j += 1u64
-                                        }
-                                    }
-                                    fi += cols
-                                }
-                            }
-                        }
-                        // Filtered notebook list.
                         let nids: Vec<u64> = []
                         for i in 0..s.doc.notebooks.len() {
                             let nb = s.doc.notebooks[i]
-                            let folder_ok = if searching { true } else if folder_valid { nb.folder == s.home_folder } else { true }
+                            let folder_ok = if searching { true } else if folder_valid { nb.folder == s.home_folder } else { nb.folder == 0u64 }
                             if folder_ok && note_matches(nb, query) { nids.push(nb.id) }
                         }
-                        if nids.len() > 0u64 {
-                            let label = if searching { "SEARCH RESULTS" } else if folder_valid { folder_nm } else { "ALL NOTES" }
-                            v.col("notes_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                                section_label(mut v, s, "notes_label", label, nids.len())
-                                let ni = 0u64
-                                while ni < nids.len() {
-                                    v.row("nrow_${ni}", ui.Box { w: .Fill, h: .Hug, gap: gap, align: .Start }) { mut v =>
-                                        let j = 0u64
-                                        while j < cols {
-                                            if ni + j < nids.len() {
-                                                if notebook_index(s.doc, nids[ni + j]) is .Some(k) {
-                                                    let nb = s.doc.notebooks[k].clone()
-                                                    note_card(mut v, s, nb, card_w, k)
+                        let total_items = fids.len() + nids.len()
+                        if total_items > 0u64 {
+                            let start = 0u64
+                            while start < total_items {
+                                v.row("grid_${start}", ui.Box { w: .Fill, h: .Hug, gap: gap, align: .Start }) { mut v =>
+                                    for c in 0..cols {
+                                        let idx = start + c
+                                        if idx < total_items {
+                                            if idx < fids.len() {
+                                                if folder_index(s.doc, fids[idx]) is .Some(k) {
+                                                    let f = s.doc.folders[k].clone()
+                                                    folder_card(mut v, s, f, card_w)
                                                 }
+                                            } else if notebook_index(s.doc, nids[idx - fids.len()]) is .Some(k) {
+                                                let nb = s.doc.notebooks[k].clone()
+                                                note_card(mut v, s, nb, card_w, k)
                                             }
-                                            j += 1u64
                                         }
                                     }
-                                    ni += cols
                                 }
+                                start += cols
                             }
                         } else if searching {
                             v.col("no_results", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { top: 42.0, bottom: 20.0 } }) { mut v =>
@@ -839,9 +817,9 @@ fn home_screen(mut v: ui.View<Msg>, s: State) {
                                 v.text("t", "No notes match \"$query\"", v.style(text_style(font(15.0, ui.FACE_BOLD), COL_INK)))
                                 v.text("s", "Try another title or page name.", sub_st)
                             }
-                        } else if in_folder && folder_valid {
+                        } else if folder_valid {
                             empty_folder(mut v, s, folder_nm)
-                        } else if count == 0u64 && fids.len() == 0u64 {
+                        } else {
                             empty_library(mut v, s)
                         }
                     }

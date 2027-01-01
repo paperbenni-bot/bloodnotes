@@ -104,3 +104,135 @@ pub fn build_pdf_thumb(
     let base = bnpdf.render_page_thumbnail(pdf_data, pdf_ix, dims.w, dims.h) ?? return .None
     .Some(bn.thumb_overlay_ink(base.view_of(), dims.w, dims.h, page, nb.page_w, nb.page_h))
 }
+
+// --- page manager grid previews ---------------------------------------------
+
+const PAGE_THUMB_CACHE_MAX: u64 = 512u64;
+
+pub fn page_manager_dims(nb: bn.Notebook) -> bn.ThumbDims {
+    bn.page_thumb_dims(nb.page_w, nb.page_h)
+}
+
+fn release_page_thumb_items(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+    for i in 0..s.page_thumbs.items.len() {
+        let img = s.page_thumbs.items[i].image
+        if img != 0u32 && host != 0u64 { let _ = ui.WindowHost.release_image(host, img.to_u64()) }
+    }
+    s.page_thumbs.items.clear()
+}
+
+/// Releases all uploaded page-manager previews immediately (folder reload / shutdown).
+pub fn release_page_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+    release_page_thumb_items(mut s, host)
+    s.page_thumbs.nb_id = 0u64
+    s.page_thumbs.file = ""
+    s.page_thumbs.epoch = 0u64
+}
+
+/// Keeps the page-preview cache scoped to the open page-manager session and current page
+/// identity/epoch; releases uploaded previews as soon as the sheet closes or pages change.
+pub fn sync_page_thumb_session(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+    if s.screen != bn.SCREEN_EDITOR || !s.pages_open {
+        if s.page_thumbs.items.len() > 0u64 { release_page_thumb_items(mut s, host) }
+        s.page_thumbs.nb_id = 0u64
+        s.page_thumbs.file = ""
+        s.page_thumbs.epoch = 0u64
+        return
+    }
+    let .Some((ni, _)) = s.page_slot() else {
+        if s.page_thumbs.items.len() > 0u64 { release_page_thumb_items(mut s, host) }
+        return
+    }
+    let nb = s.doc.notebooks[ni]
+    if s.page_thumbs.nb_id != nb.id || s.page_thumbs.file != nb.file
+        || s.page_thumbs.epoch != s.pdf.page_epoch {
+        if s.page_thumbs.items.len() > 0u64 { release_page_thumb_items(mut s, host) }
+        s.page_thumbs.nb_id = nb.id
+        s.page_thumbs.file = nb.file.clone()
+        s.page_thumbs.epoch = s.pdf.page_epoch
+    }
+}
+
+/// Next page whose grid preview is not yet built/cached, prioritising the active page then
+/// closest pages outward so the initially visible grid fills first.
+pub fn next_page_thumb_target(s: bn.State) -> Option<u64> {
+    if s.screen != bn.SCREEN_EDITOR || !s.pages_open { return .None }
+    let .Some((ni, pi)) = s.page_slot() else { return .None }
+    let nb = s.doc.notebooks[ni]
+    if nb.id == 0u64 || s.page_thumbs.nb_id != nb.id || s.page_thumbs.epoch != s.pdf.page_epoch { return .None }
+    if s.page_thumbs.items.len() >= PAGE_THUMB_CACHE_MAX { return .None }
+    let total = nb.pages.len()
+    // active page first
+    if pi < total {
+        let pg = nb.pages[pi]
+        if pg.loaded && !s.page_thumb_known(nb.id, pi, pg.rev) { return .Some(pi) }
+    }
+    let step = 1u64
+    while step < total {
+        if pi >= step {
+            let a = pi - step
+            let pg = nb.pages[a]
+            if pg.loaded && !s.page_thumb_known(nb.id, a, pg.rev) { return .Some(a) }
+        }
+        let b = pi + step
+        if b < total {
+            let pg = nb.pages[b]
+            if pg.loaded && !s.page_thumb_known(nb.id, b, pg.rev) { return .Some(b) }
+        }
+        step += 1u64
+    }
+    .None
+}
+
+pub fn page_thumbs_pending(s: bn.State) -> bool {
+    next_page_thumb_target(s) is .Some(_)
+}
+
+pub fn put_page_thumb(
+    mut s: bn.State,
+    host: u64,
+    nb_id: u64,
+    pi: u64,
+    rev: u64,
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+) needs { ui.WindowHost } {
+    let old_image = 0u32
+    let found = for i in 0..s.page_thumbs.items.len() {
+        if s.page_thumbs.items[i].nb_id == nb_id && s.page_thumbs.items[i].page_ix == pi {
+            old_image = s.page_thumbs.items[i].image
+            break true
+        }
+    } else { false }
+    let raw = ui.WindowHost.image(host, old_image.to_u64(), rgba, w.to_u64(), h.to_u64()).to_u32()
+    if found {
+        for i in 0..s.page_thumbs.items.len() {
+            if s.page_thumbs.items[i].nb_id == nb_id && s.page_thumbs.items[i].page_ix == pi {
+                s.page_thumbs.items[i].rev = rev
+                s.page_thumbs.items[i].image = raw
+                s.page_thumbs.items[i].w = w
+                s.page_thumbs.items[i].h = h
+                return
+            }
+        }
+    }
+    s.page_thumbs.items.push(bn.PageThumb { nb_id, page_ix: pi, rev, image: raw, w, h })
+}
+
+pub fn mark_page_thumb_missing(mut s: bn.State, host: u64, nb_id: u64, pi: u64, rev: u64, w: u32, h: u32) needs { ui.WindowHost } {
+    let found = for i in 0..s.page_thumbs.items.len() {
+        if s.page_thumbs.items[i].nb_id == nb_id && s.page_thumbs.items[i].page_ix == pi {
+            let old = s.page_thumbs.items[i].image
+            if old != 0u32 && host != 0u64 { let _ = ui.WindowHost.release_image(host, old.to_u64()) }
+            s.page_thumbs.items[i].rev = rev
+            s.page_thumbs.items[i].image = 0u32
+            s.page_thumbs.items[i].w = w
+            s.page_thumbs.items[i].h = h
+            break true
+        }
+    } else { false }
+    if !found {
+        s.page_thumbs.items.push(bn.PageThumb { nb_id, page_ix: pi, rev, image: 0u32, w, h })
+    }
+}

@@ -874,6 +874,62 @@ test "library folders create, rename, move notes and persist through library.jso
     assert s.doc.folders.len() == 0u64 && s.doc.notebooks[0].folder == 0u64
 }
 
+test "nested folders parent correctly and delete recursively" {
+    let s = new_editor()
+    let nb_id = s.doc.notebooks[0].id
+    let school = add_folder_at(mut s.doc, "School", 0u32, 0u64)
+    s.home_folder = school
+    fire(mut s, Msg.OpenNewFolder)
+    fire(mut s, Msg.SetDialogText("Physics"))
+    fire(mut s, Msg.CreateFolder)
+    assert s.doc.folders.len() == 2u64
+    let physics = s.doc.folders[1].id
+    assert s.doc.folders[1].parent == school
+    assert folder_path(s.doc, physics) == "School / Physics"
+    assert folder_parent(s.doc, physics) == school
+    fire(mut s, Msg.OpenMoveNote(nb_id))
+    fire(mut s, Msg.MoveNoteTo(physics))
+    assert s.doc.notebooks[0].folder == physics
+    let idx = library_index_from_json(library_index_json(s.doc)) ?? return
+    let d = Doc {}
+    let nb = s.doc.notebooks[0].clone()
+    add_library_notebook(mut d, move nb, "x.bnote")
+    apply_library_index(mut d, idx)
+    assert d.folders.len() == 2u64 && d.folders[1].parent == school
+    assert d.notebooks[0].folder == physics
+    // Deleting School removes School and its nested Physics; the note moves to root.
+    assert remove_folder(mut s.doc, school)
+    assert s.doc.folders.len() == 0u64
+    assert s.doc.notebooks[0].folder == 0u64
+}
+
+test "two-finger zoom and pan combine and settle without a fling" {
+    let s = new_editor()
+    s.view.zoom = 2.0
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
+    s.input.zoom_gesture_active = true
+    gesture_zoom(mut s, 1.25)
+    assert s.view.zoom == 2.5
+    let px = s.view.pan_x
+    let py = s.view.pan_y
+    gesture_pan_at(mut s, -24.0, -36.0, 1_000_000_000u64)
+    assert s.view.pan_x == px - 24.0 && s.view.pan_y == py - 36.0
+    assert s.input.zoom_gesture_active && s.input.pan_gesture_active
+    end_gesture_at(mut s, 1_010_000_000u64)
+    assert !s.input.zoom_gesture_active && !s.input.pan_gesture_active && !s.input.fling_active
+    assert s.view.zoom == 2.5
+}
+
+test "page manager previews use smaller aspect-preserving dims and keyed lookup" {
+    let d1 = page_thumb_dims(595.0, 842.0)
+    let d2 = library_thumb_dims(595.0, 842.0)
+    assert d1.h == 180u32 && d1.w < d1.h && d1.w < d2.w
+    let s = new_editor()
+    assert s.page_thumb_image(1u64, 0u64, 0u64) == 0u32
+    assert !s.page_thumb_known(1u64, 0u64, 0u64)
+}
+
 test "note menu renames and deletes notebooks with host cleanup flags" {
     let s = new_editor()
     let nb = s.doc.notebooks[0]
