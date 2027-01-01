@@ -21,15 +21,15 @@ features:
   - title: Ink that stays vector
     details: Every stroke is a filled variable-width ribbon (Catmull-Rom centreline, pressure-driven width, round caps, anti-aliased fringe). Zoom from 50% to 3200% stays crisp, and long wet strokes only re-tessellate their tail while writing.
   - title: Continuous PDF pages, vertical or side by side
-    details: PDFs open as a vertical stack of pages — scroll straight through instead of tapping arrows. Cycle Single / Vertical / Horizontal from the page pill; the choice is saved per notebook. Neighbour pages show cached previews while the active page gets full-resolution PDF and ink tiles, and tapping any visible page draws right there.
+    details: PDFs open as a vertical stack of pages — scroll straight through instead of tapping arrows, or drag the right-edge page scrubber from first to last page. Cycle Single / Vertical / Horizontal from the page pill; the choice is saved per notebook. Neighbour pages show cached previews while the active page gets full-resolution PDF and ink tiles, and tapping any visible page draws right there.
   - title: Your folder, your files
     details: Each notebook is one .bnote ZIP archive in a folder you pick with Android's document picker or pass as --folder on Linux — metadata, one compressed entry per page (inflated only when shown), and optional embedded PDF. No database, no lock-in.
   - title: Sync with Syncthing
     details: Use a synced folder and edits made on either device show up on the other. Last writer wins per file; conflict copies stay separate files.
   - title: Stylus-first
-    details: Pressure-sensitive pen width, stylus eraser button, finger-to-pan, and stylus-priority palm handling on Android. Mouse and trackpad work on desktop.
+    details: Pressure-sensitive pen width, stylus eraser button, a hand/pencil toggle for finger scrolling or finger drawing (hold it for a tooltip), two-finger pan/zoom, and stylus-priority palm handling on Android. Mouse and trackpad work on desktop.
   - title: A real notebook
-    details: Blank, ruled, grid and dot templates, multiple pages, whole-stroke eraser, 40-step undo/redo, zoom and pan, and an in-app updater copied from the Set game.
+    details: Blank, ruled, grid and dot templates, multiple pages, whole-stroke eraser, 40-step undo/redo, zoom and pan with a transient zoom pill, tap-to-hide chrome, and an in-app updater copied from the Set game.
   - title: Handles scribble-filled pages
     details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke, indexed spatially and bounded to the visible grid + 8. Panning shows fast 128 px previews upgraded within a per-frame CPU budget; blank tiles are skipped; dense pages up to 100k+ points stay fluid.
   - title: Flick with real inertia
@@ -64,9 +64,24 @@ features:
 
 ## Status
 
-v__VERSION__ brings three big improvements:
+v__VERSION__ smooths out the editor after the async PDF changes:
 
-- **Native-feeling kinetic scrolling:** release velocity now uses Android's default `VelocityTracker`
+- **Stable async PDFs:** uploaded viewport textures are matched against the notebook, page and
+  camera. A previous page's texture is never stretched across the stage, and a same-page texture
+  from an older camera is only transformed under the fallback sheet until the crisp background
+  render arrives.
+- **Transient zoom pill and page scrubber:** the zoom pill moved above the bottom colour bar,
+  appears only after real scroll/zoom activity and fades out after 1.2 s. Desktop zooms with
+  Ctrl/Cmd + wheel or Ctrl/Cmd + `=` / `-` / `0`. Continuous layouts get a right-edge scrubber
+  (top = first page, bottom = last) that settles the active page on release.
+- **Finger mode and tap-to-hide chrome:** a hand/pencil icon in the toolbar switches one-finger
+  scrolling and drawing/erasing, with a press-and-hold tooltip; two fingers still pan/zoom in
+  draw mode. A single finger tap hides or shows all chrome, stylus taps still draw, and
+  eraser-mode finger taps wait for movement. 43 host tests pass.
+
+v0.8.0 brought three big improvements:
+
+- **Native-feeling kinetic scrolling:** release velocity uses Android's default `VelocityTracker`
   LSQ2 estimator (100 ms horizon, 40 ms stop detection, 50–8000 dp/s) and motion follows
   `OverScroller`'s cubic deceleration spline with Android's `friction 0.015`, `INFLEXION 0.35`
   and edge-duration adjustment. Fast flicks travel the same distance/duration as Android's native

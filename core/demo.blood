@@ -181,9 +181,17 @@ pub fn reset_doc_state(mut s: State) {
     s.view.pan_y = 0.0
     s.view.page_layout = PAGE_LAYOUT_SINGLE
     s.view.page_layout_auto = true
+    s.chrome_hidden = false
+    s.finger_draw = false
+    s.finger_tip_visible = false
+    s.zoom_hint_visible = false
+    s.zoom_hint_until_ns = 0u64
+    s.zoom_hint_tick_pending = false
     s.input.pressure = 0.55
     s.input.tool_kind = TOOLKIND_UNKNOWN
     s.input.gesture = GESTURE_NONE
+    s.input.gesture_moved = false
+    s.input.scroll_drag_active = false
     s.input.fling_active = false
     s.input.fling_vx = 0.0
     s.input.fling_vy = 0.0

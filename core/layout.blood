@@ -160,6 +160,48 @@ pub fn scroll_to_page(mut s: State, target: u64) {
     }
 }
 
+/// Absolute scroll progress through a continuous strip: `0.0` at the first page (top/left)
+/// and `1.0` at the last page (bottom/right). Single-page layouts return `0.0`.
+pub fn scroll_progress(s: State) -> f32 {
+    if !is_continuous_layout(s) { return 0.0 }
+    let (x_min, x_max, y_min, y_max) = pan_bounds(s, canvas_area_w(s), canvas_area_h(s))
+    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+        if x_max - x_min <= 0.001 { return 0.0 }
+        return std.num.clamp<f32>((s.view.pan_x - x_max) / (x_min - x_max), 0.0, 1.0)
+    }
+    if y_max - y_min <= 0.001 { return 0.0 }
+    std.num.clamp<f32>((s.view.pan_y - y_max) / (y_min - y_max), 0.0, 1.0)
+}
+
+/// Fraction of the scrollable content currently visible in the main axis (side-pill thumb
+/// length). Bounded to 12%..100%.
+pub fn scroll_visible_fraction(s: State) -> f32 {
+    if !is_continuous_layout(s) { return 1.0 }
+    let aw = canvas_area_w(s)
+    let ah = canvas_area_h(s)
+    let (x_min, x_max, y_min, y_max) = pan_bounds(s, aw, ah)
+    let range = if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL { x_max - x_min } else { y_max - y_min }
+    if range <= 0.001 { return 1.0 }
+    let view = if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL { aw } else { ah }
+    std.num.clamp<f32>(view / (view + range), 0.12, 1.0)
+}
+
+/// Moves the camera of a continuous layout to absolute scroll `ratio` (`0` = first page
+/// visible at top/left, `1` = last page visible at bottom/right).
+pub fn scroll_to_ratio(mut s: State, ratio: f32) {
+    if !is_continuous_layout(s) { return }
+    let aw = canvas_area_w(s)
+    let ah = canvas_area_h(s)
+    let (x_min, x_max, y_min, y_max) = pan_bounds(s, aw, ah)
+    let r = std.num.clamp<f32>(ratio, 0.0, 1.0)
+    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+        s.view.pan_x = x_max + (x_min - x_max) * r
+    } else {
+        s.view.pan_y = y_max + (y_min - y_max) * r
+    }
+    clamp_pan(mut s, aw, ah)
+}
+
 /// Inclusive index range of pages whose screen rect intersects the full editor stage.
 pub fn visible_page_range(s: State, full_w: f32, full_h: f32) -> (u64, u64) {
     let n = layout_page_count(s)

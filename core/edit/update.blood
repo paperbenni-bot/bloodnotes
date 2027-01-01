@@ -10,6 +10,65 @@ pub fn mark_dirty(mut s: State) {
     if s.open_id != 0u64 { s.host.save_id = s.open_id }
 }
 
+/// How long the transient zoom pill stays visible after the last scroll/zoom activity.
+pub const ZOOM_HINT_SHOW_NS: u64 = 1_200_000_000u64;
+const TAP_MAX_NS: u64 = 300_000_000u64;
+const TAP_SLOP_DP: f32 = 8.0;
+
+/// Marks scroll or zoom activity so the zoom pill becomes visible and its fade-out timer
+/// restarts. Suppressed while the entire chrome is hidden.
+pub fn note_zoom_activity(mut s: State) {
+    if s.screen != SCREEN_EDITOR || s.chrome_hidden { return }
+    let now = std.perf.now_ns()
+    s.zoom_hint_visible = true
+    s.zoom_hint_until_ns = now + ZOOM_HINT_SHOW_NS
+}
+
+/// Called by hosts on frame/timer ticks: hides the zoom pill after its inactivity deadline.
+/// Returns true when visibility changed (hosts should redraw).
+pub fn update_zoom_hint(mut s: State, now_ns: u64) -> bool {
+    if !s.zoom_hint_visible { return false }
+    if s.chrome_hidden {
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        return true
+    }
+    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
+    if now >= s.zoom_hint_until_ns {
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        return true
+    }
+    false
+}
+
+/// Toggles hidden editor chrome (all bars, pills, banners and the side scroll handle).
+pub fn toggle_chrome(mut s: State) {
+    s.chrome_hidden = !s.chrome_hidden
+    if s.chrome_hidden {
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        s.finger_tip_visible = false
+    }
+}
+
+fn is_finger_tap(s: State, t_ns: u64) -> bool {
+    if s.input.tool_kind != TOOLKIND_FINGER || s.input.gesture_moved { return false }
+    if s.input.press_t_ns == 0u64 { return false }
+    let up = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
+    if up < s.input.press_t_ns { return false }
+    up - s.input.press_t_ns <= TAP_MAX_NS
+}
+
+fn track_gesture_move(mut s: State, x: f32, y: f32) {
+    if s.input.gesture_moved { return }
+    let dx = x - s.input.press_x
+    let dy = y - s.input.press_y
+    if dx * dx + dy * dy > s.input.gesture_slop * s.input.gesture_slop {
+        s.input.gesture_moved = true
+    }
+}
+
 fn snapshot_page(mut s: State) {
     let .Some((ni, pi)) = s.page_slot() else {
         s.input.pending_valid = false
@@ -146,6 +205,10 @@ pub fn create_notebook(mut s: State, template: u8) {
     s.doc.last_open = id
     reset_view(mut s)
     reset_history(mut s)
+    s.chrome_hidden = false
+    s.zoom_hint_visible = false
+    s.zoom_hint_until_ns = 0u64
+    s.finger_tip_visible = false
     s.screen = SCREEN_EDITOR
     s.host.save_id = id
     mark_dirty(mut s)
@@ -166,6 +229,10 @@ pub fn open_notebook(mut s: State, id: u64) {
         s.doc.last_open = id
         reset_view(mut s)
         reset_history(mut s)
+        s.chrome_hidden = false
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        s.finger_tip_visible = false
         s.screen = SCREEN_EDITOR
     }
 }
@@ -180,6 +247,13 @@ pub fn go_back(mut s: State) {
         s.open_id = 0u64
         reset_view(mut s)
         reset_history(mut s)
+        s.chrome_hidden = false
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        s.finger_tip_visible = false
+        s.input.scroll_drag_active = false
+        s.input.pan_gesture_active = false
+        s.input.zoom_gesture_active = false
         s.screen = SCREEN_HOME
     } else if s.screen == SCREEN_TEMPLATES {
         s.screen = SCREEN_HOME
@@ -227,9 +301,15 @@ pub fn fire(mut s: State, move msg: Msg) {
 /// Shared press handling for Msg.Press and Msg.PressAt.
 fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, t_ns: u64) {
     s.input.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
+    s.input.press_x = x
+    s.input.press_y = y
+    s.input.press_t_ns = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
+    s.input.gesture_moved = false
+    s.input.scroll_drag_active = false
     stop_fling_for_touch(mut s)
     if mode == GESTURE_PAN {
         s.input.gesture = GESTURE_PAN
+        s.input.gesture_slop = TAP_SLOP_DP
         s.input.pan_gesture_active = true
         s.input.pan_last_x = x
         s.input.pan_last_y = y
@@ -238,6 +318,8 @@ fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, t_ns: u64) {
         pan_record(mut s, t_ns)
         return
     }
+    let pg = editor_page_geom(s, canvas_area_w(s), canvas_area_h(s))
+    s.input.gesture_slop = TAP_SLOP_DP / std.num.max<f32>(pg.scale, 0.05)
     s.input.pan_gesture_active = false
     if s.page_slot() is .None { return }
     if mode == GESTURE_DRAW {
@@ -252,12 +334,23 @@ fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, t_ns: u64) {
     } else if mode == GESTURE_ERASE {
         snapshot_page(mut s)
         s.input.gesture = GESTURE_ERASE
-        erase_at(mut s, x, y)
+        // A finger eraser waits for movement past the tap slop so a still finger tap can
+        // toggle chrome without deleting a stroke; stylus/mouse erasers erase immediately.
+        if s.input.tool_kind != TOOLKIND_FINGER { erase_at(mut s, x, y) }
     }
 }
 
 fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
     if s.input.gesture == GESTURE_DRAW {
+        if is_finger_tap(s, t_ns) {
+            // A finger single-tap in draw mode toggles chrome instead of leaving a dot.
+            s.input.current = Stroke {}
+            s.input.pending_valid = false
+            s.input.pending_page = Page {}
+            s.input.gesture = GESTURE_NONE
+            toggle_chrome(mut s)
+            return false
+        }
         finish_stroke(mut s)
         s.input.gesture = GESTURE_NONE
         return false
@@ -268,10 +361,21 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
             s.input.pending_page = Page {}
         }
         s.input.gesture = GESTURE_NONE
+        if is_finger_tap(s, t_ns) {
+            toggle_chrome(mut s)
+            return false
+        }
         return false
     }
     if s.input.gesture == GESTURE_PAN {
         s.input.gesture = GESTURE_NONE
+        if is_finger_tap(s, t_ns) {
+            // A finger single-tap in scroll mode toggles the entire UI chrome.
+            s.input.pan_gesture_active = false
+            s.input.pan_samples.clear()
+            toggle_chrome(mut s)
+            return false
+        }
         let started = start_fling_from_samples(mut s, t_ns)
         if started { return true }
         s.input.pan_gesture_active = false
@@ -302,6 +406,22 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .SetTool(tool) => {
             if tool <= TOOL_ERASER && s.input.gesture == GESTURE_NONE { s.tool = tool }
+        }
+        .ToggleFingerDraw => {
+            s.finger_tip_visible = false
+            if s.input.gesture == GESTURE_NONE { s.finger_draw = !s.finger_draw }
+        }
+        .FingerModePress => {
+            if !s.chrome_hidden { s.finger_tip_visible = true }
+        }
+        .FingerModeRelease { moved } => {
+            s.finger_tip_visible = false
+            if !moved && s.input.gesture == GESTURE_NONE {
+                s.finger_draw = !s.finger_draw
+            }
+        }
+        .FingerModeCancel => {
+            s.finger_tip_visible = false
         }
         .SetColor(ix) => {
             if s.tool == TOOL_HIGHLIGHT {
@@ -355,6 +475,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ZoomReset => {
             if s.input.gesture == GESTURE_NONE {
                 stop_fling_for_touch(mut s)
+                let old_zoom = s.view.zoom
+                let old_x = s.view.pan_x
+                let old_y = s.view.pan_y
                 s.view.zoom = 1.0
                 if is_continuous_layout(s) {
                     let (px, py) = scroll_pan_for_page(s, s.page_ix, canvas_area_w(s), canvas_area_h(s))
@@ -365,6 +488,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     s.view.pan_x = 0.0
                     s.view.pan_y = 0.0
                 }
+                if s.view.zoom != old_zoom || s.view.pan_x != old_x || s.view.pan_y != old_y {
+                    note_zoom_activity(mut s)
+                }
             }
         }
         .PrevPage => {
@@ -372,6 +498,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 stop_fling_for_touch(mut s)
                 if is_continuous_layout(s) {
                     scroll_to_page(mut s, s.page_ix - 1u64)
+                    note_zoom_activity(mut s)
                 } else {
                     s.page_ix -= 1u64
                     reset_view(mut s)
@@ -386,6 +513,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     if s.page_ix + 1u64 < s.doc.notebooks[ni].pages.len() {
                         if is_continuous_layout(s) {
                             scroll_to_page(mut s, s.page_ix + 1u64)
+                            note_zoom_activity(mut s)
                         } else {
                             s.page_ix += 1u64
                             reset_view(mut s)
@@ -402,6 +530,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     let at = add_page(mut s.doc.notebooks[ni], pi, std.perf.now_ns())
                     if is_continuous_layout(s) {
                         scroll_to_page(mut s, at)
+                        note_zoom_activity(mut s)
                     } else {
                         s.page_ix = at
                         reset_view(mut s)
@@ -431,14 +560,22 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.input.gesture == GESTURE_DRAW {
                 s.input.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
                 append_point(mut s, x, y, s.input.pressure)
+                track_gesture_move(mut s, x, y)
             } else if s.input.gesture == GESTURE_ERASE {
-                erase_at(mut s, x, y)
+                track_gesture_move(mut s, x, y)
+                if s.input.tool_kind != TOOLKIND_FINGER || s.input.gesture_moved {
+                    erase_at(mut s, x, y)
+                }
             } else if s.input.gesture == GESTURE_PAN {
+                let old_x = s.view.pan_x
+                let old_y = s.view.pan_y
                 s.view.pan_x += x - s.input.pan_last_x
                 s.view.pan_y += y - s.input.pan_last_y
                 s.input.pan_last_x = x
                 s.input.pan_last_y = y
                 clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+                track_gesture_move(mut s, x, y)
+                if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
                 pan_record(mut s, t_ns)
             }
         }
@@ -460,7 +597,39 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .TileTick => {
             s.input.tile_tick_pending = false
         }
+        .ScrollDrag { ratio } => {
+            if s.screen == SCREEN_EDITOR && is_continuous_layout(s) {
+                stop_fling_for_touch(mut s)
+                s.input.zoom_gesture_active = false
+                s.input.pan_gesture_active = true
+                s.input.gesture = GESTURE_NONE
+                s.input.scroll_drag_active = true
+                let old_x = s.view.pan_x
+                let old_y = s.view.pan_y
+                scroll_to_ratio(mut s, ratio)
+                if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
+            }
+        }
+        .ScrollDragEnd => {
+            if s.input.scroll_drag_active {
+                s.input.scroll_drag_active = false
+                s.input.pan_gesture_active = false
+                s.input.zoom_gesture_active = false
+                clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+                sync_active_page(mut s)
+            }
+        }
+        .ZoomHintTick => {
+            s.zoom_hint_tick_pending = false
+            let _ = update_zoom_hint(mut s, std.perf.now_ns())
+        }
         .Cancel => {
+            if s.input.scroll_drag_active {
+                s.input.scroll_drag_active = false
+                s.input.pan_gesture_active = false
+                s.input.zoom_gesture_active = false
+                sync_active_page(mut s)
+            }
             if s.input.gesture == GESTURE_DRAW {
                 s.input.current = Stroke {}
                 s.input.pending_valid = false
@@ -494,6 +663,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     s.view.pan_y = 0.0
                 }
                 clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+                if is_continuous_layout(s) { note_zoom_activity(mut s) }
             }
         }
         .CycleLayout => {

@@ -225,6 +225,14 @@ fn linux_on(
     move cmds: ui.Cmds<bn.Msg>,
 ) -> ui.Cmds<bn.Msg> needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, bnpdf.Pdfium, ui.WindowHost } {
     let out = bn.on(mut s, move msg, move cmds)
+    let hint_now = std.perf.now_ns()
+    let _ = bn.update_zoom_hint(mut s, hint_now)
+    if s.zoom_hint_visible && !s.zoom_hint_tick_pending {
+        s.zoom_hint_tick_pending = true
+        let rem = if s.zoom_hint_until_ns > hint_now { s.zoom_hint_until_ns - hint_now } else { 0u64 }
+        let ms = std.num.max<u64>(1u64, (rem + 999_999u64) / 1_000_000u64)
+        out.after(std.time.millis(ms.to_i64()), bn.Msg.ZoomHintTick)
+    }
     if s.host.notes_path.len() > 0u64 { ensure_page_loaded(mut s, s.host.notes_path) }
     if s.host.open_url_requested {
         s.host.open_url_requested = false

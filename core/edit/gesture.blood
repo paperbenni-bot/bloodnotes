@@ -12,6 +12,8 @@ pub fn gesture_zoom(mut s: State, ratio: f32) {
     }
     s.input.pan_samples.clear()
     let old = s.view.zoom
+    let old_x = s.view.pan_x
+    let old_y = s.view.pan_y
     let z = std.num.clamp<f32>(old * ratio, ZOOM_MIN, ZOOM_MAX)
     let r = z / old
     if is_continuous_layout(s) {
@@ -33,6 +35,9 @@ pub fn gesture_zoom(mut s: State, ratio: f32) {
         s.view.pan_x *= r
         s.view.pan_y *= r
         if z <= 1.0 { s.view.pan_x = 0.0; s.view.pan_y = 0.0 }
+    }
+    if s.view.zoom != old || s.view.pan_x != old_x || s.view.pan_y != old_y {
+        note_zoom_activity(mut s)
     }
 }
 
@@ -84,8 +89,11 @@ pub fn gesture_pan_at(mut s: State, dx: f32, dy: f32, t_ns: u64 = 0u64) {
         s.input.pan_gesture_active = true
         s.input.pan_samples.clear()
     }
+    let old_x = s.view.pan_x
+    let old_y = s.view.pan_y
     s.view.pan_x += dx
     s.view.pan_y += dy
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
     pan_record(mut s, t_ns)
 }

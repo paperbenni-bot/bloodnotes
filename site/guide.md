@@ -9,19 +9,30 @@
    (Blank, Ruled, Grid or Dots); **Import PDF** imports a PDF, with a **Link file / Embed in note**
    choice underneath (embedded PDFs are stored inside the `.bnote` archive; linked PDFs stay
    ordinary files in the folder). A notebook opens and is saved as `<slug>-<id>.bnote`.
-3. **Write.** Pen and highlighter have their own palettes and three sizes. Pen width follows
-   stylus pressure and each stroke is drawn as a smooth filled ribbon; the eraser removes whole
-   strokes. Undo/redo keeps 40 steps per page. The top pills change pages/add a page and zoom
-   (50–3200%; tap the percentage to fit). Drag with a finger on Android, or a mouse on desktop,
-   to pan when zoomed; with a stylus, drag on paper to write. Committed ink is cached in tiles,
-   so pages packed with handwriting and scribble fills stay responsive.
-   The layout button in the page pill cycles **Single page → Vertical stack → Horizontal side by
-   side** (PDFs default to vertical). In continuous layouts just scroll to the next page; the
-   page nearest the centre becomes active and crisp, neighbours show low-res previews, and
-   pressing a stylus on any visible page writes on that page. The layout choice is saved in the
-   notebook metadata. Flick and lift a finger to fling with inertia — single-finger and
-   two-finger pans both coast, stop at the strip edges, and cancel as soon as you touch again.
-   Holding still before lifting does not fling; reduce-motion disables inertia.
+3. **Write and navigate.** Pen and highlighter have their own palettes and three sizes. Pen
+   width follows stylus pressure and each stroke is drawn as a smooth filled ribbon; the eraser
+   removes whole strokes. Undo/redo keeps 40 steps per page. The top page pill changes pages,
+   adds a page and cycles the layout: **Single page → Vertical stack → Horizontal side by side**
+   (PDFs default to vertical; the choice is saved in notebook metadata). The zoom pill (50–3200%;
+   tap the percentage to fit) is transient: it sits above the bottom colour bar on the right,
+   appears after an actual scroll or zoom (drag, fling, pinch, page jump or scrubber), and fades
+   out 1.2 s after activity stops. On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` /
+   `-` / `0` to zoom in, out or fit. Drag with a finger on Android, or a mouse on desktop, to pan
+   when zoomed; with a stylus, drag on paper to write. Committed ink is cached in tiles, so pages
+   packed with handwriting and scribble fills stay responsive.
+   In continuous layouts just scroll to the next page; the page nearest the centre becomes active
+   and crisp, neighbours show low-res previews, and pressing a stylus on any visible page writes
+   on that page. A draggable pill on the right edge scrubs absolute page position (top = first
+   page, bottom = last) and settles the active page on release. Flick and lift a finger to fling
+   with inertia — single-finger and two-finger pans both coast, stop at the strip edges, and
+   cancel as soon as you touch again. Holding still before lifting does not fling; reduce-motion
+   disables inertia.
+   The hand/pencil icon at the right of the bottom toolbar switches one-finger behaviour between
+   **finger scroll** (default) and **finger draw/erase**. Press and hold the icon to see a
+   tooltip describing the current mode. In draw mode one finger draws or erases while two
+   fingers still pan and zoom. A single finger tap in the editor hides or shows all UI chrome; in
+   draw mode a still finger tap cancels the pending stroke and toggles chrome without leaving a
+   dot. Stylus taps always draw or erase.
 4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
    zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
@@ -29,10 +40,12 @@
    While a pan/zoom gesture is active the cached PDF viewport and cached ink tiles are moved and
    scaled by the UI with no PDFium calls; a cached full-page low-res PDF sheet underneath fills
    any margin exposed by a long pan or zoom-out, and pure pans refresh ink tiles incrementally.
-   On settle everything refreshes at full physical resolution. Continuous layouts draw
-   non-active visible pages from cached 800 px PDF thumbnails and 512 px ink previews (LRU
-   bounded) so pages remain readable while scrolling; the active page gets the crisp viewport
-   texture and full-resolution tiles.
+   On settle everything refreshes at full physical resolution. Rendering runs asynchronously on
+   a background worker; only the current page's viewport texture is drawn (transformed while its
+   camera is older than the view), so a previous page's texture never flashes across the stage
+   during zoom or scroll. Continuous layouts draw non-active visible pages from cached 800 px PDF
+   thumbnails and 512 px ink previews (LRU bounded) so pages remain readable while scrolling; the
+   active page gets the crisp viewport texture and full-resolution tiles.
    Adding a page with **+** in a PDF notebook appends a ruled paper page after the PDF pages
    (PDF pages keep their exact PDF page indices); write on it like any paper page. Tap the share
    icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the original text
@@ -94,7 +107,9 @@ notebooks.
 - **Background PDF rendering.** PDFium viewport renders, full-page low-res gesture sheets and
   continuous-page PDF thumbnails run on a dedicated worker thread in the `bnpdf` C shim (all
   PDFium calls share a global mutex); the UI thread only submits requests, polls results and
-  uploads finished textures.
+  uploads finished textures. Viewport textures carry their notebook/page/camera signature, so
+  the UI draws only the active page's texture (with a stale same-page texture transformed under
+  the fallback sheet until the crisp render arrives).
 - **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
   time order with its pressure. Capture distance adapts to zoom and pressure gets a
   distance-adaptive low-pass filter.

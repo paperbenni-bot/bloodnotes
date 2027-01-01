@@ -417,6 +417,7 @@ pub fn blood_android_event(
             // Direct state mutation below happens outside route_with, so invalidate the scene
             // whenever a fling/preview frame changed something; otherwise frame_with sees an
             // Idle scene and skips drawing (state moves but the screen freezes until touch).
+            let hint_changed = bn.update_zoom_hint(mut app.state, now_ns)
             let tick_busy = app.state.input.fling_active || app.state.ink.tile_pending
                 || bnhost.pdf_wants_frame(app.state)
             bn.fling_tick(mut app.state, now_ns)
@@ -429,7 +430,7 @@ pub fn blood_android_event(
             let pdf_thumbs_changed = bnhost.prepare_pdf_thumbs(mut app.state, handle)
             bn.prepare_page_previews(mut app.state, handle)
             bn.prepare_ink_cache(mut app.state, handle)
-            if tick_busy || pdf_view_changed || pdf_thumbs_changed
+            if tick_busy || hint_changed || pdf_view_changed || pdf_thumbs_changed
                 || app.state.input.fling_active || app.state.ink.tile_pending
                 || bnhost.pdf_wants_frame(app.state) {
                 app.surface.inner.window.invalidate()
@@ -448,7 +449,7 @@ pub fn blood_android_event(
         app.dirty = false
         let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
         if app.state.input.fling_active || app.state.ink.tile_pending
-            || bnhost.pdf_wants_frame(app.state) {
+            || bnhost.pdf_wants_frame(app.state) || app.state.zoom_hint_visible {
             flags |= ui.android.REQ_WANTS_FRAME
         }
         if kind == ui.engine.EV_DOWN && app.state.screen == bn.SCREEN_EDITOR {

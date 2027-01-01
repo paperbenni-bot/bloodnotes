@@ -40,7 +40,8 @@ files are not vendored.
      and event time is dispatched in time order before the current sample, so batched
      high-frequency stylus input is not lost.
    - Pressure drives pen width; `TOOL_TYPE_ERASER` (4) erases instead of drawing;
-     `TOOL_TYPE_FINGER` (1) pans instead of drawing.
+     `TOOL_TYPE_FINGER` (1) is dispatched to the editor, which maps it to pan or draw
+     according to the bottom-bar finger mode (default: pan).
 5. **Raw pointer capture for the editor (`REQ_DRAGGING` repurposed, local).**
    - The editor's Blood event handler returns `BLOOD_ANDROID_REQ_DRAGGING` (bit 16) on
      `EV_DOWN`. Our patched `blood_android_track_touch` treats `grabbed` as raw pointer

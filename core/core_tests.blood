@@ -663,6 +663,156 @@ test "page content revisions advance on edits and undo/redo for preview caches" 
     assert r3 != r2
 }
 
+test "zoom pill shows after scroll/zoom activity and hides at its deadline" {
+    let s = new_editor()
+    assert !s.zoom_hint_visible
+    fire(mut s, Msg.ZoomIn)
+    assert s.zoom_hint_visible && s.zoom_hint_until_ns > 0u64
+    assert !update_zoom_hint(mut s, s.zoom_hint_until_ns - 1u64)
+    assert s.zoom_hint_visible
+    assert update_zoom_hint(mut s, s.zoom_hint_until_ns)
+    assert !s.zoom_hint_visible
+    // Pinch zoom and side-scroll drag also trigger it; hiding chrome suppresses it.
+    gesture_zoom(mut s, 1.25)
+    assert s.zoom_hint_visible
+    toggle_chrome(mut s)
+    assert s.chrome_hidden && !s.zoom_hint_visible
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden && !s.zoom_hint_visible
+    fire(mut s, Msg.ZoomReset)
+    assert s.zoom_hint_visible
+}
+
+test "finger tap toggles editor chrome; finger draw mode draws and two fingers pan" {
+    let s = new_editor()
+    set_pointer_sample(mut s, 0.5, TOOLKIND_FINGER)
+    // Scroll mode: a still finger tap toggles chrome instead of flinging/panning.
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 320.0, p: 0.55, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_100_000_000u64 })
+    assert s.chrome_hidden
+    assert !s.zoom_hint_visible && !s.input.fling_active && s.input.gesture == GESTURE_NONE
+    // Tapping again shows the UI.
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 320.0, p: 0.55, t_ns: 1_200_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_280_000_000u64 })
+    assert !s.chrome_hidden
+    // Moving past the tap slop pans normally instead of toggling.
+    s.view.zoom = 2.0
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 320.0, p: 0.55, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 300.0, p: 0.55, t_ns: 2_020_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_020_000_000u64 })
+    assert !s.chrome_hidden && s.input.gesture_moved
+    // Drawing mode: one finger draws; a still finger tap toggles chrome without a dot.
+    fire(mut s, Msg.ToggleFingerDraw)
+    assert s.finger_draw
+    let before = page_of(s).strokes.len()
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, t_ns: 3_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 160.0, y: 140.0, p: 0.7, t_ns: 3_020_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_040_000_000u64 })
+    assert page_of(s).strokes.len() == before + 1u64
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 120.0, y: 120.0, p: 0.5, t_ns: 4_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_050_000_000u64 })
+    assert s.chrome_hidden && page_of(s).strokes.len() == before + 1u64
+    // Host blur cancels the finger stroke, then two-finger pan works while in drawing mode.
+    let s2 = new_editor()
+    set_pointer_sample(mut s2, 0.5, TOOLKIND_FINGER)
+    fire(mut s2, Msg.ToggleFingerDraw)
+    fire(mut s2, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, t_ns: 5_000_000_000u64 })
+    fire(mut s2, Msg.Move { x: 110.0, y: 110.0, p: 0.5, t_ns: 5_010_000_000u64 })
+    fire(mut s2, Msg.Cancel)
+    gesture_pan_at(mut s2, -20.0, -30.0, 5_020_000_000u64)
+    assert s2.input.pan_gesture_active
+    assert page_of(s2).strokes.len() == 0u64
+    // A still finger tap with the eraser selected also toggles chrome and deletes nothing.
+    let s3 = new_editor()
+    draw_line(mut s3, 100.0, 100.0, 160.0, 100.0)
+    fire(mut s3, Msg.SetTool(TOOL_ERASER))
+    set_pointer_sample(mut s3, 0.5, TOOLKIND_FINGER)
+    fire(mut s3, Msg.ToggleFingerDraw)
+    fire(mut s3, Msg.Press { mode: GESTURE_ERASE, x: 100.0, y: 100.0, p: 0.5, t_ns: 6_000_000_000u64 })
+    fire(mut s3, Msg.ReleaseAt { t_ns: 6_050_000_000u64 })
+    assert s3.chrome_hidden && page_of(s3).strokes.len() == 1u64
+}
+
+test "finger mode icon shows a tooltip while held and toggles on release" {
+    let s = new_editor()
+    assert !s.finger_draw && !s.finger_tip_visible
+    fire(mut s, Msg.FingerModePress)
+    assert s.finger_tip_visible
+    // A drag away from the icon cancels the toggle.
+    fire(mut s, Msg.FingerModeRelease { moved: true })
+    assert !s.finger_tip_visible && !s.finger_draw
+    fire(mut s, Msg.FingerModePress)
+    fire(mut s, Msg.FingerModeRelease { moved: false })
+    assert !s.finger_tip_visible && s.finger_draw
+    fire(mut s, Msg.FingerModePress)
+    fire(mut s, Msg.FingerModeCancel)
+    assert !s.finger_tip_visible && s.finger_draw
+    toggle_chrome(mut s)
+    assert s.chrome_hidden
+    fire(mut s, Msg.FingerModePress)
+    toggle_chrome(mut s)
+    assert !s.finger_tip_visible
+}
+
+test "PDF viewport texture is crisp only for its exact notebook, page and camera" {
+    let s = new_editor()
+    let id = s.doc.notebooks[0].id
+    s.view.zoom = 1.5
+    s.view.pan_x = -20.0
+    s.view.pan_y = 35.0
+    s.view.display_scale = 2.0
+    s.pdf.sig = PdfCamera {
+        id
+        page: 0u64
+        zoom: s.view.zoom
+        pan_x: s.view.pan_x
+        pan_y: s.view.pan_y
+        aw: s.view.width
+        ah: s.view.height
+        dpr: 2.0
+        layout: s.view.page_layout
+    }
+    assert s.pdf_view_current(id, 0u64)
+    assert !s.pdf_view_current(id, 1u64)
+    assert !s.pdf_view_current(id + 1u64, 0u64)
+    s.pdf.sig.pan_x = 0.0
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig.pan_x = s.view.pan_x
+    s.pdf.sig.zoom = 1.0
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig.zoom = s.view.zoom
+    s.pdf.sig.dpr = 1.0
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig.dpr = 2.0
+    s.pdf.sig.layout = PAGE_LAYOUT_VERTICAL
+    assert !s.pdf_view_current(id, 0u64)
+}
+
+test "side scroll pill scrubs absolute page position and settles the active page" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
+    scroll_to_page(mut s, 0u64)
+    assert scroll_progress(s) == 0.0
+    assert scroll_visible_fraction(s) > 0.12 && scroll_visible_fraction(s) < 1.0
+    fire(mut s, Msg.ScrollDrag { ratio: 1.0 })
+    assert scroll_progress(s) == 1.0
+    assert s.input.pan_gesture_active && s.zoom_hint_visible
+    fire(mut s, Msg.ScrollDragEnd)
+    assert !s.input.pan_gesture_active
+    assert s.page_ix == 1u64
+    fire(mut s, Msg.ScrollDrag { ratio: 0.0 })
+    assert scroll_progress(s) == 0.0
+    fire(mut s, Msg.ScrollDragEnd)
+    assert s.page_ix == 0u64
+    // Horizontal layouts use the same top/left=first, bottom/right=last mapping.
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_HORIZONTAL))
+    fire(mut s, Msg.ScrollDrag { ratio: 1.0 })
+    assert scroll_progress(s) == 1.0
+    fire(mut s, Msg.ScrollDragEnd)
+    assert s.page_ix == 1u64
+}
+
 test "pure-Blood fling starts from a fast pan, decays, and stops at the edge" {
     let s = new_editor()
     s.view.zoom = 2.0

@@ -148,6 +148,41 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+/// Bottom-bar icon toggle between finger-scroll (hand) and finger-draw (pencil). Press-and-hold
+/// shows a short descriptive tooltip; tap toggles the mode.
+fn finger_mode_button(mut v: ui.View<Msg>, s: State) {
+    let active = s.finger_draw
+    let action_st = v.style(ui.Style {
+        bg: .Some(if active { COL_ACCENT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(if active { COL_ACCENT_PRESSED } else { COL_HOVER })
+        pressed_bg: .Some(if active { COL_ACCENT_PRESSED } else { COL_PRESSED })
+        radius: 18.0
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let icon = if active { ICON_PENCIL } else { ICON_HAND }
+    v.stack("finger_mode", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }) { mut v =>
+        v.button_box("action", "", .Fill, .Fill, action_st, Msg.ToggleFingerDraw)
+        v.describe_label(if active { "Finger draws" } else { "Finger scrolls" })
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            match ev.kind {
+                .Start => .Some(Msg.FingerModePress)
+                .End => .Some(Msg.FingerModeRelease {
+                    moved: std.f32.abs(ev.dx) > 12.0 || std.f32.abs(ev.dy) > 12.0
+                })
+                .Cancel => .Some(Msg.FingerModeCancel)
+                .Move => .None
+            }
+        })
+        v.stack("visual", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(icon, active))
+            }
+        }
+    }
+}
+
 fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
     let st = v.style(ui.Style {
         bg: .Some(COL_SURFACE)
@@ -173,6 +208,10 @@ fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
         vdivider(mut v, "sep2", 22.0)
         v.spacer("g4", .Fixed(2.0), .Fixed(1.0))
         tool_button(mut v, s, "export", ICON_SHARE, if s.pdf_active() { .Idle } else { .Disabled }, Msg.ExportPdf)
+        v.spacer("g5", .Fixed(2.0), .Fixed(1.0))
+        vdivider(mut v, "sep3", 22.0)
+        v.spacer("g6", .Fixed(2.0), .Fixed(1.0))
+        finger_mode_button(mut v, s)
     }
 }
 
@@ -180,15 +219,15 @@ fn editor_top_bar(mut v: ui.View<Msg>, s: State, total: u64) {
     let pad_st = v.style(ui.Style {
         pad: ui.Insets { left: 12.0, top: s.view.safe_top + 9.0, right: 12.0, bottom: 9.0 }
     })
-    // One row: back, page pill, zoom pill. SpaceBetween with compact 28 pt pill buttons keeps
-    // them from overlapping on narrow phones (down to ~320 dp) instead of centring the page
-    // pill under a right-aligned zoom pill.
+    // Back at the left, page pill optically centred with a balancing 42 pt spacer on the right.
     v.row("topbar", ui.Box {
-        w: .Fill, h: .Fixed(s.view.safe_top + EDITOR_TOP_H), style: pad_st, align: .Center, justify: .SpaceBetween, gap: 6.0
+        w: .Fill, h: .Fixed(s.view.safe_top + EDITOR_TOP_H), style: pad_st, align: .Center, justify: .Start, gap: 6.0
     }) { mut v =>
         icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, Msg.Back)
+        v.spacer("grow_l", .Fill, .Fixed(1.0))
         page_pill(mut v, s, total)
-        zoom_pill(mut v, s)
+        v.spacer("grow_r", .Fill, .Fixed(1.0))
+        v.spacer("balance", .Fixed(42.0), .Fixed(1.0))
     }
 }
 
@@ -202,6 +241,95 @@ fn editor_bottom_bar(mut v: ui.View<Msg>, s: State) {
     }) { mut v =>
         options_pill(mut v, s)
         toolbar_pill(mut v, s)
+    }
+}
+
+/// Transient zoom pill: sits above the colour/options bar on the right and fades in/out.
+fn zoom_hint_overlay(mut v: ui.View<Msg>, s: State) {
+    let wrap_st = v.style(ui.Style { fade_enter: true, fade_exit: true, animate: true })
+    let bottom_pad = s.view.safe_bottom + EDITOR_BOTTOM_H + 8.0
+    v.col("zoom_hint_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .End, justify: .End, style: wrap_st,
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 14.0, bottom: bottom_pad }
+    }) { mut v =>
+        zoom_pill(mut v, s)
+    }
+}
+
+/// Tooltip shown while the finger-mode icon is held down.
+fn finger_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
+    let wrap_st = v.style(ui.Style { fade_enter: true, fade_exit: true, animate: true })
+    let bottom_pad = s.view.safe_bottom + EDITOR_BOTTOM_H + 8.0
+        + (if s.zoom_hint_visible { 46.0 } else { 0.0 })
+    let tip_st = v.style(ui.Style {
+        bg: .Some(rgba(0x1D1F24, 0.92))
+        radius: 8.0
+        shadow_blur: 10.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.18
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let lbl = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_WHITE))
+    let text = if s.finger_draw {
+        "Finger draws — two fingers scroll"
+    } else {
+        "Finger scrolls — tap to draw"
+    }
+    v.col("finger_tip_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .End, justify: .End, style: wrap_st,
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 14.0, bottom: bottom_pad }
+    }) { mut v =>
+        v.row("finger_tip", ui.Box { w: .Hug, h: .Hug, style: tip_st, align: .Center }) { mut v =>
+            v.decorative()
+            v.text("t", text, lbl)
+        }
+    }
+}
+
+fn show_side_scroll(s: State) -> bool {
+    is_continuous_layout(s) && layout_page_count(s) > 1u64
+}
+
+/// Absolute page-position scroll pill on the right: top = first page visible, bottom = last
+/// page visible. Dragging anywhere on the track scrubs the camera; releasing settles the
+/// active page and refreshes the crisp PDF/tiles.
+fn side_scroll_pill(mut v: ui.View<Msg>, s: State, area_h: f32) {
+    let top_pad = editor_chrome_top(s) + 8.0
+    let bottom_pad = editor_chrome_bottom(s) + 8.0
+    let avail = std.num.max<f32>(80.0, area_h - top_pad - bottom_pad)
+    let track_h = std.num.min<f32>(avail, std.num.max<f32>(150.0, avail * 0.55))
+    let progress = scroll_progress(s)
+    let thumb_h = std.num.max<f32>(34.0, track_h * scroll_visible_fraction(s))
+    let thumb_y = progress * (track_h - thumb_h)
+    let action_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    let line_st = v.style(ui.Style { bg: .Some(rgba(0x1D1F24, 0.07)), radius: 1.5 })
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(if s.input.scroll_drag_active { rgba(0x4C5BF5, 0.72) } else { rgba(0x747987, 0.55) })
+        radius: 4.0
+    })
+    v.col("side_scroll_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .End, justify: .Center,
+        pad: ui.Insets { left: 0.0, top: top_pad, right: 4.0, bottom: bottom_pad }
+    }) { mut v =>
+        v.stack("side_scroll_track", ui.Box { w: .Fixed(26.0), h: .Fixed(track_h) }) { mut v =>
+            v.button_box("side_action", "", .Fill, .Fill, action_st, Msg.ScrollDragEnd)
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind is .Cancel || ev.kind is .End { return .Some(Msg.ScrollDragEnd) }
+                .Some(Msg.ScrollDrag { ratio: ui.DragEvent.ratio_y(ev) })
+            })
+            v.stack("side_visual", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.decorative()
+                v.col("side_line_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.rect("side_line", ui.Box { w: .Fixed(3.0), h: .Fixed(track_h - 10.0), style: line_st })
+                }
+                v.col("side_thumb_wrap", ui.Box {
+                    w: .Fill, h: .Fill, align: .Center, justify: .Start,
+                    pad: ui.Insets { left: 0.0, top: thumb_y, right: 0.0, bottom: 0.0 }
+                }) { mut v =>
+                    v.rect("side_thumb", ui.Box { w: .Fixed(8.0), h: .Fixed(thumb_h), style: thumb_st })
+                }
+            }
+        }
     }
 }
 
@@ -241,6 +369,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let has_page = false
     let page_ni: u64 = 0u64
     let page_pi: u64 = 0u64
+    let active_nb_id: u64 = 0u64
     let stamp: u64 = 0u64
     let pdf_on = s.pdf_page_active()
     let continuous = is_continuous_layout(s)
@@ -251,6 +380,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         page_ni = ni
         page_pi = pi
         let nb = s.doc.notebooks[ni]
+        active_nb_id = nb.id
         total = nb.pages.len()
         stamp = ink_stamp(s, nb, pi, g, area_w, area_h, pdf_on)
         let (lo, hi) = visible_page_range(s, area_w, area_h)
@@ -277,16 +407,24 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let live_upload = if live_has { tris_upload(live_mesh.view_of()) } else { Vec.new<ui.engine.TriInst>() }
     let head_stamp = if live_split { live_head_stamp(s, live_cut, g, area_w, area_h) } else { 0u64 }
     let stage_bg = v.style(ui.Style { bg: .Some(COL_DESK), clip_children: true })
-    // During pan/zoom gestures the cached PDF viewport texture is transformed by the UI
-    // (affine: scale k then translate to the new camera) instead of calling PDFium.
-    let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == GESTURE_PAN
-    let k = if transforming && s.pdf.g0_scale > 0.0001 { g.scale / s.pdf.g0_scale } else { 1.0 }
-    let tx = g.x - k * s.pdf.g0_x
-    let ty = g.y - k * s.pdf.g0_y
+    // The background PDF worker renders asynchronously. While the uploaded viewport texture
+    // belongs to the current page but an older camera (after a zoom/pan gesture or fling), keep
+    // showing it transformed to the new page geometry under the low-res sheet until the crisp
+    // replacement arrives; never draw a previous page's viewport at full stage size.
+    let texture_here = pdf_on && s.pdf.image != 0u32
+        && s.pdf.sig.id == active_nb_id && s.pdf.sig.page == page_pi
+    let crisp = texture_here && s.pdf_view_current(active_nb_id, page_pi)
+    let gesture_active = s.input.zoom_gesture_active || s.input.pan_gesture_active
+        || s.input.gesture == GESTURE_PAN || s.input.scroll_drag_active
+    let transforming = gesture_active || (pdf_on && !crisp)
+    let stale = texture_here && !crisp
+    let k = if stale && s.pdf.g0_scale > 0.0001 { g.scale / s.pdf.g0_scale } else { 1.0 }
+    let tx = if stale { g.x - k * s.pdf.g0_x } else { 0.0 }
+    let ty = if stale { g.y - k * s.pdf.g0_y } else { 0.0 }
     let bx = area_w * 0.5 * (1.0 - k)
     let by = area_h * 0.5 * (1.0 - k)
-    let px = if transforming { tx - bx } else { 0.0 }
-    let py = if transforming { ty - by } else { 0.0 }
+    let px = if stale { tx - bx } else { 0.0 }
+    let py = if stale { ty - by } else { 0.0 }
     v.stack("editor_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(COL_DESK) }) }) { mut v =>
         v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: stage_bg }) { mut v =>
             // Paper sheets (or low-res PDF thumbnails for neighbouring pages) for every visible
@@ -329,17 +467,26 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                     pi += 1u64
                 }
             }
-            // Full-page low-resolution PDF sheet under the transformed viewport texture:
-            // at gesture start it matches the cached viewport exactly; margins exposed by a
-            // long pan or a zoom-out show this complete sheet instead of blank desk.
-            if pdf_on && transforming && s.pdf.lo_image != 0u32 {
-                page_box(mut v, "pdf_lo", g, area_w, area_h) { mut v =>
-                    v.image("pdf_lo_bg", ui.Size { w: g.w, h: g.h }, ui.ImageId { raw: s.pdf.lo_image })
+            // Full-page fallback while the crisp viewport texture is pending: low-res sheet
+            // for this page, else an already-cached thumbnail, else a clean white placeholder.
+            if pdf_on && !crisp {
+                let lo_ok = s.pdf.lo_image != 0u32 && s.pdf.lo_id == active_nb_id && s.pdf.lo_page == page_pi
+                let fallback = if lo_ok { s.pdf.lo_image } else { pdf_thumb_image(s, page_pi) }
+                if fallback != 0u32 {
+                    page_box(mut v, "pdf_fallback", g, area_w, area_h) { mut v =>
+                        v.image("img", ui.Size { w: g.w, h: g.h }, ui.ImageId { raw: fallback })
+                    }
+                } else {
+                    let sheet_st = v.style(ui.Style { bg: .Some(COL_SURFACE) })
+                    page_box(mut v, "pdf_placeholder", g, area_w, area_h) { mut v =>
+                        v.rect("sheet", ui.Box { w: .Fill, h: .Fill, style: sheet_st })
+                    }
                 }
             }
-            if pdf_on {
+            if texture_here {
                 // Full-stage texture scaled about its centre and shifted with non-negative
-                // padding (align End/justify End realizes negative shifts too).
+                // padding (align End/justify End realizes negative shifts too). For a crisp
+                // current texture k=1/px=py=0, because stale is false.
                 let x_align = if px >= 0.0 { ui.Align.Start } else { ui.Align.End }
                 let y_just = if py >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
                 let x_pad = ui.Insets { left: std.num.max<f32>(px, 0.0), top: 0.0, right: std.num.max<f32>(-px, 0.0), bottom: 0.0 }
@@ -468,7 +615,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             match ev.kind {
                 ui.InputKind.Down { button, clicks: _ } => {
                     if button != ui.Button.Left { return .Pass }
-                    if s.input.tool_kind == TOOLKIND_FINGER {
+                    if s.input.tool_kind == TOOLKIND_FINGER && !s.finger_draw {
                         return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, t_ns: ev.time_ns })
                     }
                     let eraser = s.tool == TOOL_ERASER || s.input.tool_kind == TOOLKIND_ERASER
@@ -503,15 +650,47 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                 }
                 ui.InputKind.Up { button: _ } => .Send(Msg.ReleaseAt { t_ns: ev.time_ns }),
                 ui.InputKind.Cancel => .Send(Msg.Cancel),
+                ui.InputKind.Wheel { dx: _, dy, precise: _ } => {
+                    // Desktop zoom gesture: Ctrl/Cmd + wheel. Plain wheel stays available to
+                    // enclosing scroll views; the editor stage does not consume it.
+                    if ev.mods.cmd || ev.mods.ctrl {
+                        if dy < 0.0 { .Send(Msg.ZoomIn) }
+                        else if dy > 0.0 { .Send(Msg.ZoomOut) }
+                        else { .Pass }
+                    } else {
+                        .Pass
+                    }
+                }
                 _ => .Pass
             }
         })
-        v.col("top_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
-            editor_top_bar(mut v, s, total)
+        // Desktop zoom controls: the zoom pill is transient, so keyboard shortcuts and
+        // Ctrl/Cmd + wheel provide a way to zoom without a touchscreen pinch.
+        v.key(ui.KeyIn.Char { ch: 61u32 }, ui.Mods { cmd: true }, Msg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: 61u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: 61u32 }, ui.Mods { cmd: true, shift: true }, Msg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: 61u32 }, ui.Mods { cmd: true, ctrl: true, shift: true }, Msg.ZoomIn)
+        v.key(ui.KeyIn.Char { ch: 45u32 }, ui.Mods { cmd: true }, Msg.ZoomOut)
+        v.key(ui.KeyIn.Char { ch: 45u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.ZoomOut)
+        v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true }, Msg.ZoomReset)
+        v.key(ui.KeyIn.Char { ch: 48u32 }, ui.Mods { cmd: true, ctrl: true }, Msg.ZoomReset)
+        if !s.chrome_hidden {
+            if show_side_scroll(s) {
+                side_scroll_pill(mut v, s, area_h)
+            }
+            v.col("top_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
+                editor_top_bar(mut v, s, total)
+            }
+            v.col("bottom_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
+                editor_bottom_bar(mut v, s)
+            }
+            if s.zoom_hint_visible {
+                zoom_hint_overlay(mut v, s)
+            }
+            if s.finger_tip_visible {
+                finger_tooltip_overlay(mut v, s)
+            }
+            banner_overlay(mut v, s)
         }
-        v.col("bottom_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
-            editor_bottom_bar(mut v, s)
-        }
-        banner_overlay(mut v, s)
     }
 }

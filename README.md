@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.8.0, arm64-v8a, Android 9+)** | [bloodnotes-0.8.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.8.0.apk) |
-| **Linux bundle (v0.8.0, x86_64)** | [bloodnotes-0.8.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.8.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.9.0, arm64-v8a, Android 9+)** | [bloodnotes-0.9.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.9.0.apk) |
+| **Linux bundle (v0.9.0, x86_64)** | [bloodnotes-0.9.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.9.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,35 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.8.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.9.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.8.0 — Android-accurate fling, background PDF rendering, paper pages in PDF notebooks.**
+> **Status: v0.9.0 — stable async PDFs, transient zoom pill, page scrubber, finger draw mode and tap-to-hide chrome.**
+> - **No PDF flicker after zoom/scroll.** Uploaded PDF viewport textures are matched against the
+>   exact notebook, page and camera (zoom, pan, viewport, DPR, layout). A previous page's texture
+>   is never stretched across the stage; a same-page texture from an older camera is transformed
+>   to the new geometry only while the crisp background render is pending, underneath the
+>   low-res sheet / cached thumbnail / white fallback. Fresh renders replace it as soon as the
+>   worker finishes.
+> - **Transient zoom pill.** The top bar now holds only Back and the page pill; the zoom pill
+>   moved above the bottom colour bar on the right. It appears only after an actual scroll or
+>   zoom (drag, fling, pinch, page navigation or scrubber) and fades out 1.2 s after activity
+>   stops. On desktop Ctrl/Cmd + wheel zooms, and Ctrl/Cmd + `=` / `-` / `0` zoom in, out or fit.
+> - **Side page scrubber.** Continuous multi-page layouts show a draggable pill on the right
+>   edge: top is the first page, bottom is the last. Dragging scrubs the strip; releasing settles
+>   the active page and triggers crisp PDF and ink refresh.
+> - **Finger mode icon + tooltip.** The bottom toolbar's hand/pencil icon switches one-finger
+>   behaviour between scrolling (default) and drawing/erasing. Press and hold the icon for a
+>   tooltip describing the current mode. In drawing mode two fingers still pan and zoom; the
+>   host cancels the finger stroke before the gesture starts.
+> - **Tap to hide chrome.** A single finger tap in the editor (within 300 ms and 8 dp slop) hides
+>   or shows every overlay — bars, pills, banners, scrubber and zoom hint. In draw mode a finger
+>   tap cancels the pending stroke and toggles chrome without leaving a dot; stylus taps still
+>   draw (and eraser-wielding fingers wait for movement before erasing).
+> - 43 pure-Blood tests, lint/dead-code clean, 19 Lucide icons bundled.
+>
+> **v0.8.0 — Android-accurate fling, background PDF rendering, paper pages in PDF notebooks.**
 > - **Kinetic fling now matches Android's `OverScroller` feel.** Release velocity uses Android's
 >   default `VelocityTracker` LSQ2 estimator (unweighted quadratic fit over a 100 ms horizon,
 >   20-sample ring, 40 ms pointer-stop gap, 50 dp/s minimum, 8000 dp/s maximum) and motion follows
@@ -230,7 +254,7 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.8.0
+## What works in v0.9.0
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
   state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
@@ -240,11 +264,20 @@ refreshed only for major visual releases, not for every app release.
   whole strokes; 40-step undo/redo per page; zoom (50–3200%), pan (finger/mouse drag), fit reset.
   Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
+  The zoom pill is transient: it appears above the bottom bar after scroll/zoom activity and
+  fades out 1.2 s after the last pan, fling, pinch or navigation. Desktop zooms with Ctrl/Cmd +
+  wheel or Ctrl/Cmd + `=` / `-` / `0`.
+- **Touch modes and chrome.** The hand/pencil icon at the right of the bottom toolbar toggles
+  finger scrolling (default) and finger drawing/erasing; holding it shows a tooltip. In draw
+  mode two fingers still pan and zoom. A single finger tap toggles all editor chrome; a finger
+  tap in draw mode cancels the pending stroke instead of leaving a dot. Continuous layouts get a
+  draggable right-edge page scrubber (top = first page, bottom = last).
 - **Stylus support.** On Android the patched host forwards `MotionEvent` pressure/tool type,
   consumes every coalesced historical sample in time order, pressure changes pen width, the
-  stylus eraser button erases, finger drags pan instead of drawing, and a stylus landing while a
-  finger/palm is down cancels the finger stroke. Palm touches reported as `TOOL_TYPE_PALM` are
-  ignored. Desktop uses a constant 0.55 pressure.
+  stylus eraser button erases, and a stylus landing while a finger/palm is down cancels the
+  finger stroke. Palm touches reported as `TOOL_TYPE_PALM` are ignored. A finger pans or draws
+  according to the bottom-bar mode toggle; stylus input always draws/erases. Desktop uses a
+  constant 0.55 pressure.
 - **Plain-file storage v2 and Syncthing.** One `.bnote` ZIP archive per notebook in the chosen
   folder: `notebook.json` metadata, one DEFLATE-compressed `pages/NNNNN.ink` per page, optional
   `embedded.pdf`. Opening the library inflates metadata only; opening a page inflates that page
@@ -262,7 +295,10 @@ refreshed only for major visual releases, not for every app release.
   cached viewport texture and cached ink tiles are transformed by the UI with no PDFium calls;
   a cached full-page low-res sheet fills any PDF margin exposed by a long pan/zoom, pure pans
   refresh exposed ink tiles incrementally, and when the gesture settles both refresh at full
-  resolution. Cached PDFium document/page handles are reused. **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original
+  resolution. Because rendering is asynchronous, only the current page's viewport texture is
+  drawn (transformed while its camera is older than the view) and a previous page's texture is
+  never stretched across the stage, so zooming or scrolling does not flash the wrong page.
+  Cached PDFium document/page handles are reused. **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original
   PDF plus every stroke as real PDF path objects (pressure widths for pen, translucent Multiply
   highlighter), so text stays selectable and links survive. Exported `*-annotated.pdf` files are
   not auto-imported as notebooks.
@@ -456,7 +492,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    38 host tests
+  core_tests.blood    43 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
@@ -514,7 +550,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 38 tests
+blood test                                   # 43 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)
