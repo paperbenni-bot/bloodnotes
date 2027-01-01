@@ -513,3 +513,93 @@ test "ink cache metadata tracks appended strokes, structural edits and bboxes" {
     invalidate_ink_cache(mut s)
     assert s.ink_rev == r + 1u64 && !s.tile_active && !s.ink_cache.valid
 }
+
+test "continuous vertical and horizontal layouts place, clamp and scroll pages" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
+    assert s.page_layout == PAGE_LAYOUT_VERTICAL && !s.page_layout_auto
+    assert is_continuous_layout(s)
+    scroll_to_page(mut s, 0u64)
+    let top = editor_chrome_top(s)
+    let g0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
+    let g1 = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    assert std.f32.abs(g0.y - (top + PAGE_MARGIN)) < 0.01
+    assert g1.y > g0.y + g0.h
+    assert std.f32.abs(g1.x - g0.x) < 0.01
+    // Scrolling down is clamped to the last page bottom; zoom survives navigation.
+    s.zoom = 2.0
+    clamp_pan(mut s, 411.0, canvas_area_h(s))
+    gesture_pan(mut s, 0.0, -100000.0)
+    let gl = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    assert gl.y + gl.h <= top + canvas_area_h(s) - PAGE_MARGIN + 0.5
+    fire(mut s, Msg.PrevPage)
+    assert s.page_ix == 0u64 && s.zoom == 2.0
+    // Horizontal: pages advance left to right and Prev/Next scroll along x.
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_HORIZONTAL))
+    let h0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
+    let h1 = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    assert std.f32.abs(h0.x - PAGE_MARGIN) < 0.01
+    assert h1.x > h0.x + h0.w && std.f32.abs(h1.y - h0.y) < 0.01
+    fire(mut s, Msg.NextPage)
+    assert s.page_ix == 1u64 && s.zoom == 2.0
+    // Cycling returns to single-page layout and centers again.
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_SINGLE))
+    assert !is_continuous_layout(s) && s.pan_x == 0.0 && s.pan_y == 0.0
+    let gs = editor_page_geom(s, 411.0, 860.0)
+    assert gs.w > 0.0 && std.f32.abs(gs.x - (411.0 - gs.w) * 0.5) < 0.01
+}
+
+test "PDF notebooks open as a continuous vertical stack by default" {
+    let s = State.new()
+    let id = add_pdf_notebook(mut s.doc, "paper.pdf", 3u32, 612.0, 792.0, false, 100u64)
+    open_notebook(mut s, id)
+    assert s.page_layout == PAGE_LAYOUT_VERTICAL && s.page_layout_auto
+    // An explicit choice disables the automatic PDF default for later notebooks.
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_HORIZONTAL))
+    assert s.page_layout == PAGE_LAYOUT_HORIZONTAL && !s.page_layout_auto
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
+    open_notebook(mut s, id)
+    assert s.page_layout == PAGE_LAYOUT_VERTICAL
+}
+
+test "continuous scroll settles on the page nearest the viewport centre and PressAt draws there" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
+    // Scroll so page 2 sits around the viewport centre, then release a pan gesture.
+    let g0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
+    let stride = g0.h + PAGE_GAP * g0.scale
+    s.pan_y = -stride * 0.65
+    s.pan_gesture_active = true
+    s.gesture = GESTURE_PAN
+    fire(mut s, Msg.Release)
+    assert s.page_ix == 1u64
+    // Drawing on a visible non-active page via PressAt targets that page directly.
+    fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
+    scroll_to_page(mut s, 0u64)
+    let before0 = page_of(s).strokes.len()
+    let p1 = s.doc.notebooks[0].pages[1]
+    assert p1.strokes.len() == 0u64
+    fire(mut s, Msg.PressAt { page: 1u64, mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, w: 411.0, h: 692.0 })
+    fire(mut s, Msg.Move { x: 160.0, y: 140.0, p: 0.7, w: 411.0, h: 692.0 })
+    fire(mut s, Msg.Release)
+    assert s.page_ix == 1u64
+    let after1 = s.doc.notebooks[0].pages[1]
+    assert after1.strokes.len() == 1u64
+    assert s.doc.notebooks[0].pages[0u64].strokes.len() == before0
+}
+
+test "page content revisions advance on edits and undo/redo for preview caches" {
+    let s = new_editor()
+    let r0 = s.doc.notebooks[0].pages[0u64].rev
+    draw_line(mut s, 50.0, 50.0, 120.0, 90.0)
+    let r1 = s.doc.notebooks[0].pages[0u64].rev
+    assert r1 != r0
+    fire(mut s, Msg.Undo)
+    let r2 = s.doc.notebooks[0].pages[0u64].rev
+    assert r2 != r1
+    fire(mut s, Msg.Redo)
+    let r3 = s.doc.notebooks[0].pages[0u64].rev
+    assert r3 != r2
+}

@@ -15,6 +15,11 @@
    (50–3200%; tap the percentage to fit). Drag with a finger on Android, or a mouse on desktop,
    to pan when zoomed; with a stylus, drag on paper to write. Committed ink is cached in tiles,
    so pages packed with handwriting and scribble fills stay responsive.
+   The layout button in the page pill cycles **Single page → Vertical stack → Horizontal side by
+   side** (PDFs default to vertical). In continuous layouts just scroll to the next page; the
+   page nearest the centre becomes active and crisp, neighbours show low-res previews, and
+   pressing a stylus on any visible page writes on that page. The layout choice is saved in the
+   notebook metadata.
 4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
    zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
@@ -22,7 +27,10 @@
    While a pan/zoom gesture is active the cached PDF viewport and cached ink tiles are moved and
    scaled by the UI with no PDFium calls; a cached full-page low-res PDF sheet underneath fills
    any margin exposed by a long pan or zoom-out, and pure pans refresh ink tiles incrementally.
-   On settle everything refreshes at full physical resolution.
+   On settle everything refreshes at full physical resolution. Continuous layouts draw
+   non-active visible pages from cached 800 px PDF thumbnails and 512 px ink previews (LRU
+   bounded) so pages remain readable while scrolling; the active page gets the crisp viewport
+   texture and full-resolution tiles.
    Tap the share icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the
    original text and links are kept and every stroke is added as real PDF paths.
 5. **Sync.** On Linux point `--folder` (or `~/Bloodnotes` through a symlink) at the same
@@ -63,25 +71,31 @@ notebooks.
   transparent page-anchored tiles at exact 1:1 display pixels. Only visible tiles are baked.
   Appending a pen stroke composites just that stroke into the tiles it touches; appending a
   highlighter re-bakes only touched tiles so highlighters stay under existing pen ink; undo and
-  erase mark tiles stale and rebuild them when visible; the cache is LRU-bounded at 64 tiles
-  and released when leaving the editor. Capacity is the visible grid plus 8 tiles; eviction never
-  frees a tile still claimed by the current grid (on a 1600×2560 physical screen at 400% that is
-  88 live tiles). A frame therefore draws a handful of tile images no matter how many vectors the
-  page holds.
+  erase mark tiles stale and rebuild them when visible; the cache holds the visible grid + 8
+  tiles and is released when leaving the editor. Blank cells (no stroke intersects them) are
+  detected via a per-page 48 pt spatial index and skipped entirely (no raster, no upload).
+- **Fast panning.** A pure pan bakes missing cells as 128 px preview tiles immediately, then
+  upgrades them to full 256 px tiles within a 4 ms per-frame CPU budget; hosts keep ticking until
+  crisp. The per-page spatial index persists across zoom changes and is updated incrementally by
+  new strokes; opaque pen-core triangles overwrite pixels directly; Android runs tile
+  preparation once per frame instead of once per historical pointer sample.
 - **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
   time order with its pressure. Capture distance adapts to zoom and pressure gets a
   distance-adaptive low-pass filter.
-- **Benchmarks from the Linux headless build (lavapipe, 411×860@2x, cold):** `--demo stress`
-  (2,500 strokes / 30,000 points) 0.46 s; `--demo flood` (10,000 strokes / 120,000 points)
-  0.66 s including 0.29 s start-up; the same flood page with `--no-tiles` (vector-every-frame
-  fallback) takes 3.04 s and a 125 ms GPU submit.
+- **Benchmarks from the Linux headless build (lavapipe, 411×860@2x, cold):** `home` 0.28 s;
+  `stress` (2,500 strokes / 30,000 points) 0.49 s; `flood` (10,000 strokes / 120,000 points)
+  0.71 s; 88-tile 1600×2560 @ 400% flood page 1.24 s; flood at 800% with 40 pan increments and
+  preview tiles 0.72 s; dense PDF page with 10,000 strokes at 800% with 40 pan increments
+  0.69 s (vs 1.54 s forcing full-tile bakes every pan); 35-step continuous scroll through a
+  3-page PDF 0.39 s.
 - **PDF gesture sheet:** every PDF page has a cached full-page low-resolution texture (max side
   1024 px) drawn under the transformed viewport texture while panning/zooming, so long pans
-  never expose blank PDF margins; pure pan gestures also update exposed ink tiles incrementally.
+  never expose blank PDF margins.
 - **Limits:** in-app highlighter compositing is translucent source-over (no multiply blend mode
-  in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch, tiles are
-  cached for the open page (float RGBA buffers for visible grid + 8), and a pinch-zoom-out scales
-  old ink tiles slightly soft with un-cached ink margins until settle (PDFs show the low-res
+  in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch,
+  preview/non-active pages are intentionally lower resolution until they settle/become active,
+  the full tile cache is per open page, there is no kinetic fling yet, and a pinch-zoom-out in
+  single-page layout can show un-cached ink margins until settle (PDFs show the low-res
   full-page sheet underneath).
 
 ## Agent control (Linux)
@@ -101,7 +115,8 @@ Commands: `demo <name>` (`home`, `editor`, `highlight`, `eraser`, `zoom`, `page2
 `dots`, `templates`, `empty`, `folder`, `plus`, `stress`, `flood`, `live`), `home`, `templates`,
 `new <blank|ruled|grid|dots>`, `open <index>`,
 `title <text>`, `page <n>`, `prev-page`, `next-page`, `add-page`,
-`tool <pen|highlighter|eraser>`, `color <i>`, `size <i>`, `zoom <f>`, `pan <x> <y>`, `undo`,
+`tool <pen|highlighter|eraser>`, `color <i>`, `size <i>`, `zoom <f>`, `pan <x> <y>`,
+`layout <single|vertical|horizontal>`, `gesture-pan <dx> <dy>`, `gesture-end`, `undo`,
 `redo`, `stroke x,y,p ...` (normalized page coordinates), `erase x,y`. `--save` persists the
 changed notebook, `--export-pdf` writes the annotated PDF into the folder, `--import-pdf FILE`
 copies a PDF into the folder, `--embed-pdf` embeds it in the note, and `--dump` prints the
@@ -115,9 +130,10 @@ vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
 
 ## Roadmap
 
-- **Next** — PDF text search with jump-to-page; share sheet on Android; lasso; text boxes;
-  rename/delete notebooks; partial-stroke eraser; PDF outlines; per-page tile reuse across page
-  switches; a low-res full-page ink sheet so pinch-zoom-out never shows un-cached ink margins.
+- **Next** — kinetic fling/inertia + velocity-aware prefetch; PDF text search with jump-to-page;
+  share sheet on Android; lasso; text boxes; rename/delete notebooks; partial-stroke eraser;
+  PDF outlines; per-page tile reuse across page switches; higher-res previews for non-active
+  pages on demand.
 - **Later** — true multiply-blended highlighters in-app; images, handwriting OCR, shapes, tape,
   audio, optional infinite canvas, scribble-to-fill shapes.
 

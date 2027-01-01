@@ -19,6 +19,7 @@ pub struct NotebookMeta {
     pub pdf: str = ""
     pub pdf_pages: u32 = 0u32
     pub pdf_embedded: bool = false
+    pub layout: u8 = 255u8
     pub file: str = ""
 }
 
@@ -64,6 +65,7 @@ pub fn meta_from_notebook(nb: Notebook) -> NotebookMeta {
         pdf: nb.pdf.clone()
         pdf_pages: nb.pdf_pages
         pdf_embedded: nb.pdf_embedded
+        layout: nb.layout
         file: nb.file.clone()
     }
 }
@@ -117,6 +119,7 @@ fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
         page_w: w
         page_h: h
         pdf_embedded: meta.pdf_embedded
+        layout: if meta.layout <= 2u8 { meta.layout } else { 255u8 }
     }
     .Some(move nb)
 }

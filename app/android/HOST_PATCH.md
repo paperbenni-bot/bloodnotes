@@ -80,9 +80,10 @@ files are not vendored.
 9. Host C string package names were updated from `io.github.paperbennibot.set` to
    `io.github.paperbennibot.bloodnotes`; the IME helper block is unused (no text fields yet)
    and left dormant.
-10. `host/image_store.h`: the activity's upload budget is 64 MiB (was 16 MiB) so a physical-
-    resolution PDF viewport texture plus icons plus up to 64 dry-ink tiles (256×256 RGBA each)
-    fit on high-density tablets.
+10. `host/image_store.h`: the activity's upload budget is 128 MiB (was 16 MiB upstream, 64 MiB
+    in earlier Bloodnotes builds) so a physical-resolution PDF viewport texture, continuous-page
+    PDF thumbnails and ink previews, and the visible grid of dry-ink tiles (256×256 RGBA, plus
+    temporary 128×128 pan previews) all fit on high-density tablets without rejected uploads.
 
 ## Java shims (`app/android/java/io/github/paperbennibot/bloodnotes/`)
 

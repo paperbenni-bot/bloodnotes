@@ -104,14 +104,27 @@ fn ensure_archive(handle: u64, mut s: bn.State, nb_id: u64, file: str) -> bool n
 
 /// Inflates the current page from the archive when the notebook was loaded lazily.
 fn ensure_page_loaded(handle: u64, mut app: App) needs { AndroidStorageHost } {
-    let .Some((ni, pi)) = app.state.page_slot() else { return }
+    let .Some((ni, _)) = app.state.page_slot() else { return }
     if app.state.screen != bn.SCREEN_EDITOR { return }
-    if app.state.doc.notebooks[ni].pages[pi].loaded { return }
+    let (lo, hi) = bn.visible_page_range(app.state, app.state.view_w, app.state.view_h)
     let nbid = app.state.doc.notebooks[ni].id
     let file = app.state.doc.notebooks[ni].file.clone()
-    if !ensure_archive(handle, mut app.state, nbid, file) { return }
-    if bn.page_from_archive(app.state.nb_archive.view_of(), pi) is .Some(page) {
-        app.state.doc.notebooks[ni].pages[pi] = move page
+    let total = app.state.doc.notebooks[ni].pages.len()
+    let any = false
+    let p = lo
+    while p <= hi && p < total {
+        if !app.state.doc.notebooks[ni].pages[p].loaded {
+            if !any && app.state.nb_archive_id != nbid {
+                if !ensure_archive(handle, mut app.state, nbid, file) { return }
+            }
+            if bn.page_from_archive(app.state.nb_archive.view_of(), p) is .Some(page) {
+                app.state.doc.notebooks[ni].pages[p] = move page
+                any = true
+            }
+        }
+        p += 1u64
+    }
+    if any {
         app.state.content_rev += 1u64
         app.surface.inner.window.invalidate()
     }
@@ -229,7 +242,8 @@ fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, b
     let dpr = if app.state.display_scale > 0.0 { app.state.display_scale } else { 1.0 }
     if app.state.pdf_sig_id == nb.id && app.state.pdf_sig_page == pi && app.state.pdf_sig_zoom == app.state.zoom
         && app.state.pdf_sig_pan_x == app.state.pan_x && app.state.pdf_sig_pan_y == app.state.pan_y
-        && app.state.pdf_sig_aw == aw && app.state.pdf_sig_ah == ah && app.state.pdf_sig_dpr == dpr {
+        && app.state.pdf_sig_aw == aw && app.state.pdf_sig_ah == ah && app.state.pdf_sig_dpr == dpr
+        && app.state.pdf_sig_layout == app.state.page_layout {
         return
     }
     let g = bn.editor_page_geom(app.state, aw, ah)
@@ -294,6 +308,7 @@ fn render_pdf_if_needed(handle: u64, mut app: App) needs { AndroidStorageHost, b
     app.state.pdf_sig_aw = aw
     app.state.pdf_sig_ah = ah
     app.state.pdf_sig_dpr = dpr
+    app.state.pdf_sig_layout = app.state.page_layout
     app.state.pdf_g0_scale = g.scale
     app.state.pdf_g0_x = g.x
     app.state.pdf_g0_y = g.y
@@ -340,6 +355,82 @@ fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpd
         bn.set_notice(mut s, "Exported $name")
     } else {
         bn.set_notice(mut s, "Could not write $name")
+    }
+}
+
+fn release_pdf_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+    while s.pdf_thumbs.len() > 0u64 {
+        let t = s.pdf_thumbs.pop() ?? break
+        if t.image != 0u32 { let _ = ui.WindowHost.release_image(host, t.image.to_u64()) }
+    }
+    s.pdf_thumbs.clear()
+    s.pdf_thumbs_nb = 0u64
+    s.pdf_thumbs_file = ""
+    s.pdf_thumbs_tick = 0u64
+}
+
+/// Full-page low-res previews of visible non-active PDF pages (continuous layout), bounded
+/// to six images and rendered once per page as it enters the viewport.
+fn prepare_pdf_thumbs(handle: u64, mut s: bn.State) needs { bnpdf.Pdfium, ui.WindowHost } {
+    if s.screen != bn.SCREEN_EDITOR || !bn.is_continuous_layout(s) {
+        if s.pdf_thumbs.len() > 0u64 || s.pdf_thumbs_nb != 0u64 { release_pdf_thumbs(mut s, handle) }
+        return
+    }
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let nb = s.doc.notebooks[ni]
+    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 || s.pdf_doc == 0u64 { return }
+    if s.pdf_doc_id != nb.id || s.pdf_doc_file != nb.pdf { return }
+    if s.pdf_thumbs_nb != nb.id || s.pdf_thumbs_file != nb.pdf {
+        release_pdf_thumbs(mut s, handle)
+        s.pdf_thumbs_nb = nb.id
+        s.pdf_thumbs_file = nb.pdf.clone()
+    }
+    s.pdf_thumbs_tick += 1u64
+    let tick = s.pdf_thumbs_tick
+    let (lo, hi) = bn.visible_page_range(s, s.view_w, s.view_h)
+    let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
+    let lsc = 800.0 / max_side
+    let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
+    let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
+    let p = lo
+    while p <= hi {
+        if p != pi && p < s.doc.notebooks[ni].pages.len() {
+            let found = false
+            for k in 0..s.pdf_thumbs.len() {
+                if s.pdf_thumbs[k].page_ix == p {
+                    s.pdf_thumbs[k].last_used = tick
+                    found = true
+                }
+            }
+            if !found {
+                while s.pdf_thumbs.len() >= 6u64 {
+                    let oldest: u64 = 0u64
+                    let oldest_tick = s.pdf_thumbs[0u64].last_used
+                    for k in 1..s.pdf_thumbs.len() {
+                        if s.pdf_thumbs[k].last_used < oldest_tick {
+                            oldest_tick = s.pdf_thumbs[k].last_used
+                            oldest = k
+                        }
+                    }
+                    let victim = s.pdf_thumbs.swap_remove(oldest) ?? bn.PdfThumb {}
+                    if victim.image != 0u32 { let _ = ui.WindowHost.release_image(handle, victim.image.to_u64()) }
+                }
+                let ph = if s.pdf_page != 0u64 && s.pdf_page_ix == p { s.pdf_page } else { bnpdf.load_page(s.pdf_doc, p.to_u32()) }
+                if ph != 0u64 {
+                    let buf = Vec.filled<u8>(lw.to_u64() * lh.to_u64() * 4u64, 0u8)
+                    let dst = buf.items.slice_mut(0u64, buf.len())
+                    let ok = bnpdf.render_loaded(ph, mut dst, lw, lh, 0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h)
+                    if ok {
+                        let raw = ui.WindowHost.image(handle, 0u64, buf, lw.to_u64(), lh.to_u64())
+                        if raw != 0u64 {
+                            s.pdf_thumbs.push(bn.PdfThumb { page_ix: p, image: raw.to_u32(), w: lw, h: lh, last_used: tick })
+                        }
+                    }
+                    if ph != s.pdf_page { bnpdf.close_page(ph) }
+                }
+            }
+        }
+        p += 1u64
     }
 }
 
@@ -412,7 +503,7 @@ pub fn blood_android_event(
             let dx = a.to_f32() / 16.0
             let dy = b.to_f32() / 16.0
             if app.state.gesture == bn.GESTURE_DRAW { return 0u32 }
-            if app.state.zoom <= 1.01 {
+            if app.state.zoom <= 1.01 && !bn.is_continuous_layout(app.state) {
                 app.state.gesture_accum_y += dy
                 if app.state.gesture_accum_y <= -100.0 {
                     bn.fire(mut app.state, bn.Msg.NextPage)
@@ -512,10 +603,17 @@ pub fn blood_android_event(
             }
         }
         ensure_page_loaded(handle, mut app)
-        bn.prepare_ink_cache(mut app.state, handle)
         render_pdf_if_needed(handle, mut app)
         if kind == ui.engine.EV_TICK {
+            // Prepare the tile grid once per frame, not per input sample: stylus/finger batches
+            // deliver several historical events before a single tick. Preview tiles created
+            // during panning upgrade within a small per-frame CPU budget; keep scheduling
+            // ticks until every visible tile is full resolution.
+            prepare_pdf_thumbs(handle, mut app.state)
+            bn.prepare_page_previews(mut app.state, handle)
+            bn.prepare_ink_cache(mut app.state, handle)
             ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
+            if app.state.tile_pending { app.dirty = true }
         }
         let dirty = app.dirty
         app.dirty = false

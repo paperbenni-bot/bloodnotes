@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.4.1"
+pub const APP_VERSION: str = "0.5.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -66,6 +66,30 @@ pub enum Msg {
     OpenPlusMenu
     ClosePlusMenu
     TogglePdfEmbed
+    CycleLayout
+    SetLayout(u8)
+    PressAt { page: u64, mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32 }
+}
+
+/// Full-page low-res PDF preview for a visible non-active page in continuous layout.
+@derive(Copy)
+pub struct PdfThumb {
+    pub page_ix: u64 = 0u64
+    pub image: u32 = 0u32
+    pub w: u32 = 0u32
+    pub h: u32 = 0u32
+    pub last_used: u64 = 0u64
+}
+
+/// Low-res full-page ink preview used under/for non-active pages in continuous layout.
+@derive(Copy)
+pub struct InkPagePrev {
+    pub page_ix: u64 = 0u64
+    pub rev: u64 = 0u64
+    pub image: u32 = 0u32
+    pub w: u32 = 0u32
+    pub h: u32 = 0u32
+    pub last_used: u64 = 0u64
 }
 
 pub struct State {
@@ -82,6 +106,11 @@ pub struct State {
     pub zoom: f32 = 1.0
     pub pan_x: f32 = 0.0
     pub pan_y: f32 = 0.0
+    /// Page layout: single centered page, continuous vertical strip, or horizontal strip.
+    pub page_layout: u8 = PAGE_LAYOUT_SINGLE
+    /// While true, opening a PDF picks vertical continuous automatically; an explicit layout
+    /// choice by the user turns this off for subsequent notebooks.
+    pub page_layout_auto: bool = true
     // --- live pointer / gesture state (runtime only) -------------------------
     pub pressure: f32 = 0.55
     pub tool_kind: u8 = 0u8
@@ -138,6 +167,7 @@ pub struct State {
     pub pdf_sig_aw: f32 = 0.0
     pub pdf_sig_ah: f32 = 0.0
     pub pdf_sig_dpr: f32 = 0.0
+    pub pdf_sig_layout: u8 = 255u8
     /// Camera geometry the cached PDF texture was rendered for (for live zoom transforms).
     pub pdf_g0_scale: f32 = 0.0
     pub pdf_g0_x: f32 = 0.0
@@ -155,6 +185,16 @@ pub struct State {
     pub pdf_lo_image: u32 = 0u32
     pub pdf_lo_id: u64 = 0u64
     pub pdf_lo_page: u64 = 0u64
+    /// Cached previews of visible non-active PDF pages in continuous layout.
+    pub pdf_thumbs: Vec<PdfThumb> = []
+    pub pdf_thumbs_nb: u64 = 0u64
+    pub pdf_thumbs_file: str = ""
+    pub pdf_thumbs_tick: u64 = 0u64
+    /// Per-page low-res ink previews for continuous layout (LRU 8).
+    pub ink_previews: Vec<InkPagePrev> = []
+    pub ink_previews_nb: u64 = 0u64
+    pub ink_previews_file: str = ""
+    pub ink_previews_tick: u64 = 0u64
     /// Two-finger gesture state: zoom gestures transform the cached texture; pan gestures
     /// re-render at reduced resolution and refresh at full resolution on release.
     pub zoom_gesture_active: bool = false
@@ -197,6 +237,9 @@ pub struct State {
     pub tile_cols: u64 = 0u64
     pub tile_rows: u64 = 0u64
     pub tile_page_w: f32 = 100.0
+    /// True while preview tiles are still being upgraded to full resolution (hosts keep
+    /// scheduling frames until this clears).
+    pub tile_pending: bool = false
 }
 
 pub fn State.new() -> State {

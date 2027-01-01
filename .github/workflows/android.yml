@@ -185,6 +185,17 @@ jobs:
           ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/pdfnotes" --exec "open 0; zoom 2.2" \
             --preview-pan "-180,130" --headless-render pan-gesture.png --frames 2
           test -s pan-gesture.png
+          # continuous page layouts (vertical stack / horizontal strip) and layout cycling
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/notes" --exec "open 0; layout vertical; pan 0,-100" \
+            --headless-render pages-vertical.png --frames 2
+          test -s pages-vertical.png
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/notes" --exec "open 0; layout horizontal; pan -100,0" \
+            --headless-render pages-horizontal.png --frames 2
+          test -s pages-horizontal.png
+          ./dist/bloodnotes-linux-x86_64 --folder "$RUNNER_TEMP/pdfnotes" --exec "open 0; zoom 8; pan 0,0" \
+            --exec-live "gesture-pan 9,-4.5; gesture-pan 9,-4.5; gesture-pan 9,-4.5; gesture-end; gesture-end" \
+            --headless-render pan-preview.png --frames 1
+          test -s pan-preview.png
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v7

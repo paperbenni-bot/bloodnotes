@@ -54,15 +54,27 @@ fn ensure_archive(mut s: bn.State, nb_id: u64, file: str, dir: str) -> bool need
 
 /// Inflates the current page from the v2 archive when the notebook was loaded lazily.
 fn ensure_page_loaded(mut s: bn.State, dir: str) needs { std.sys.Fs } {
-    let .Some((ni, pi)) = s.page_slot() else { return }
-    if s.screen != bn.SCREEN_EDITOR { return }
-    if s.doc.notebooks[ni].pages[pi].loaded { return }
+    if s.screen != bn.SCREEN_EDITOR || s.page_slot() is .None { return }
+    let (lo, hi) = bn.visible_page_range(s, s.view_w, s.view_h)
+    let .Some((ni, _)) = s.page_slot() else { return }
     let nbid = s.doc.notebooks[ni].id
     let file = s.doc.notebooks[ni].file.clone()
-    if !ensure_archive(mut s, nbid, file, dir) { return }
-    let .Some(page) = bn.page_from_archive(s.nb_archive.view_of(), pi) else { return }
-    s.doc.notebooks[ni].pages[pi] = move page
-    s.content_rev += 1u64
+    let total = s.doc.notebooks[ni].pages.len()
+    let any = false
+    let p = lo
+    while p <= hi && p < total {
+        if !s.doc.notebooks[ni].pages[p].loaded {
+            if !any {
+                if !ensure_archive(mut s, nbid, file, dir) { return }
+            }
+            if bn.page_from_archive(s.nb_archive.view_of(), p) is .Some(page) {
+                s.doc.notebooks[ni].pages[p] = move page
+                any = true
+            }
+        }
+        p += 1u64
+    }
+    if any { s.content_rev += 1u64 }
 }
 
 /// PDF bytes for the open notebook: the embedded archive entry or the linked sibling file.
@@ -140,6 +152,7 @@ fn load_folder(mut s: bn.State, dir: str, embed_new: bool) needs { std.sys.Fs, b
     bn.invalidate_ink_cache(mut s)
     s.pdf_sig_zoom = -1.0
     s.pdf_sig_dpr = 0.0
+    s.pdf_sig_layout = 255u8
 }
 
 /// Rewrites the notebook named by `s.save_id` as a v2 archive, preserving unloaded pages'
@@ -175,7 +188,8 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
     let dpr = if s.display_scale > 0.0 { s.display_scale } else { 1.0 }
     if s.pdf_sig_id == nb.id && s.pdf_sig_page == pi && s.pdf_sig_zoom == s.zoom
         && s.pdf_sig_pan_x == s.pan_x && s.pdf_sig_pan_y == s.pan_y
-        && s.pdf_sig_aw == aw && s.pdf_sig_ah == ah && s.pdf_sig_dpr == dpr {
+        && s.pdf_sig_aw == aw && s.pdf_sig_ah == ah && s.pdf_sig_dpr == dpr
+        && s.pdf_sig_layout == s.page_layout {
         return
     }
     let g = bn.editor_page_geom(s, aw, ah)
@@ -240,6 +254,7 @@ fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.Win
     s.pdf_sig_aw = aw
     s.pdf_sig_ah = ah
     s.pdf_sig_dpr = dpr
+    s.pdf_sig_layout = s.page_layout
     s.pdf_g0_scale = g.scale
     s.pdf_g0_x = g.x
     s.pdf_g0_y = g.y
@@ -321,6 +336,84 @@ fn pick_and_import_pdf(dir: str) needs { std.sys.Process, std.sys.Fs } {
     }
 }
 
+fn release_pdf_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+    while s.pdf_thumbs.len() > 0u64 {
+        let t = s.pdf_thumbs.pop() ?? break
+        if t.image != 0u32 { let _ = ui.WindowHost.release_image(host, t.image.to_u64()) }
+    }
+    s.pdf_thumbs.clear()
+    s.pdf_thumbs_nb = 0u64
+    s.pdf_thumbs_file = ""
+    s.pdf_thumbs_tick = 0u64
+}
+
+/// Renders small full-page previews of the visible non-active PDF pages in continuous layout.
+/// Emitted under the crisp active-page viewport texture so neighbouring pages are readable
+/// while scrolling; cached per document (LRU 6) and refreshed only when a page enters view.
+fn prepare_pdf_thumbs(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost } {
+    if s.screen != bn.SCREEN_EDITOR || !bn.is_continuous_layout(s) {
+        if s.pdf_thumbs.len() > 0u64 || s.pdf_thumbs_nb != 0u64 { release_pdf_thumbs(mut s, host) }
+        return
+    }
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let nb = s.doc.notebooks[ni]
+    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 || s.pdf_doc == 0u64 { return }
+    if s.pdf_doc_id != nb.id || s.pdf_doc_file != nb.pdf { return }
+    if s.pdf_thumbs_nb != nb.id || s.pdf_thumbs_file != nb.pdf {
+        release_pdf_thumbs(mut s, host)
+        s.pdf_thumbs_nb = nb.id
+        s.pdf_thumbs_file = nb.pdf.clone()
+    }
+    s.pdf_thumbs_tick += 1u64
+    let tick = s.pdf_thumbs_tick
+    let (lo, hi) = bn.visible_page_range(s, s.view_w, s.view_h)
+    let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
+    let lsc = 800.0 / max_side
+    let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
+    let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
+    let p = lo
+    while p <= hi {
+        if p != pi && p < s.doc.notebooks[ni].pages.len() {
+            let found = false
+            for k in 0..s.pdf_thumbs.len() {
+                if s.pdf_thumbs[k].page_ix == p {
+                    s.pdf_thumbs[k].last_used = tick
+                    found = true
+                }
+            }
+            if !found {
+                // LRU bound: at most 6 preview pages.
+                while s.pdf_thumbs.len() >= 6u64 {
+                    let oldest: u64 = 0u64
+                    let oldest_tick = s.pdf_thumbs[0u64].last_used
+                    for k in 1..s.pdf_thumbs.len() {
+                        if s.pdf_thumbs[k].last_used < oldest_tick {
+                            oldest_tick = s.pdf_thumbs[k].last_used
+                            oldest = k
+                        }
+                    }
+                    let victim = s.pdf_thumbs.swap_remove(oldest) ?? bn.PdfThumb {}
+                    if victim.image != 0u32 { let _ = ui.WindowHost.release_image(host, victim.image.to_u64()) }
+                }
+                let handle = if s.pdf_page != 0u64 && s.pdf_page_ix == p { s.pdf_page } else { bnpdf.load_page(s.pdf_doc, p.to_u32()) }
+                if handle != 0u64 {
+                    let buf = Vec.filled<u8>(lw.to_u64() * lh.to_u64() * 4u64, 0u8)
+                    let dst = buf.items.slice_mut(0u64, buf.len())
+                    let ok = bnpdf.render_loaded(handle, mut dst, lw, lh, 0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h)
+                    if ok {
+                        let raw = ui.WindowHost.image(host, 0u64, buf, lw.to_u64(), lh.to_u64())
+                        if raw != 0u64 {
+                            s.pdf_thumbs.push(bn.PdfThumb { page_ix: p, image: raw.to_u32(), w: lw, h: lh, last_used: tick })
+                        }
+                    }
+                    if handle != s.pdf_page { bnpdf.close_page(handle) }
+                }
+            }
+        }
+        p += 1u64
+    }
+}
+
 fn linux_on(
     mut s: bn.State,
     move msg: bn.Msg,
@@ -378,6 +471,8 @@ fn linux_on(
         }
     }
     render_pdf_if_needed(mut s, s.window_host)
+    prepare_pdf_thumbs(mut s, s.window_host)
+    bn.prepare_page_previews(mut s, s.window_host)
     bn.prepare_ink_cache(mut s, s.window_host)
     move out
 }
@@ -550,6 +645,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 }
             } else {
                 render_pdf_if_needed(mut state, host)
+                prepare_pdf_thumbs(mut state, host)
+                bn.prepare_page_previews(mut state, host)
                 bn.prepare_ink_cache(mut state, host)
                 if exec_live.len() > 0u64 {
                     // Agent/test hook: run each command as its own "event" and update the
@@ -560,6 +657,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                         if cmd.len() > 0u64 {
                             bn.run_script(mut state, cmd)
                             render_pdf_if_needed(mut state, host)
+                            prepare_pdf_thumbs(mut state, host)
+                            bn.prepare_page_previews(mut state, host)
                             bn.prepare_ink_cache(mut state, host)
                         }
                     }

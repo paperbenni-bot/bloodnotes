@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.4.1, arm64-v8a, Android 9+)** | [bloodnotes-0.4.1.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.4.1.apk) |
-| **Linux bundle (v0.4.1, x86_64)** | [bloodnotes-0.4.1-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.4.1-linux-x86_64.tar.gz) |
+| **Android APK (v0.5.0, arm64-v8a, Android 9+)** | [bloodnotes-0.5.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.5.0.apk) |
+| **Linux bundle (v0.5.0, x86_64)** | [bloodnotes-0.5.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.5.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,45 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.4.1-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.5.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.4.1 — high-zoom tile cache fix, full-page PDF gesture sheet, faster wet drawing.**
+> **Status: v0.5.0 — continuous PDF pages, high-zoom panning performance pass, preview tiles.**
+> - **Continuous pages:** PDF notebooks now open as a **vertical stack of pages** by default
+>   (scroll straight through the document instead of pressing arrows). The layout button in the
+>   page pill cycles **Single page → Vertical → Horizontal (side by side)** and the choice is
+>   saved per notebook (`layout` in `notebook.json`). The active page is whichever page is
+>   nearest the viewport centre after scroll settles; the crisp PDF viewport + ink tiles always
+>   follow it. Neighbouring PDF pages use cached 800 px previews and neighbouring ink uses cached
+>   512 px previews (LRU-bounded), so you can read and scroll through pages with annotations
+>   visible everywhere. Pressing a stylus/eraser on any visible page draws on that page directly
+>   (`PressAt`); Prev/Next/Add scroll to the target page, keeping the current zoom; pinch zoom
+>   stays anchored on the viewport centre; two-finger pan at fit zoom scrolls the strip instead
+>   of flipping pages.
+> - **High-zoom panning is much lighter:**
+>   - Pure pan gestures now bake missing tiles as **128 px previews immediately**, then upgrade
+>     them to 256 px within a **4 ms-per-frame CPU budget** (progressively over the next frames,
+>     so no frame stalls while scrolling). Flash/preview content is replaced by crisp tiles
+>     automatically; hosts keep scheduling ticks while upgrades are pending.
+>   - A **spatial index per page** (48 pt cells, flat linked lists, persistent across zoom
+>     changes, updated incrementally on new strokes) finds only strokes overlapping a tile
+>     instead of walking every stroke/point per pan event.
+>   - **Empty tiles are recognised and skipped** — no raster pass, no upload, no image slot.
+>   - **Rasterizer fast paths:** fully opaque pen core triangles overwrite pixels directly (no
+>     destination read/blend), constant-alpha triangles skip alpha interpolation.
+>   - **Android prepares tiles once per rendered frame (`EV_TICK`)** instead of once per
+>     historical stylus/finger sample, and skips grid bookkeeping during wet drawing; fast
+>     flicks no longer do tile work multiple times per frame.
+> - **Measured here (Linux headless, lavapipe, cold process including start-up):** dense
+>   PDF page with 10,000 strokes at 800% zoom, 40 pan increments: **0.69 s** with preview
+>   pipeline vs **1.54 s** when every pan bakes full tiles synchronously; 35-step continuous
+>   scroll across a 3-page PDF **0.39 s**; cold 10,000-stroke paper page 0.71 s, 88-tile
+>   1600×2560 @ 400% flood page 1.24 s.
+> - 30 pure-Blood host tests (continuous geometry/clamp/scroll, PDF default layout, PressAt
+>   drawing on a non-active page, per-page revisions, plus previous ink/archive tests).
+>
+> **v0.4.1 — high-zoom tile cache fix, full-page PDF gesture sheet, faster wet drawing.**
 > - **Fixed high-zoom flicker, missing rectangles and misplaced stroke fragments:** at 400% on
 >   high-resolution tablets the screen can show more than 64 tiles (e.g. 8×11 = 88 tiles on a
 >   1600×2560 physical viewport). The LRU cap evicted tiles still referenced by the current grid,
@@ -103,6 +137,8 @@ binary, so keep the folder together).
 <p align="center">
   <img src="screenshots/live.png" width="30%" alt="Live wet stroke with split head/tail and fading predicted tail">
   &nbsp;
+  <img src="screenshots/pages.png" width="30%" alt="Continuous PDF pages stacked vertically with neighbour previews and active-page ink">
+  &nbsp;
   <img src="screenshots/templates.png" width="23%" alt="Template picker: Blank, Ruled, Grid, Dots">
   &nbsp;
   <img src="screenshots/folder.png" width="23%" alt="First-run folder chooser explaining plain .bnote files and Syncthing">
@@ -113,10 +149,12 @@ binary, so keep the folder together).
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
 the APK (`--demo <state> --headless-render out.png --frames 2`).
 
-## What works in v0.4.1
+## What works in v0.5.0
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
-  state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation.
+  state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
+  Single / Vertical / Horizontal page layouts (PDFs default to vertical continuous; layout choice
+  persists per notebook).
 - **Vector ink.** Pen and highlighter strokes store sampled points with pressure; eraser removes
   whole strokes; 40-step undo/redo per page; zoom (50–3200%), pan (finger/mouse drag), fit reset.
   Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
@@ -186,34 +224,50 @@ WILL and Android stylus guidance point at the same set of techniques):
      highlighters-under-pen order everywhere else;
    - undo/redo/erase: visible tiles are marked stale and re-baked lazily when visible;
    - page or zoom change: old tiles are released and the visible grid is rebuilt.
-   Tiles are LRU-bounded (64), uploaded through `WindowHost.image`, and released when leaving
-   the editor.
-5. **Frames cost O(visible tiles), not O(vectors).** The editor draws a grid of tile images inside
+   The cache is sized to `visible_grid + 8` (never evicting tiles claimed by the current frame);
+   the spatial index for a page is kept across zoom changes and updated incrementally; blank
+   tiles skip raster/upload entirely.
+5. **Panning uses preview tiles + frame budget.** A pure pan starts baking missing tiles as
+   128 px previews immediately (16× fewer pixels than a full tile, uploaded in the same image
+   slot) and upgrades them to 256 px within a 4 ms per-frame CPU budget; the host keeps ticking
+   while previews remain (`tile_pending`). Android runs tile preparation once per rendered frame,
+   not per historical pointer sample. Pinch zoom keeps the old grid scaled for the gesture and
+   refreshes on settle, while the cached full-page PDF sheet and any available ink preview cover
+   exposed margins.
+6. **Frames cost O(visible tiles), not O(vectors).** The editor draws a grid of tile images inside
    a page-clipped box (positioning uses non-negative padding plus Start/End alignment, so zoomed/
-   panned pages can sit at negative offsets). While a pan/zoom gesture is active the host skips
-   tile rebuilding: the existing grid moves/scales with the camera for free, matching the cached
-   PDF texture trick, and refreshes on settle.
-6. **Lazy pages and PDFs.** `.bnote` v2 pages are independently compressed and inflated on
-   demand; PDFium document/page handles are cached; PDF pages render only the viewport and only
-   when the camera signature changes. Opening a page builds tiles only for what is on screen.
+   panned pages can sit at negative offsets). In continuous layouts, non-active visible pages
+   are drawn from LRU-bounded low-res previews (PDF thumbs 800 px, ink 512 px) so scrolling shows
+   readable pages with annotations while the active page gets the crisp viewport texture and
+   full-resolution tiles.
+7. **Lazy pages and PDFs.** `.bnote` v2 pages are independently compressed and inflated on
+   demand for all visible pages; PDFium document/page handles are cached; the active page renders
+   only the viewport and only when the camera signature (including layout) changes.
 
 **Measured on this Linux headless machine (lavapipe software Vulkan, 411×860@2x, cold process
 including start-up):**
 
-| State | Strokes / points | Time | GPU submit |
-|---|---|---|---|
-| `--demo home` (baseline start-up) | 0 | 0.29 s | ~4 ms |
-| `--demo stress` (tiled) | 2,500 / 30,000 | 0.46 s | ~4.5 ms |
-| `--demo flood` (tiled) | 10,000 / 120,000 | 0.66 s | ~4.4 ms |
-| `--demo flood --no-tiles` (old-style full vector mesh) | 10,000 / 120,000 | 3.04 s | 125 ms |
+| State | Strokes / points | Time |
+|---|---|---:|
+| `--demo home` (baseline start-up) | 0 | 0.28 s |
+| `--demo stress` (tiled) | 2,500 / 30,000 | 0.49 s |
+| `--demo flood` (tiled) | 10,000 / 120,000 | 0.71 s |
+| `--demo flood --size 800x1280 --exec "zoom 4"` (88 tiles) | 10,000 / 120,000 | 1.24 s |
+| `--demo flood` at zoom 8, 40 simulated pan increments with preview tiles | 10,000 / 120,000 | 0.72 s |
+| dense PDF page with 10,000 strokes, zoom 8, 40 pan increments (preview tiles) | 10,000 / 120,000 | 0.69 s |
+| same PDF, 40 pans forcing synchronous full-tile baking | 10,000 / 120,000 | 1.54 s |
+| continuous vertical scroll across a 3-page PDF (35 pan steps) | 3 PDF pages | 0.39 s |
+| `--demo flood --no-tiles` (old-style full vector mesh) | 10,000 / 120,000 | ~3.0 s |
 
 **Honest limits:** the ribbon tessellation runs on the CPU (one GPU triangle batch, not a
 geometry shader); highlighters use translucent source-over blending rather than true multiply
 blending because `pkg/ui` exposes no multiply blend mode (the exported PDF does use Multiply);
-during a pinch-zoom gesture the old ink tiles scale (slightly soft) and zooming far out can show
-un-cached ink margins until settle, while PDFs always show the full-page low-res sheet underneath
-(pure pan gestures refresh ink tiles incrementally); the tile cache is per open page (revisiting
-a dense page re-bakes visible tiles) and holds float RGBA buffers for the visible grid + 8 tiles;
+preview tiles are deliberately soft while panning and sharpen within a few frames after you
+stop; non-active pages in continuous layout show PDF at ≤800 px and ink at ≤512 px (the active
+page is always full-resolution tiles + physical-pixel PDF); the full-resolution tile cache is
+per open page (page switches start with previews and upgrade in the frame budget, revisiting a
+page rebuilds its tiles); during pinch zoom-out old ink tiles may still show un-cached margins
+in single-page layout if no valid ink preview exists; there is no kinetic fling/inertia yet;
 Android motion prediction is our own kinematic extrapolation rather than the AndroidX/system
 predictor; and the eraser is whole-stroke (stale tiles rebuild on release, not per-finger-move).
 
@@ -262,22 +316,24 @@ predictor; and the eraser is whole-stroke (stale tiles rebuild on release, not p
 Commands (`;` or newline separated): `demo <name>`, `home`, `templates`, `new <blank|ruled|grid|dots>`,
 `open <index>`, `title <text>`, `page <n>`, `prev-page`, `next-page`, `add-page`,
 `tool <pen|highlighter|eraser>`, `color <i>`, `size <0|1|2>`, `zoom <f>`, `pan <x> <y>`,
-`undo`, `redo`, `stroke x,y,p x,y,p ...` (normalized page coordinates + pressure), `erase <x,y>`.
+`layout <single|vertical|horizontal>`, `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`,
+`stroke x,y,p x,y,p ...` (normalized page coordinates + pressure), `erase <x,y>`.
 `--save` writes the changed notebook to the folder; `--export-pdf` writes the annotated PDF;
 `--dump` prints the in-memory document JSON without opening a window. `--import-pdf FILE` copies
 a PDF into the folder and creates its notebook on load; `--embed-pdf` embeds it in the archive.
 `--preview-zoom R` / `--preview-pan DX,DY` leave a gesture active for the final render;
-`--exec-live "cmds"` runs commands one-by-one after opening the window and refreshes the tile
-cache between them; `--no-tiles` forces the vector fallback renderer; `--size WxH` sets the
-logical viewport (e.g. `--size 800x1280` at 2× = 1600×2560 physical, which shows 88 tiles at
-400% zoom).
+`--exec-live "cmds"` runs commands one-by-one after opening the window and refreshes the tile,
+preview and PDF-thumb caches between them; `--no-tiles` forces the vector fallback renderer;
+`--size WxH` sets the logical viewport (e.g. `--size 800x1280` at 2× = 1600×2560 physical, which
+shows 88 tiles at 400% zoom). `gesture-pan`/`gesture-end` let agent scripts simulate a live pan
+gesture (preview tiles + catch-up) without a touch screen.
 
 ## Roadmap
 
-- **Next** — PDF text search (PDFium text API) with jump-to-page; share sheet on Android;
-  lasso selection; text boxes; notebook rename/delete; partial-stroke eraser; PDF outlines;
-  per-page tile cache reuse across page switches; tiled full-page PDF cache so long pans inside
-  one gesture never reveal unrendered margins.
+- **Next** — kinetic fling/inertia + velocity-aware tile prefetch; PDF text search (PDFium text
+  API) with jump-to-page; share sheet on Android; lasso selection; text boxes; notebook
+  rename/delete; partial-stroke eraser; PDF outlines; per-page tile cache reuse across page
+  switches; higher-resolution previews for non-active pages on demand.
 - **Later** — true multiply-blended highlighter rendering; images; handwriting OCR; shapes;
   tape; audio; optional infinite canvas; hand-drawn scribble-to-fill shapes.
 
@@ -285,12 +341,12 @@ logical viewport (e.g. `--size 800x1280` at 2× = 1600×2560 physical, which sho
 
 ```
 core/                 bncore — pure Blood model, ink engine, tile cache, UI, demos, agent
-  model.blood         Page/Stroke/Notebook/Doc, templates, JSON helpers, folder/PDF helpers
+  model.blood         Page/Stroke/Notebook/Doc, templates, JSON helpers, layout field
   archive.blood       v2 .bnote ZIP: metadata, lazy per-page compressed entries, embedded PDF
   ink.blood           Catmull-Rom variable-width ribbon tessellation, caps, AA fringe, live
                       split head/tail, CPU triangle rasterizer, tile RGBA8 encoder
   inkcache.blood      page-anchored 256 px dry-ink tiles, incremental append, LRU, visible grid
-  state.blood         State, Msg, versions, runtime flags (PDF camera signature, ink revisions)
+  state.blood         State, Msg, versions, runtime flags (PDF/thumbs/previews, ink revisions)
   update.blood        on(State, Msg, Cmds): drawing, erasing, undo/redo, pages, zoom/pan
   layout.blood        fit/zoom/pan geometry and pressure→width
   theme.blood         light paper-first colours and ink alphas
@@ -299,7 +355,7 @@ core/                 bncore — pure Blood model, ink engine, tile cache, UI, d
   demo.blood          seeded sample notes, stress/flood/live states
   agent.blood         text command language over the same state
   icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
-  core_tests.blood    26 host tests
+  core_tests.blood    30 host tests
 pdfkit/               bnpdf — PDFium bindings (FFI): render viewport → RGBA, export vector ink
   pdf.blood           FFI declarations, cached doc/page handles, render_loaded, export_doc
   shim/bn_pdf_shim.c  tiny C shim: in-memory FPDF_SaveAsCopy + Multiply blend helper
@@ -354,7 +410,7 @@ Needs Blood 0.0.28 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 26 tests
+blood test                                   # 30 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)
@@ -372,7 +428,7 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 Generating icons (only needed when changing the Lucide set):
 
 ```sh
-blood run gen_icons.main > core/icon_masks.blood
+cd tools/icons && blood run gen_icons.main > ../../core/icon_masks.blood
 ```
 
 ## Licence and credits

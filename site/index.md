@@ -20,8 +20,8 @@ hero:
 features:
   - title: Ink that stays vector
     details: Every stroke is a filled variable-width ribbon (Catmull-Rom centreline, pressure-driven width, round caps, anti-aliased fringe). Zoom from 50% to 3200% stays crisp, and long wet strokes only re-tessellate their tail while writing.
-  - title: PDFs, annotated and exported as vectors
-    details: Import a PDF (linked or embedded) and write on it; pages keep the PDF's aspect ratio and render from the vector source at physical display resolution. Export writes a copy of the original PDF with your ink added as real PDF paths, so text stays selectable.
+  - title: Continuous PDF pages, vertical or side by side
+    details: PDFs open as a vertical stack of pages — scroll straight through instead of tapping arrows. Cycle Single / Vertical / Horizontal from the page pill; the choice is saved per notebook. Neighbour pages show cached previews while the active page gets full-resolution PDF and ink tiles, and tapping any visible page draws right there.
   - title: Your folder, your files
     details: Each notebook is one .bnote ZIP archive in a folder you pick with Android's document picker or pass as --folder on Linux — metadata, one compressed entry per page (inflated only when shown), and optional embedded PDF. No database, no lock-in.
   - title: Sync with Syncthing
@@ -31,7 +31,7 @@ features:
   - title: A real notebook
     details: Blank, ruled, grid and dot templates, multiple pages, whole-stroke eraser, 40-step undo/redo, zoom and pan, and an in-app updater copied from the Set game.
   - title: Handles scribble-filled pages
-    details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke and bounded by an LRU. Frames blit a few tiles regardless of whether a page holds 10 vectors or 120,000.
+    details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke, indexed spatially and bounded to the visible grid + 8. Panning shows fast 128 px previews upgraded within a per-frame CPU budget; blank tiles are skipped; dense pages up to 100k+ points stay fluid.
   - title: Built in Blood, agent-friendly
     details: Model, ink state machine, screens, updater UI and a text command language are pure Blood. The Linux build renders states headlessly to PNG for agents and tests.
 ---
@@ -46,6 +46,7 @@ features:
   <figure style="margin:0"><img src="/screenshots/zoom.png" alt="Zoomed ink" style="border-radius:18px"><figcaption>160% zoom — strokes stay sharp</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/templates.png" alt="Templates" style="border-radius:18px"><figcaption>Template picker</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/highlight.png" alt="Highlighter" style="border-radius:18px"><figcaption>Highlighter palette</figcaption></figure>
+  <figure style="margin:0"><img src="/screenshots/pages.png" alt="Continuous PDF pages" style="border-radius:18px"><figcaption>Continuous vertical PDF pages — neighbour annotations via low-res preview, active page crisp</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/stress.png" alt="Stress demo" style="border-radius:18px"><figcaption>2,500 strokes on one page through the tiled ink cache</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/live.png" alt="Live wet stroke" style="border-radius:18px"><figcaption>Wet stroke: memoized head + live tail + fading predicted tip</figcaption></figure>
   <figure style="margin:0"><img src="/screenshots/folder.png" alt="Folder chooser" style="border-radius:18px"><figcaption>First-run folder chooser for Syncthing users</figcaption></figure>
@@ -61,7 +62,27 @@ features:
 
 ## Status
 
-v__VERSION__ fixes the high-zoom ink issues and the long-pan PDF margin gap:
+v__VERSION__ brings **continuous page layouts** and a **high-zoom panning performance pass**:
+
+- **Continuous pages:** PDF notebooks open as a vertical stack by default; the page-pill layout
+  button cycles Single / Vertical / Horizontal and persists per notebook. Scroll naturally
+  between pages: the page nearest the viewport centre becomes active and gets the crisp PDF
+  viewport + full-resolution ink tiles, while neighbouring pages show cached low-res PDF (800 px)
+  and ink (512 px) previews with annotations visible. Touching any visible page draws on it
+  directly; Prev/Next/Add scroll to the target page without resetting zoom; pinch-zoom stays
+  centred on the viewport.
+- **Panning speed:** pure pans bake missing tiles as 128 px previews immediately, then upgrade
+  them to 256 px inside a 4 ms/frame CPU budget; a per-page spatial index finds only strokes
+  overlapping a tile; blank tiles skip raster/upload; opaque pen cores overwrite without blending;
+  Android prepares tiles once per rendered frame instead of once per pointer sample.
+- **Measured here (Linux headless, lavapipe, cold):** dense PDF page with 10k strokes at 800%
+  zoom, 40 pan increments: **0.69 s** with previews vs **1.54 s** baking full tiles every pan;
+  35-step continuous scroll through a 3-page PDF **0.39 s**; 10k-stroke flood page 0.71 s; 88-tile
+  400% tablet view 1.24 s.
+- **Known limits:** preview tiles and non-active page previews are intentionally soft until the
+  active page/catch-up completes; there is no kinetic fling/inertia yet.
+
+v0.4.1 fixed the high-zoom ink issues and the long-pan PDF margin gap:
 
 - **High-zoom flicker / missing cells / misplaced stroke fragments fixed.** On a 1600×2560
   physical viewport at 400% the screen shows 88 tiles; the old 64-tile LRU cap evicted tiles the
@@ -98,7 +119,8 @@ versioned downloads — and replaces the stroke renderer:
   for the old vector-every-frame path.
 
 Limits we are upfront about: highlighter blending is translucent source-over rather than true
-multiply in-app (PDF export uses Multiply), tessellation is CPU-side into one GPU batch, tiles
-are cached per open page, and during a pinch-zoom-out old ink tiles can show un-cached margins
-until settle (PDFs show the full low-res sheet underneath). Next: PDF text search, share sheet,
+multiply in-app (PDF export uses Multiply), tessellation is CPU-side into one GPU batch, the
+full-resolution tile cache is per open page, non-active continuous pages use 800 px PDF / 512 px
+ink previews, and during a pinch-zoom-out old ink tiles can briefly show un-cached margins until
+settle. No kinetic fling yet. Next: inertia + velocity prefetch, PDF text search, share sheet,
 lasso, text boxes, notebook rename/delete — see the [guide](/guide).

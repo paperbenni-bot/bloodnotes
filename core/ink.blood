@@ -533,38 +533,102 @@ pub fn raster_tri(mut px: Vec<f32>, w: u64, h: u64, t: InkTri) {
     let g2 = c2.g
     let b2 = c2.b
     let a2 = c2.a
+    let opaque = a0 >= 0.999 && a1 >= 0.999 && a2 >= 0.999
+    let da = std.f32.abs(a0 - a1)
+    let db = std.f32.abs(a1 - a2)
+    let uniform = !opaque && da < 0.0005 && db < 0.0005 && a0 > 0.0005
     let y = iy0
-    while y < iy1 {
-        let py = y.to_f32() + 0.5
-        let px0 = ix0.to_f32() + 0.5
-        let w0 = (cx - bx) * (py - by) - (cy - by) * (px0 - bx)
-        let w1 = (ax - cx) * (py - cy) - (ay - cy) * (px0 - cx)
-        let w2 = (bx - ax) * (py - ay) - (by - ay) * (px0 - ax)
-        let x = ix0
-        while x < ix1 {
-            if w0 >= -0.00001 && w1 >= -0.00001 && w2 >= -0.00001 {
-                let l0 = w0 * inv_area
-                let l1 = w1 * inv_area
-                let l2 = w2 * inv_area
-                let sa = a0 * l0 + a1 * l1 + a2 * l2
-                if sa > 0.0005 {
-                    let sr = r0 * l0 + r1 * l1 + r2 * l2
-                    let sg = g0 * l0 + g1 * l1 + g2 * l2
-                    let sb = b0 * l0 + b1 * l1 + b2 * l2
+    if opaque {
+        // Pen core triangles are fully opaque: source-over is a plain overwrite. Skipping the
+        // destination read and blend is the single biggest tile-baking speed-up on dense pages.
+        while y < iy1 {
+            let py = y.to_f32() + 0.5
+            let px0 = ix0.to_f32() + 0.5
+            let w0 = (cx - bx) * (py - by) - (cy - by) * (px0 - bx)
+            let w1 = (ax - cx) * (py - cy) - (ay - cy) * (px0 - cx)
+            let w2 = (bx - ax) * (py - ay) - (by - ay) * (px0 - ax)
+            let x = ix0
+            while x < ix1 {
+                if w0 >= -0.00001 && w1 >= -0.00001 && w2 >= -0.00001 {
+                    let l0 = w0 * inv_area
+                    let l1 = w1 * inv_area
+                    let l2 = w2 * inv_area
                     let o = (y * w + x) * 4u64
-                    let k = 1.0 - sa
-                    px[o] = sr + px[o] * k
-                    px[o + 1u64] = sg + px[o + 1u64] * k
-                    px[o + 2u64] = sb + px[o + 2u64] * k
-                    px[o + 3u64] = sa + px[o + 3u64] * k
+                    px[o] = r0 * l0 + r1 * l1 + r2 * l2
+                    px[o + 1u64] = g0 * l0 + g1 * l1 + g2 * l2
+                    px[o + 2u64] = b0 * l0 + b1 * l1 + b2 * l2
+                    px[o + 3u64] = 1.0
                 }
+                w0 += e0_dx
+                w1 += e1_dx
+                w2 += e2_dx
+                x += 1u64
             }
-            w0 += e0_dx
-            w1 += e1_dx
-            w2 += e2_dx
-            x += 1u64
+            y += 1u64
         }
-        y += 1u64
+    } else if uniform {
+        // Constant-alpha triangles (highlighter cores, predicted tail segments): blend factor
+        // is the same for every pixel, so avoid interpolating alpha and recomputing 1-a.
+        let a = a0
+        let k = 1.0 - a
+        while y < iy1 {
+            let py = y.to_f32() + 0.5
+            let px0 = ix0.to_f32() + 0.5
+            let w0 = (cx - bx) * (py - by) - (cy - by) * (px0 - bx)
+            let w1 = (ax - cx) * (py - cy) - (ay - cy) * (px0 - cx)
+            let w2 = (bx - ax) * (py - ay) - (by - ay) * (px0 - ax)
+            let x = ix0
+            while x < ix1 {
+                if w0 >= -0.00001 && w1 >= -0.00001 && w2 >= -0.00001 {
+                    let l0 = w0 * inv_area
+                    let l1 = w1 * inv_area
+                    let l2 = w2 * inv_area
+                    let o = (y * w + x) * 4u64
+                    px[o] = r0 * l0 + r1 * l1 + r2 * l2 + px[o] * k
+                    px[o + 1u64] = g0 * l0 + g1 * l1 + g2 * l2 + px[o + 1u64] * k
+                    px[o + 2u64] = b0 * l0 + b1 * l1 + b2 * l2 + px[o + 2u64] * k
+                    px[o + 3u64] = a + px[o + 3u64] * k
+                }
+                w0 += e0_dx
+                w1 += e1_dx
+                w2 += e2_dx
+                x += 1u64
+            }
+            y += 1u64
+        }
+    } else {
+        while y < iy1 {
+            let py = y.to_f32() + 0.5
+            let px0 = ix0.to_f32() + 0.5
+            let w0 = (cx - bx) * (py - by) - (cy - by) * (px0 - bx)
+            let w1 = (ax - cx) * (py - cy) - (ay - cy) * (px0 - cx)
+            let w2 = (bx - ax) * (py - ay) - (by - ay) * (px0 - ax)
+            let x = ix0
+            while x < ix1 {
+                if w0 >= -0.00001 && w1 >= -0.00001 && w2 >= -0.00001 {
+                    let l0 = w0 * inv_area
+                    let l1 = w1 * inv_area
+                    let l2 = w2 * inv_area
+                    let sa = a0 * l0 + a1 * l1 + a2 * l2
+                    if sa > 0.0005 {
+                        let sr = r0 * l0 + r1 * l1 + r2 * l2
+                        let sg = g0 * l0 + g1 * l1 + g2 * l2
+                        let sb = b0 * l0 + b1 * l1 + b2 * l2
+                        let o = (y * w + x) * 4u64
+                        let k = 1.0 - sa
+                        px[o] = sr + px[o] * k
+                        px[o + 1u64] = sg + px[o + 1u64] * k
+                        px[o + 2u64] = sb + px[o + 2u64] * k
+                        px[o + 3u64] = sa + px[o + 3u64] * k
+                    }
+                }
+                w0 += e0_dx
+                w1 += e1_dx
+                w2 += e2_dx
+                x += 1u64
+            }
+            y += 1u64
+        }
     }
 }
 

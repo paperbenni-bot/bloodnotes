@@ -179,6 +179,8 @@ pub fn reset_doc_state(mut s: State) {
     s.zoom = 1.0
     s.pan_x = 0.0
     s.pan_y = 0.0
+    s.page_layout = PAGE_LAYOUT_SINGLE
+    s.page_layout_auto = true
     s.pressure = 0.55
     s.tool_kind = TOOLKIND_UNKNOWN
     s.gesture = GESTURE_NONE
@@ -202,6 +204,7 @@ pub fn reset_doc_state(mut s: State) {
     s.pdf_sig_page = 0u64
     s.pdf_sig_zoom = -1.0
     s.pdf_sig_dpr = 0.0
+    s.pdf_sig_layout = 255u8
     s.pdf_g0_scale = 0.0
     s.pdf_g0_x = 0.0
     s.pdf_g0_y = 0.0
@@ -214,6 +217,14 @@ pub fn reset_doc_state(mut s: State) {
     s.pdf_lo_image = 0u32
     s.pdf_lo_id = 0u64
     s.pdf_lo_page = 0u64
+    s.pdf_thumbs.clear()
+    s.pdf_thumbs_nb = 0u64
+    s.pdf_thumbs_file = ""
+    s.pdf_thumbs_tick = 0u64
+    s.ink_previews.clear()
+    s.ink_previews_nb = 0u64
+    s.ink_previews_file = ""
+    s.ink_previews_tick = 0u64
     s.zoom_gesture_active = false
     s.pan_gesture_active = false
     s.gesture_accum_y = 0.0

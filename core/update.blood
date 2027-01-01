@@ -89,6 +89,7 @@ fn erase_at(mut s: State, x: f32, y: f32) {
     s.doc.notebooks[ni].pages[pi].strokes = move kept
     s.doc.notebooks[ni].pages[pi].loaded = true
     note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink_rev
     mark_dirty(mut s)
 }
 
@@ -127,6 +128,7 @@ fn finish_stroke(mut s: State) {
     s.doc.notebooks[ni].pages[pi].loaded = true
     s.current = Stroke {}
     note_ink_append(mut s, tool, bb)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink_rev
     mark_dirty(mut s)
 }
 
@@ -137,6 +139,7 @@ fn undo_redo_ready(s: State) -> bool {
 pub fn create_notebook(mut s: State, template: u8) {
     let t = std.num.min<u64>(template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
     let id = add_notebook(mut s.doc, t, std.perf.now_ns())
+    if s.page_layout_auto { s.page_layout = PAGE_LAYOUT_SINGLE }
     s.open_id = id
     s.page_ix = 0u64
     s.doc.last_open = id
@@ -148,7 +151,14 @@ pub fn create_notebook(mut s: State, template: u8) {
 }
 
 pub fn open_notebook(mut s: State, id: u64) {
-    if notebook_index(s.doc, id) is .Some(_) {
+    if notebook_index(s.doc, id) is .Some(ni) {
+        let nb = s.doc.notebooks[ni]
+        if nb.layout <= 2u8 {
+            s.page_layout = nb.layout
+        } else if s.page_layout_auto {
+            // PDFs open as a continuous vertical stack by default; paper notes stay single.
+            s.page_layout = if nb.pdf_pages > 0u32 { PAGE_LAYOUT_VERTICAL } else { PAGE_LAYOUT_SINGLE }
+        }
         s.open_id = id
         s.page_ix = 0u64
         s.doc.last_open = id
@@ -219,20 +229,37 @@ pub fn gesture_zoom(mut s: State, ratio: f32) {
     let old = s.zoom
     let z = std.num.clamp<f32>(old * ratio, ZOOM_MIN, ZOOM_MAX)
     let r = z / old
-    s.zoom = z
-    s.pan_x *= r
-    s.pan_y *= r
-    if z <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+    if is_continuous_layout(s) {
+        // Keep the viewport-centre strip point fixed: cross-axis is centred so it scales with
+        // r; main-axis is anchored at PAGE_MARGIN so it gets the centre-offset correction.
+        if s.page_layout == PAGE_LAYOUT_HORIZONTAL {
+            let off = canvas_area_w(s) * 0.5 - PAGE_MARGIN
+            s.pan_y *= r
+            s.pan_x = s.pan_x * r + off * (1.0 - r)
+        } else {
+            let off = canvas_area_h(s) * 0.5 - PAGE_MARGIN
+            s.pan_x *= r
+            s.pan_y = s.pan_y * r + off * (1.0 - r)
+        }
+        s.zoom = z
+        clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    } else {
+        s.zoom = z
+        s.pan_x *= r
+        s.pan_y *= r
+        if z <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+    }
 }
 
 /// Called when a two-finger gesture finishes: clamps the pan and asks hosts to refresh the
 /// PDF view at full resolution for the settled camera.
 pub fn end_gesture(mut s: State) {
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
-    if s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
+    if !is_continuous_layout(s) && s.zoom <= 1.0 { s.pan_x = 0.0; s.pan_y = 0.0 }
     s.zoom_gesture_active = false
     s.pan_gesture_active = false
     s.gesture_accum_y = 0.0
+    sync_active_page(mut s)
 }
 
 /// Two-finger drag pans the zoomed page by a screen-point delta.
@@ -242,6 +269,36 @@ pub fn gesture_pan(mut s: State, dx: f32, dy: f32) {
     s.pan_x += dx
     s.pan_y += dy
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+}
+
+/// Shared press handling for Msg.Press and Msg.PressAt.
+fn start_press(mut s: State, mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32) {
+    s.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
+    if mode == GESTURE_PAN {
+        s.gesture = GESTURE_PAN
+        s.pan_gesture_active = true
+        s.pan_last_x = x
+        s.pan_last_y = y
+        s.gesture_accum_y = 0.0
+        return
+    }
+    if s.page_slot() is .None { return }
+    if mode == GESTURE_DRAW {
+        snapshot_page(mut s)
+        s.gesture = GESTURE_DRAW
+        s.current = Stroke {
+            tool: s.tool
+            color: s.current_tool_color()
+            size: s.tool_size()
+            points: [Pt { x, y, p: s.pressure }]
+        }
+    } else if mode == GESTURE_ERASE {
+        snapshot_page(mut s)
+        s.gesture = GESTURE_ERASE
+        erase_at(mut s, x, y)
+    }
+    let _ = w
+    let _ = h
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -286,6 +343,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.doc.notebooks[ni].pages[pi] = move prev
             s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
             note_ink_structural(mut s)
+            s.doc.notebooks[ni].pages[pi].rev = s.ink_rev
             mark_dirty(mut s)
         }
         .Redo => {
@@ -299,6 +357,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.doc.notebooks[ni].pages[pi] = move next
             s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
             note_ink_structural(mut s)
+            s.doc.notebooks[ni].pages[pi].rev = s.ink_rev
             mark_dirty(mut s)
         }
         .ZoomIn => {
@@ -312,12 +371,27 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .ZoomReset => {
-            if s.gesture == GESTURE_NONE { reset_view(mut s) }
+            if s.gesture == GESTURE_NONE {
+                s.zoom = 1.0
+                if is_continuous_layout(s) {
+                    let (px, py) = scroll_pan_for_page(s, s.page_ix, canvas_area_w(s), canvas_area_h(s))
+                    s.pan_x = px
+                    s.pan_y = py
+                    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+                } else {
+                    s.pan_x = 0.0
+                    s.pan_y = 0.0
+                }
+            }
         }
         .PrevPage => {
             if s.gesture == GESTURE_NONE && s.page_ix > 0u64 {
-                s.page_ix -= 1u64
-                reset_view(mut s)
+                if is_continuous_layout(s) {
+                    scroll_to_page(mut s, s.page_ix - 1u64)
+                } else {
+                    s.page_ix -= 1u64
+                    reset_view(mut s)
+                }
                 reset_history(mut s)
             }
         }
@@ -325,8 +399,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.gesture == GESTURE_NONE {
                 if s.page_slot() is .Some((ni, _)) {
                     if s.page_ix + 1u64 < s.doc.notebooks[ni].pages.len() {
-                        s.page_ix += 1u64
-                        reset_view(mut s)
+                        if is_continuous_layout(s) {
+                            scroll_to_page(mut s, s.page_ix + 1u64)
+                        } else {
+                            s.page_ix += 1u64
+                            reset_view(mut s)
+                        }
                         reset_history(mut s)
                     }
                 }
@@ -336,40 +414,31 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if s.gesture == GESTURE_NONE {
                 if s.page_slot() is .Some((ni, pi)) {
                     let at = add_page(mut s.doc.notebooks[ni], pi, std.perf.now_ns())
-                    s.page_ix = at
-                    reset_view(mut s)
+                    if is_continuous_layout(s) {
+                        scroll_to_page(mut s, at)
+                    } else {
+                        s.page_ix = at
+                        reset_view(mut s)
+                    }
                     reset_history(mut s)
                     mark_dirty(mut s)
                 }
             }
         }
         .Press { mode, x, y, p, w, h } => {
-            s.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
-            if mode == GESTURE_PAN {
-                s.gesture = GESTURE_PAN
-                s.pan_gesture_active = true
-                s.pan_last_x = x
-                s.pan_last_y = y
-                s.gesture_accum_y = 0.0
-                return move cmds
-            }
-            if s.page_slot() is .None { return move cmds }
-            if mode == GESTURE_DRAW {
-                snapshot_page(mut s)
-                s.gesture = GESTURE_DRAW
-                s.current = Stroke {
-                    tool: s.tool
-                    color: s.current_tool_color()
-                    size: s.tool_size()
-                    points: [Pt { x, y, p: s.pressure }]
+            start_press(mut s, mode, x, y, p, w, h)
+        }
+        .PressAt { page, mode, x, y, p, w, h } => {
+            // Touch-down on another visible page in continuous layout: make that page active
+            // and start drawing/erasing there in the same gesture.
+            let n = layout_page_count(s)
+            if page < n && page != s.page_ix {
+                if s.gesture == GESTURE_NONE {
+                    s.page_ix = page
+                    reset_history(mut s)
                 }
-            } else if mode == GESTURE_ERASE {
-                snapshot_page(mut s)
-                s.gesture = GESTURE_ERASE
-                erase_at(mut s, x, y)
             }
-            let _ = w
-            let _ = h
+            start_press(mut s, mode, x, y, p, w, h)
         }
         .Move { x, y, p, w, h } => {
             if s.gesture == GESTURE_DRAW {
@@ -395,6 +464,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 }
             } else if s.gesture == GESTURE_PAN {
                 s.pan_gesture_active = false
+                sync_active_page(mut s)
             }
             s.gesture = GESTURE_NONE
         }
@@ -408,8 +478,37 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.pending_page = Page {}
             } else if s.gesture == GESTURE_PAN {
                 s.pan_gesture_active = false
+                sync_active_page(mut s)
             }
             s.gesture = GESTURE_NONE
+        }
+        .SetLayout(layout) => {
+            if s.gesture == GESTURE_NONE {
+                let l = std.num.min<u64>(layout.to_u64(), 2u64).to_u8()
+                s.page_layout = l
+                s.page_layout_auto = false
+                if s.page_slot() is .Some((ni, _)) {
+                    s.doc.notebooks[ni].layout = l
+                    mark_dirty(mut s)
+                }
+                if is_continuous_layout(s) {
+                    let (px, py) = scroll_pan_for_page(s, s.page_ix, canvas_area_w(s), canvas_area_h(s))
+                    s.pan_x = px
+                    s.pan_y = py
+                } else {
+                    s.pan_x = 0.0
+                    s.pan_y = 0.0
+                }
+                clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+            }
+        }
+        .CycleLayout => {
+            if s.gesture == GESTURE_NONE {
+                let next = if s.page_layout == PAGE_LAYOUT_SINGLE { PAGE_LAYOUT_VERTICAL }
+                    else if s.page_layout == PAGE_LAYOUT_VERTICAL { PAGE_LAYOUT_HORIZONTAL }
+                    else { PAGE_LAYOUT_SINGLE }
+                let _ = on(mut s, Msg.SetLayout(next), ui.Cmds.new<Msg>())
+            }
         }
         .DismissUpdate => {
             s.update_stage = UPDATE_NONE

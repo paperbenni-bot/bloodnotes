@@ -726,6 +726,11 @@ fn page_pill(mut v: ui.View<Msg>, s: State, total: u64) {
         pill_button(mut v, s, "next", ICON_CHEVRON_RIGHT, s.page_ix + 1u64 < total, Msg.NextPage)
         vdivider(mut v, "sep", 18.0)
         pill_button(mut v, s, "add", ICON_PLUS, true, Msg.AddPage)
+        vdivider(mut v, "sep2", 18.0)
+        let lay_icon = if s.page_layout == PAGE_LAYOUT_VERTICAL { ICON_ROWS }
+            else if s.page_layout == PAGE_LAYOUT_HORIZONTAL { ICON_COLUMNS }
+            else { ICON_SINGLE_PAGE }
+        pill_button(mut v, s, "layout", lay_icon, true, Msg.CycleLayout)
     }
 }
 
@@ -884,6 +889,35 @@ fn ink_stamp(s: State, nb: Notebook, pi: u64, g: PageGeom, area_w: f32, area_h: 
     h
 }
 
+fn pdf_thumb_image(s: State, pi: u64) -> u32 {
+    for i in 0..s.pdf_thumbs.len() {
+        if s.pdf_thumbs[i].page_ix == pi && s.pdf_thumbs[i].image != 0u32 { return s.pdf_thumbs[i].image }
+    }
+    0u32
+}
+
+/// Positions a page-sized clipped child at arbitrary stage coordinates (including negative
+/// offsets) using only non-negative padding and Start/End alignment.
+fn page_box(mut v: ui.View<Msg>, key: str, g: PageGeom, area_w: f32, area_h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let visible = g.x + g.w > 0.0 && g.x < area_w && g.y + g.h > 0.0 && g.y < area_h
+    if !visible { return }
+    let outer_w = if g.x >= 0.0 { area_w } else { std.num.max<f32>(1.0, g.w + g.x) }
+    let outer_h = if g.y >= 0.0 { area_h } else { std.num.max<f32>(1.0, g.h + g.y) }
+    let x_align = if g.x >= 0.0 { ui.Align.Start } else { ui.Align.End }
+    let y_just = if g.y >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
+    let wrap_pad = ui.Insets {
+        left: std.num.max<f32>(g.x, 0.0), top: std.num.max<f32>(g.y, 0.0), right: 0.0, bottom: 0.0
+    }
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.col(key, ui.Box {
+        w: .Fixed(outer_w), h: .Fixed(outer_h), align: x_align, justify: y_just, pad: wrap_pad
+    }) { mut v =>
+        v.stack("clip", ui.Box { w: .Fixed(g.w), h: .Fixed(g.h), style: clip_st }) { mut v =>
+            body(mut v)
+        }
+    }
+}
+
 fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let vp = v.vp()
     let area_w = std.num.max<f32>(1.0, vp.w)
@@ -895,6 +929,9 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let page_pi: u64 = 0u64
     let stamp: u64 = 0u64
     let pdf_on = s.pdf_active()
+    let continuous = is_continuous_layout(s)
+    let vlo = page_pi
+    let vhi = page_pi
     if s.page_slot() is .Some((ni, pi)) {
         has_page = true
         page_ni = ni
@@ -902,6 +939,9 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         let nb = s.doc.notebooks[ni]
         total = nb.pages.len()
         stamp = ink_stamp(s, nb, pi, g, area_w, area_h, pdf_on)
+        let (lo, hi) = visible_page_range(s, area_w, area_h)
+        vlo = lo
+        vhi = hi
     }
     let xf = ink_xform(s, g)
     let drawing_now = s.gesture == GESTURE_DRAW && s.current.points.len() > 0u64
@@ -935,6 +975,49 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let py = if transforming { ty - by } else { 0.0 }
     v.stack("editor_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(col_desk()) }) }) { mut v =>
         v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: stage_bg }) { mut v =>
+            // Paper sheets (or low-res PDF thumbnails for neighbouring pages) for every visible
+            // page in the continuous strip. Each page is memoized separately by index.
+            if has_page {
+                let nb0 = s.doc.notebooks[page_ni]
+                if nb0.pdf_pages == 0u32 {
+                    let pi = vlo
+                    while pi <= vhi {
+                        let pg = if continuous { continuous_page_geom(s, pi, area_w, area_h) } else { g }
+                        let pstamp = ink_stamp(s, nb0, pi, pg, area_w, area_h, false)
+                        if v.begin_memo("paper_$pi", pstamp) is .Some(memo_g) {
+                            let tsegs: Vec<Seg> = []
+                            template_segs(mut tsegs, nb0.template, pg, col_page_line(), col_page_dot(), 1.0, nb0.page_w, nb0.page_h)
+                            let tpl_n = tsegs.len()
+                            let tpl_chunks = std.num.max<u64>(1u64, (tpl_n + MAX_SEG - 1u64) / MAX_SEG)
+                            v.col("paper_page_$pi", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                                for kc in 0..tpl_chunks {
+                                    let from = kc * MAX_SEG
+                                    let to = std.num.min<u64>(from + MAX_SEG, tpl_n)
+                                    v.canvas_static("tpl_$kc", ui.Size { w: area_w, h: area_h }) { mut c =>
+                                        paint_template(mut c, pg, tsegs, from, to, kc == 0u64)
+                                    }
+                                }
+                            }
+                            v.end_memo(move memo_g)
+                        }
+                        pi += 1u64
+                    }
+                } else if continuous {
+                    let pi = vlo
+                    while pi <= vhi {
+                        if pi != page_pi {
+                            let raw = pdf_thumb_image(s, pi)
+                            if raw != 0u32 {
+                                let pg = continuous_page_geom(s, pi, area_w, area_h)
+                                page_box(mut v, "pdf_thumb_$pi", pg, area_w, area_h) { mut v =>
+                                    v.image("img", ui.Size { w: pg.w, h: pg.h }, ui.ImageId { raw })
+                                }
+                            }
+                        }
+                        pi += 1u64
+                    }
+                }
+            }
             // Full-page low-resolution PDF sheet under the transformed viewport texture:
             // at gesture start it matches the cached viewport exactly; margins exposed by a
             // long pan or a zoom-out show this complete sheet instead of blank desk.
@@ -975,22 +1058,32 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             if has_page {
                 let nb = s.doc.notebooks[page_ni]
                 let page = nb.pages[page_pi]
-                // Paper/template layer sits below either ink path (tiles are transparent).
-                if !pdf_on && v.begin_memo("page_paper", stamp) is .Some(memo_g) {
-                    v.col("under", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
-                        let tsegs: Vec<Seg> = []
-                        template_segs(mut tsegs, nb.template, g, col_page_line(), col_page_dot(), 1.0, nb.page_w, nb.page_h)
-                        let tpl_n = tsegs.len()
-                        let tpl_chunks = std.num.max<u64>(1u64, (tpl_n + MAX_SEG - 1u64) / MAX_SEG)
-                        for kc in 0..tpl_chunks {
-                            let from = kc * MAX_SEG
-                            let to = std.num.min<u64>(from + MAX_SEG, tpl_n)
-                            v.canvas_static("tpl_$kc", ui.Size { w: area_w, h: area_h }) { mut c =>
-                                paint_template(mut c, g, tsegs, from, to, kc == 0u64)
+                // Low-res ink previews: neighbours in the continuous strip, and the active
+                // page underneath its crisp tiles during pan/zoom gestures so exposed margins
+                // show ink immediately instead of blank desk.
+                if continuous {
+                    let pi = vlo
+                    while pi <= vhi {
+                        if pi != page_pi && pi < nb.pages.len() {
+                            let prev_rev = nb.pages[pi].rev
+                            let raw = ink_preview_image(s, pi, prev_rev)
+                            if raw != 0u32 {
+                                let pg = continuous_page_geom(s, pi, area_w, area_h)
+                                page_box(mut v, "ink_prev_$pi", pg, area_w, area_h) { mut v =>
+                                    v.image("img", ui.Size { w: pg.w, h: pg.h }, ui.ImageId { raw })
+                                }
                             }
                         }
+                        pi += 1u64
                     }
-                    v.end_memo(move memo_g)
+                }
+                if transforming {
+                    let araw = ink_preview_image(s, page_pi, page.rev)
+                    if araw != 0u32 {
+                        page_box(mut v, "ink_prev_active", g, area_w, area_h) { mut v =>
+                            v.image("img", ui.Size { w: g.w, h: g.h }, ui.ImageId { raw: araw })
+                        }
+                    }
                 }
                 let tiles_ok = s.tile_active && s.tile_rows > 0u64 && s.tile_cols > 0u64
                     && s.tile_images.len() == s.tile_rows * s.tile_cols
@@ -1091,35 +1184,51 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         v.on_input(|move ev| -> ui.Reply<Msg> {
             let area_w2 = ev.rect.w
             let area_h2 = ev.rect.h
+            let avail_h2 = canvas_area_h(s)
             let g2 = editor_page_geom(s, area_w2, area_h2)
             let (pw2, ph2) = s.page_size()
+            let continuous_now = is_continuous_layout(s)
             match ev.kind {
                 ui.InputKind.Down { button, clicks: _ } => {
                     if button != ui.Button.Left { return .Pass }
                     if s.tool_kind == TOOLKIND_FINGER {
-                        return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, w: area_w2, h: area_h2 })
+                        return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, w: area_w2, h: avail_h2 })
                     }
                     let eraser = s.tool == TOOL_ERASER || s.tool_kind == TOOLKIND_ERASER
+                    let mode = if eraser { GESTURE_ERASE } else { GESTURE_DRAW }
+                    if continuous_now {
+                        // A stylus/eraser touch picks the page under the pointer, so writing on
+                        // any visible page of the vertical/horizontal strip just works.
+                        if page_at_screen(s, ev.x, ev.y, area_w2, area_h2) is .Some((hit, pxp, pyp)) {
+                            let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
+                            let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
+                            if hit != s.page_ix {
+                                return .Send(Msg.PressAt { page: hit, mode, x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2 })
+                            }
+                            return .Send(Msg.Press { mode, x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2 })
+                        }
+                        return .Pass
+                    }
                     let (pxp, pyp) = screen_to_page(g2, ev.x, ev.y)
                     let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
                     let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
                     .Send(Msg.Press {
-                        mode: if eraser { GESTURE_ERASE } else { GESTURE_DRAW }
+                        mode
                         x: cx
                         y: cy
                         p: s.pressure
                         w: area_w2
-                        h: area_h2
+                        h: avail_h2
                     })
                 }
                 ui.InputKind.Move => {
                     if s.gesture == GESTURE_PAN {
-                        .Send(Msg.Move { x: ev.x, y: ev.y, p: s.pressure, w: area_w2, h: area_h2 })
+                        .Send(Msg.Move { x: ev.x, y: ev.y, p: s.pressure, w: area_w2, h: avail_h2 })
                     } else {
                         let (pxp, pyp) = screen_to_page(g2, ev.x, ev.y)
                         let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
                         let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
-                        .Send(Msg.Move { x: cx, y: cy, p: s.pressure, w: area_w2, h: area_h2 })
+                        .Send(Msg.Move { x: cx, y: cy, p: s.pressure, w: area_w2, h: avail_h2 })
                     }
                 }
                 ui.InputKind.Up { button: _ } => .Send(Msg.Release),

@@ -41,6 +41,8 @@ pub struct Page {
     pub strokes: Vec<Stroke> = []
     /// False for placeholder pages of a lazy-loaded v2 archive (strokes read on demand).
     pub loaded: bool = true
+    /// Runtime-only content revision for low-res page-preview caches (never serialized).
+    pub rev: u64 = 0u64
 }
 
 /// Page payload stored as its own compressed archive entry.
@@ -68,6 +70,8 @@ pub struct Notebook {
     pub page_h: f32 = 842.0
     /// True when the PDF bytes are stored inside the `.bnote` archive instead of linked.
     pub pdf_embedded: bool = false
+    /// Persisted page layout choice (0 single, 1 vertical, 2 horizontal; 255 = auto default).
+    pub layout: u8 = 255u8
 }
 
 @derive(std.Json)
