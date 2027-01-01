@@ -111,6 +111,51 @@ fn sel_stroke_poly(st: Stroke, poly: [Pt]) -> bool {
     false
 }
 
+fn sel_text_rect(tb: TextBox, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    let b = text_box_aabb(tb)
+    b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1
+}
+
+fn sel_text_poly(tb: TextBox, poly: [Pt]) -> bool {
+    let cs = text_box_corners(tb)
+    for i in 0..4u64 {
+        if sel_point_in_poly(cs[i].x, cs[i].y, poly) { return true }
+    }
+    let h = text_box_height(tb)
+    let cx = tb.x + tb.w * 0.5
+    let cy = tb.y + h * 0.5
+    if sel_point_in_poly(cx, cy, poly) { return true }
+    for i in 0..4u64 {
+        let a = cs[i]
+        let b = cs[(i + 1u64) % 4u64]
+        if sel_seg_poly(a.x, a.y, b.x, b.y, poly) { return true }
+    }
+    false
+}
+
+/// Indices of text boxes intersecting the normalized rectangle `(x0,y0)-(x1,y1)`.
+pub fn select_texts_in_rect(page: Page, ax: f32, ay: f32, bx: f32, by: f32) -> Vec<u64> {
+    let x0 = std.num.min<f32>(ax, bx)
+    let x1 = std.num.max<f32>(ax, bx)
+    let y0 = std.num.min<f32>(ay, by)
+    let y1 = std.num.max<f32>(ay, by)
+    let out: Vec<u64> = []
+    for i in 0..page.texts.len() {
+        if sel_text_rect(page.texts[i], x0, y0, x1, y1) { out.push(i) }
+    }
+    move out
+}
+
+/// Indices of text boxes intersecting or enclosed by the lasso polygon `path`.
+pub fn select_texts_in_lasso(page: Page, path: [Pt]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if path.len() < 3u64 { return move out }
+    for i in 0..page.texts.len() {
+        if sel_text_poly(page.texts[i], path) { out.push(i) }
+    }
+    move out
+}
+
 /// Indices of strokes intersecting the normalized rectangle `(x0,y0)-(x1,y1)`.
 pub fn select_strokes_in_rect(page: Page, ax: f32, ay: f32, bx: f32, by: f32) -> Vec<u64> {
     let x0 = std.num.min<f32>(ax, bx)
@@ -136,13 +181,21 @@ pub fn select_strokes_in_lasso(page: Page, path: [Pt]) -> Vec<u64> {
 
 pub fn clear_selection(mut s: State) {
     s.input.selection.clear()
+    s.input.text_selection.clear()
     s.input.select_path.clear()
     s.input.move_changed = false
+    reset_selection_transform(mut s)
+}
+
+/// Total selected objects (strokes + text boxes).
+pub fn selection_count(s: State) -> u64 {
+    s.input.selection.len() + s.input.text_selection.len()
 }
 
 /// Conservative page-space bounding box of the selected strokes, or None when empty.
 pub fn selection_bbox(s: State) -> Option<InkBBox> {
-    if s.input.selection.len() == 0u64 { return .None }
+    if s.input.sel_action != .Idle { return .Some(s.input.sel_bbox) }
+    if selection_count(s) == 0u64 { return .None }
     let .Some((ni, pi)) = s.page_slot() else { return .None }
     let page = s.doc.notebooks[ni].pages[pi]
     let found = false
@@ -154,6 +207,20 @@ pub fn selection_bbox(s: State) -> Option<InkBBox> {
         let idx = s.input.selection[k]
         if idx >= page.strokes.len() { continue }
         let b = stroke_page_bbox(page.strokes[idx])
+        if !found {
+            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1
+            found = true
+        } else {
+            if b.x0 < x0 { x0 = b.x0 }
+            if b.y0 < y0 { y0 = b.y0 }
+            if b.x1 > x1 { x1 = b.x1 }
+            if b.y1 > y1 { y1 = b.y1 }
+        }
+    }
+    for k in 0..s.input.text_selection.len() {
+        let idx = s.input.text_selection[k]
+        if idx >= page.texts.len() { continue }
+        let b = text_box_aabb(page.texts[idx])
         if !found {
             x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1
             found = true

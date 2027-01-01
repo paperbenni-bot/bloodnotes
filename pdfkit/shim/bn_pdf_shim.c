@@ -372,7 +372,8 @@ static size_t bn_utf8_to_utf16(const uint8_t *src, size_t len, unsigned short *d
 
 int32_t bn_pdf_add_text_line(
     uint64_t doc, uint64_t page, uint64_t font, const uint8_t *utf8, uint64_t len,
-    float x, float y, float size, uint32_t r, uint32_t g, uint32_t b
+    float a, float b, float c, float d, float e, float f,
+    float size, uint32_t r, uint32_t g, uint32_t blue
 ) {
     if (doc == 0uLL || page == 0uLL || font == 0uLL || (utf8 == NULL && len > 0uLL)) return 0;
     if (len > 65536uLL) len = 65536uLL;
@@ -385,8 +386,8 @@ int32_t bn_pdf_add_text_line(
     int ok = 0;
     if (obj != NULL && units > 0u) {
         if (FPDFText_SetText(obj, (FPDF_WIDESTRING)w)) {
-            (void)FPDFPageObj_SetFillColor(obj, r, g, b, 255u);
-            (void)FPDFPageObj_Transform(obj, 1.0f, 0.0f, 0.0f, 1.0f, x, y);
+            (void)FPDFPageObj_SetFillColor(obj, r, g, blue, 255u);
+            (void)FPDFPageObj_Transform(obj, a, b, c, d, e, f);
             ok = FPDFPage_InsertObject((FPDF_PAGE)(uintptr_t)page, obj) ? 1 : 0;
         }
         if (!ok) {

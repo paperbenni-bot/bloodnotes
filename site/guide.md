@@ -20,22 +20,26 @@
    The top search bar searches the whole library — notebook/page titles, typed text boxes,
    archived page text and PDF text extracted from imported PDFs — and lists matching pages with
    snippets; tap a page result to open that notebook at the exact page. Search indexing fills in
-   incrementally while you type.
+   incrementally while you type, and the result list (like the editor search results) scrolls
+   and flings with pure-Blood kinetic physics.
    Folders and membership persist in `library.json` beside the notes; thumbnails are cached
    under `~/.cache/bloodnotes/thumbs` on Linux or app-private storage on Android. A notebook
    opens and is saved as `<slug>-<id>.bnote`.
 3. **Write, draw, add text and select.** Pen and highlighter have their own palettes and three
    sizes. The shapes button shares the pen colour/size palette and offers **Line**, **Ellipse**
    and **Rectangle** tools with a live drag preview; shapes are saved as ordinary pen strokes.
-   The select button offers **Lasso** and **Rectangle** selection: loop or box around ink to
-   select strokes (selected ink is tinted with a bounding box), drag inside the selection to
-   move it (clamped to the page), and press Delete in the options pill to remove it; tap empty
-   space, switch tools or press Back to clear. The **T** text tool places editable text boxes:
-   tap empty page space to create one or tap an existing box to edit it in the floating field
-   panel (the Android keyboard opens through the IME bridge). Pick a pen colour and text size
-   in the options pill, press the check button or Back to commit (one undo step), or Delete to
-   remove the box. Text wraps to its box width, appears in thumbnails/page previews, and is
-   exported to PDF as real selectable text. If you use a stylus, holding its barrel button
+   The select button offers **Lasso** and **Rectangle** selection: loop or box around strokes
+   and text boxes (selected objects are tinted with a bounding box, corner scale handles and a
+   rotate knob; text-only selections hide the rotate knob). Drag inside the selection to move
+   it, drag a corner to scale uniformly, or drag the knob to rotate (page-clamped, previewed
+   cheaply and committed as one undo step); press Delete in the options pill to remove the
+   selection. Tap empty space, switch tools or press Back to clear. The **T** text tool places
+   editable text boxes: tap empty page space to create one or tap an existing box to edit it
+   inline on the page — the wrapped draft and caret render in place while the Android keyboard
+   opens through the IME bridge or desktop keys type. Pick a pen colour and text size in the
+   options pill, press Done/check or Back to commit (one undo step), or Delete to remove the
+   box. Text wraps to its box width, appears in thumbnails/page previews, and is exported to
+   PDF as real selectable text. If you use a stylus, holding its barrel button
    temporarily turns the pen into an eraser (including mid-stroke) and releasing returns to the
    selected pen/highlighter. Undo/redo keeps 40 steps per page. Pen width follows
    stylus pressure and each stroke is drawn as a smooth filled ribbon; the eraser removes whole
@@ -66,10 +70,12 @@
    jittering the zoom). A single finger tap in the editor hides or shows all UI chrome; in
    draw mode a still finger tap cancels the pending stroke and toggles chrome without leaving a
    dot. On Android hiding chrome also enters immersive fullscreen and hides the status and
-   navigation bars; editor page layout safe insets stay frozen while chrome is hidden so the
-   page and ink do not shift or rebuild. Stylus taps always draw or erase. The search icon at
-   the right of the top bar opens an in-notebook search panel: matches in page titles, typed
-   text boxes and PDF text show snippets, and tapping a result jumps to that page.
+   navigation bars; hiding chrome frees the top/bottom editor bars so 100% fit fills the newly
+   available content area and showing chrome shrinks it back, with ink and camera kept aligned
+   to the same geometry. Stylus taps always draw or erase. The search button at the far left of
+   the top bar (before Back) opens an in-notebook search panel: matches in page titles, typed
+   text boxes and PDF text show snippets, tapping a result jumps to that page, and dragging the
+   result list scrolls it with kinetic fling instead of drawing on the page.
 4. **Annotate a PDF.** Use **+ → Import PDF** (Android opens the document picker; Linux uses
    zenity or `--import-pdf file.pdf`), or simply drop a `.pdf` into the notes folder.
    A PDF-backed notebook appears with one page per PDF page; write with the same tools. The page
@@ -88,11 +94,13 @@
   crisp neighbours instead of only low-res previews.
    Adding a page with **+** in a PDF notebook appends a ruled paper page after the PDF pages
    (PDF pages keep their exact PDF page indices); write on it like any paper page. Tap the share
-   icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the original text
-   and links are kept, every stroke is added as real PDF paths, and added paper pages become new
-   PDF pages with their ink. Text boxes are added as real PDF text objects too. The search
-   icon in the editor (and the home top search bar) also searches extracted PDF text and jumps
-   to matching pages.
+   icon in the top-right of the editor to export a copy of the annotated PDF: Android opens the
+   system document save picker and interactive Linux asks with a zenity save dialog (the CLI
+   `--export-pdf` flag still writes automatically into the folder). The original text and links
+   are kept, every stroke is added as real PDF paths, and added paper pages become new PDF pages
+   with their ink. Text boxes are added as real PDF text objects too. The top-right export
+   button is disabled for paper-only notebooks. The search button in the editor (and the home
+   top search bar) also searches extracted PDF text and jumps to matching pages.
 5. **Sync.** On Linux point `--folder` (or `~/Notes` through a symlink) at the same
    Syncthing folder you picked on Android. Opening the library on Android reloads the folder from
    disk, so changes synced from your desktop appear there.
@@ -108,7 +116,7 @@
 - `pages/00000.ink`, `pages/00001.ink`, … — one DEFLATE-compressed JSON page payload per page
   (`strokes` → `points`: `x`, `y` page points, `p` pressure 0–1; shape strokes are stored as
   pen strokes; `tool` 0 pen / 1 highlighter; `color` 0xRRGGBB; `size` points; plus `texts` →
-  `{x, y, w, text, size, color}` editable text boxes, `template` and `title`; older page JSON
+  `{x, y, w, text, size, color, rot}` editable text boxes, `template` and `title`; older page JSON
   without `texts` decodes to an empty list). Opening a notebook reads only `notebook.json`; a page is
   inflated only when shown; saving rewrites metadata + loaded pages and leaves untouched
   entries' compressed bytes as they were. A 500-page PDF book therefore opens instantly and
@@ -195,7 +203,10 @@ Commands: `demo <name>` (`home`, `editor`, `highlight`, `eraser`, `zoom`, `page2
 `size <i>`, `zoom <f>`, `pan <x> <y>`, `layout <single|vertical|horizontal>`,
 `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`, `stroke x,y,p ...` (normalized page
 coordinates), `erase x,y`, `text <nx> <ny> <content...>` (places a committed text box),
-`search <query>`, `search-open` (editor search panel), `folder-inside <name>`,
+`search <query>`, `search-open` (editor search panel), `text-edit <nx> <ny> <content...>` (edit
+inline), `select-rect <nx0> <ny0> <nx1> <ny1>`, `selection-move <dx> <dy>`,
+`selection-move-preview <dx> <dy>`, `selection-scale <k>`, `selection-rotate <deg>`,
+`selection-cancel`, `scroll <pages|home-search|editor-search> <dy>`, `folder-inside <name>`,
 `folder-move <from> <to|root>`, `folder-open <name>`, `folder-root`. `--save` persists the
 changed notebook, `--export-pdf` writes the annotated PDF into the folder, `--import-pdf FILE`
 copies a PDF into the folder, `--embed-pdf` embeds it in the note, and `--dump` prints the
@@ -211,7 +222,7 @@ vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
 
 - **Next** — velocity-aware tile prefetch; share sheet on Android; partial-stroke eraser; PDF
   outlines; per-page tile reuse across page switches; higher-res previews for non-active pages
-  on demand; text box resize handles and richer fonts.
+  on demand; richer text fonts.
 - **Later** — true multiply-blended highlighters in-app; images, handwriting OCR, shapes, tape,
   audio, optional infinite canvas, scribble-to-fill shapes.
 

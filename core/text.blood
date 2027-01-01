@@ -124,15 +124,52 @@ pub fn text_box_bbox(tb: TextBox) -> InkBBox {
     InkBBox { x0: tb.x, y0: tb.y, x1: tb.x + std.num.max<f32>(tb.w, 1.0), y1: tb.y + h }
 }
 
-/// Index of the topmost text box containing page point `(x, y)`, if any.
+/// Four corners of a text box after its centre rotation (clockwise degrees, y down).
+pub fn text_box_corners(tb: TextBox) -> [Pt; 4] {
+    let h = text_box_height(tb)
+    let cx = tb.x + tb.w * 0.5
+    let cy = tb.y + h * 0.5
+    let hw = tb.w * 0.5
+    let hh = h * 0.5
+    let theta = tb.rot * 3.14159265 / 180.0
+    let c = std.f32.cos(theta)
+    let sn = std.f32.sin(theta)
+    [
+        Pt { x: cx - hw * c + hh * sn, y: cy - hw * sn - hh * c, p: 0.55 }
+        Pt { x: cx + hw * c + hh * sn, y: cy + hw * sn - hh * c, p: 0.55 }
+        Pt { x: cx + hw * c - hh * sn, y: cy + hw * sn + hh * c, p: 0.55 }
+        Pt { x: cx - hw * c - hh * sn, y: cy - hw * sn + hh * c, p: 0.55 }
+    ]
+}
+
+/// Axis-aligned page bounding box of a possibly rotated text box.
+pub fn text_box_aabb(tb: TextBox) -> InkBBox {
+    let cs = text_box_corners(tb)
+    let x0 = std.num.min<f32>(std.num.min<f32>(cs[0].x, cs[1].x), std.num.min<f32>(cs[2].x, cs[3].x))
+    let y0 = std.num.min<f32>(std.num.min<f32>(cs[0].y, cs[1].y), std.num.min<f32>(cs[2].y, cs[3].y))
+    let x1 = std.num.max<f32>(std.num.max<f32>(cs[0].x, cs[1].x), std.num.max<f32>(cs[2].x, cs[3].x))
+    let y1 = std.num.max<f32>(std.num.max<f32>(cs[0].y, cs[1].y), std.num.max<f32>(cs[2].y, cs[3].y))
+    InkBBox { x0, y0, x1, y1 }
+}
+
+/// Index of the topmost text box containing page point `(x, y)` (rotation-aware), if any.
 pub fn text_box_hit(page: Page, x: f32, y: f32) -> Option<u64> {
     let n = page.texts.len()
     let k = n
     while k > 0u64 {
         k -= 1u64
         let tb = page.texts[k]
-        let b = text_box_bbox(tb)
-        if x >= b.x0 - 4.0 && x <= b.x1 + 4.0 && y >= b.y0 - 4.0 && y <= b.y1 + 4.0 {
+        let h = text_box_height(tb)
+        let cx = tb.x + tb.w * 0.5
+        let cy = tb.y + h * 0.5
+        let theta = tb.rot * 3.14159265 / 180.0
+        let c = std.f32.cos(theta)
+        let sn = std.f32.sin(theta)
+        let dx = x - cx
+        let dy = y - cy
+        let lx = dx * c + dy * sn
+        let ly = -dx * sn + dy * c
+        if std.f32.abs(lx) <= tb.w * 0.5 + 4.0 && std.f32.abs(ly) <= h * 0.5 + 4.0 {
             return .Some(k)
         }
     }
@@ -155,7 +192,7 @@ pub fn page_has_content(page: Page) -> bool {
 /// Clamps a text box's origin so it stays inside the page bounds.
 pub fn clamp_text_box(tb: TextBox, page_w: f32, page_h: f32) -> TextBox {
     let w = std.num.clamp<f32>(tb.w, TEXT_BOX_MIN_W, std.num.max<f32>(TEXT_BOX_MIN_W, page_w - 16.0))
-    let probe = TextBox { x: tb.x, y: tb.y, w, text: tb.text.clone(), size: tb.size, color: tb.color }
+    let probe = TextBox { x: tb.x, y: tb.y, w, text: tb.text.clone(), size: tb.size, color: tb.color, rot: tb.rot }
     let h = text_box_height(probe)
     let max_x = std.num.max<f32>(8.0, page_w - w - 8.0)
     let max_y = std.num.max<f32>(8.0, page_h - std.num.min<f32>(h, 60.0) - 8.0)
@@ -166,6 +203,7 @@ pub fn clamp_text_box(tb: TextBox, page_w: f32, page_h: f32) -> TextBox {
         text: tb.text.clone()
         size: tb.size
         color: tb.color
+        rot: tb.rot
     }
 }
 
@@ -216,6 +254,96 @@ pub fn draw_page_text_bitmap(mut out: Vec<u8>, w: u64, h: u64, page: Page, page_
         let lh = std.num.max<i64>(chh, std.f32.round(size * TEXT_LINE_H * sy).to_i64())
         let base_x = std.f32.round(tb.x * sx).to_i64()
         let base_y = std.f32.round(tb.y * sy).to_i64()
+        if std.f32.abs(tb.rot) > 0.01 {
+            // Rotated text boxes sample glyph coverage by inverse-rotating each destination pixel
+            // into the unrotated text box grid.
+            let box_h = text_box_height(tb)
+            let bcx = tb.x + box_w * 0.5
+            let bcy = tb.y + box_h * 0.5
+            let theta = tb.rot * 3.14159265 / 180.0
+            let cth = std.f32.cos(theta)
+            let sth = std.f32.sin(theta)
+            let max_chars = std.num.max<u64>(1u64, (box_w / (size * TEXT_ADVANCE)).to_u64() + 1u64)
+            let codes = Vec.filled<u32>(lines.len() * max_chars, 0u32)
+            let lens = Vec.filled<u64>(lines.len(), 0u64)
+            for li in 0..lines.len() {
+                let line = lines[li]
+                let i = 0u64
+                let ci = 0u64
+                while i < line.len() && ci < max_chars {
+                    let step = utf8_step(line, i)
+                    if step == 0u64 { break }
+                    let code = if step == 1u64 { line.byte(i).to_u32() } else { 63u32 }
+                    codes[li * max_chars + ci] = code
+                    ci += 1u64
+                    i += step
+                }
+                lens[li] = ci
+            }
+            let cs = text_box_corners(tb)
+            let min_px = w.to_f32()
+            let max_px = 0.0f32
+            let min_py = h.to_f32()
+            let max_py = 0.0f32
+            for ci in 0..4u64 {
+                let ddx = cs[ci].x * sx
+                let ddy = cs[ci].y * sy
+                if ddx < min_px { min_px = ddx }
+                if ddx > max_px { max_px = ddx }
+                if ddy < min_py { min_py = ddy }
+                if ddy > max_py { max_py = ddy }
+            }
+            let ix0 = std.num.max<i64>(0i64, std.f32.floor(min_px).to_i64())
+            let iy0 = std.num.max<i64>(0i64, std.f32.floor(min_py).to_i64())
+            let ix1 = std.num.min<i64>(w.to_i64(), std.f32.ceil(max_px).to_i64() + 1i64)
+            let iy1 = std.num.min<i64>(h.to_i64(), std.f32.ceil(max_py).to_i64() + 1i64)
+            let lh_f = size * TEXT_LINE_H * sy
+            let cw_f = size * TEXT_ADVANCE * sx
+            let chh_f = size * 0.92 * sy
+            let py = iy0
+            while py < iy1 {
+                let pg_y = (py.to_f32() + 0.5) / sy
+                let px = ix0
+                while px < ix1 {
+                    let pg_x = (px.to_f32() + 0.5) / sx
+                    let dxp = pg_x - bcx
+                    let dyp = pg_y - bcy
+                    let rx = dxp * cth + dyp * sth
+                    let ry = -dxp * sth + dyp * cth
+                    let lx = rx + box_w * 0.5
+                    let ly = ry + box_h * 0.5
+                    if lx >= 0.0 && ly >= 0.0 && lx < box_w && ly < box_h && lh_f > 0.0 && cw_f > 0.0 {
+                        let lpx = lx * sx
+                        let lpy = ly * sy
+                        let li = std.f32.floor(lpy / lh_f).to_i64()
+                        if li >= 0i64 && li < lines.len().to_i64() {
+                            let dyf = lpy - li.to_f32() * lh_f
+                            let ci = std.f32.floor(lpx / cw_f).to_i64()
+                            if ci >= 0i64 && ci < lens[li.to_u64()].to_i64() && dyf < chh_f {
+                                let code = codes[li.to_u64() * max_chars + ci.to_u64()]
+                                if code != 32u32 && code != 0u32 {
+                                    let gi = if code >= 32u32 && code <= 126u32 { (code - 32u32).to_u64() } else { 31u64 }
+                                    let glyph = TEXT_FONT_8X9[gi]
+                                    let dxf = lpx - ci.to_f32() * cw_f
+                                    let gx = std.num.clamp<u64>(std.f32.floor(dxf / cw_f * 8.0).to_u64(), 0u64, 7u64)
+                                    let gy = std.num.clamp<u64>(std.f32.floor(dyf / chh_f * 9.0).to_u64(), 0u64, 8u64)
+                                    if text_glyph_bits(glyph, gx, gy) {
+                                        let o = (py.to_u64() * w + px.to_u64()) * 4u64
+                                        out[o] = r
+                                        out[o + 1u64] = gch
+                                        out[o + 2u64] = bch
+                                        out[o + 3u64] = 255u8
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    px += 1i64
+                }
+                py += 1i64
+            }
+            continue
+        }
         for li in 0..lines.len() {
             let line = lines[li]
             let cy0 = base_y + li.to_i64() * lh

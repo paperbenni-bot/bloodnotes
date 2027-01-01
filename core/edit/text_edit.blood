@@ -17,6 +17,7 @@ fn clear_text_edit(mut s: State) {
     s.text.w = TEXT_BOX_DEFAULT_W
     s.text.size = 18.0
     s.text.color = 0x23262D
+    s.text.rot = 0.0
     s.text.draft = ""
 }
 
@@ -40,10 +41,10 @@ pub fn finish_text_edit(mut s: State, save: bool) {
                 commit_pending(mut s)
                 note_ink_structural(mut s)
                 s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
-            } else if draft != old.text || s.text.color != old.color || s.text.size != old.size || s.text.x != old.x || s.text.y != old.y || s.text.w != old.w {
+            } else if draft != old.text || s.text.color != old.color || s.text.size != old.size || s.text.x != old.x || s.text.y != old.y || s.text.w != old.w || s.text.rot != old.rot {
                 snapshot_page(mut s)
                 let tb = TextBox {
-                    x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color
+                    x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color, rot: s.text.rot
                 }
                 s.doc.notebooks[ni].pages[pi].texts[s.text.index] = move tb
                 commit_pending(mut s)
@@ -53,7 +54,7 @@ pub fn finish_text_edit(mut s: State, save: bool) {
         } else if s.text.is_new && draft.len() > 0u64 {
             let (pw, ph) = s.page_size()
             let tb = clamp_text_box(TextBox {
-                x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color
+                x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color, rot: s.text.rot
             }, pw, ph)
             snapshot_page(mut s)
             s.doc.notebooks[ni].pages[pi].texts.push(move tb)
@@ -86,7 +87,7 @@ pub fn delete_text_edit(mut s: State) {
 
 /// Handles a text-tool tap at page point `(x, y)`: opens an existing box for editing or starts
 /// a new box at the tapped position. Returns true so the caller can focus the text field.
-fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
+pub fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
     if s.text.active { finish_text_edit(mut s, true) }
     let .Some((ni, pi)) = s.page_slot() else { return false }
     let page = s.doc.notebooks[ni].pages[pi]
@@ -101,6 +102,7 @@ fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
         s.text.w = tb.w
         s.text.size = tb.size
         s.text.color = tb.color
+        s.text.rot = tb.rot
         s.text.draft = tb.text.clone()
         return true
     }
@@ -116,6 +118,7 @@ fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
     s.text.w = probe.w
     s.text.size = text_size_for_ix(s.size_ix)
     s.text.color = s.pen_color
+    s.text.rot = 0.0
     s.text.draft = ""
     true
 }
@@ -130,5 +133,17 @@ pub fn agent_text(mut s: State, nx: f32, ny: f32, text: str) {
     let _ = open_text_at(mut s, nx * pw, ny * ph)
     s.text.draft = text.clone()
     finish_text_edit(mut s, true)
+    s.content_rev += 1u64
+}
+
+/// Agent helper: open inline text editing at normalized page coordinates with a live draft
+/// (does not commit, so headless captures can inspect inline editing UI).
+pub fn agent_text_edit(mut s: State, nx: f32, ny: f32, text: str) {
+    if s.page_slot() is .None { return }
+    s.tool = TOOL_TEXT
+    clear_selection(mut s)
+    let (pw, ph) = s.page_size()
+    let _ = open_text_at(mut s, nx * pw, ny * ph)
+    s.text.draft = text.clone()
     s.content_rev += 1u64
 }

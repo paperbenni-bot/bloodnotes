@@ -81,6 +81,8 @@ fn active_preview_needed(s: State, nb: Notebook, pi: u64) -> bool {
     if is_continuous_layout(s) { return true }
     if s.ink.tile_pending || s.ink.cache.catchup || s.ink.tile_active == false { return true }
     if s.ink.cache.page_ix != pi || s.ink.cache.nb_id != nb.id || !s.ink.cache.valid { return true }
+    if s.ink.cache.applied_rev != s.ink.rev { return true }
+    if s.input.gesture == Gesture.MoveSelection { return true }
     s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == Gesture.Pan
         || s.input.scroll_drag_active || s.input.fling_active
 }
@@ -88,10 +90,11 @@ fn active_preview_needed(s: State, nb: Notebook, pi: u64) -> bool {
 /// True when a visible non-active loaded page with ink still lacks a fresh low-res preview.
 /// Hosts keep ticking while this is true (one preview is built per call to stay in budget).
 pub fn page_previews_pending(s: State) -> bool {
-    if s.screen != Screen.Editor || !is_continuous_layout(s) { return false }
+    if s.screen != Screen.Editor { return false }
     let .Some((ni, pi)) = s.page_slot() else { return false }
     let nb = s.doc.notebooks[ni]
-    let (lo, hi) = visible_page_range(s, s.view.width, s.view.height)
+    let continuous = is_continuous_layout(s)
+    let (lo, hi) = if continuous { visible_page_range(s, s.view.width, s.view.height) } else { (pi, pi) }
     let total = nb.pages.len()
     let active_need = active_preview_needed(s, nb, pi)
     let p = lo
@@ -115,7 +118,7 @@ pub fn page_previews_pending(s: State) -> bool {
 /// one preview per call (hosts tick again while `page_previews_pending`). Blank pages need no
 /// transparent preview texture, and their stale entries are released.
 pub fn prepare_page_previews(mut s: State, host: u64) -> bool needs { ui.WindowHost } {
-    if s.screen != Screen.Editor || !is_continuous_layout(s) {
+    if s.screen != Screen.Editor {
         let had = s.ink.previews.len() > 0u64 || s.ink.previews_nb != 0u64
         if had { release_ink_previews(mut s, host) }
         return had
@@ -133,7 +136,8 @@ pub fn prepare_page_previews(mut s: State, host: u64) -> bool needs { ui.WindowH
     }
     s.ink.previews_tick += 1u64
     let tick = s.ink.previews_tick
-    let (lo, hi) = visible_page_range(s, s.view.width, s.view.height)
+    let continuous = is_continuous_layout(s)
+    let (lo, hi) = if continuous { visible_page_range(s, s.view.width, s.view.height) } else { (pi, pi) }
     let total = nb.pages.len()
     let active_need = active_preview_needed(s, nb, pi)
     let changed = false

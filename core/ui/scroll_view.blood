@@ -1,0 +1,29 @@
+/// Shared custom kinetic scroll viewport helper: clips content, offsets it by a shared
+/// `ScrollState` offset, and feeds wheel / host touch-scroll deltas to the matching area.
+namespace bn
+
+fn kinetic_scroll_view(
+    mut v: ui.View<Msg>,
+    key: str,
+    view_h: ui.Sizing,
+    offset_in: f32,
+    content_h_in: f32,
+    area: ScrollArea,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let content_h = std.num.max<f32>(1.0, content_h_in)
+    let offset = std.num.clamp<f32>(offset_in, 0.0, std.num.max<f32>(0.0, content_h - 1.0))
+    let wrap_h = std.num.max<f32>(1.0, content_h - offset)
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fill, h: view_h, style: clip_st }) { mut v =>
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => .Send(Msg.ScrollBy { area, dy, t_ns: ev.time_ns })
+                _ => .Pass
+            }
+        }
+        v.col("ks_wrap", ui.Box { w: .Fill, h: .Fixed(wrap_h), justify: .End, align: .Start }) { mut v =>
+            body(mut v)
+        }
+    }
+}

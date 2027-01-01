@@ -105,6 +105,19 @@ fn run_cmd(mut s: State, cmd: str) {
         fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
     } else if cmd == "tool text" {
         fire(mut s, Msg.SetTool(TOOL_TEXT))
+    } else if cmd.starts_with("text-edit ") {
+        let rest = std.text.trim(cmd[10u64..cmd.len])
+        let sp1 = rest.find(" ") ?? 0xFFFF_FFFFu64
+        if sp1 != 0xFFFF_FFFFu64 && sp1 > 0u64 {
+            let after1 = std.text.trim(rest[sp1 + 1u64..rest.len])
+            let sp2 = after1.find(" ") ?? 0xFFFF_FFFFu64
+            let x_tok = rest[0u64..sp1]
+            if sp2 != 0xFFFF_FFFFu64 && sp2 > 0u64 {
+                let y_tok = after1[0u64..sp2]
+                let content = std.text.trim(after1[sp2 + 1u64..after1.len])
+                agent_text_edit(mut s, parse_f32(x_tok), parse_f32(y_tok), content)
+            }
+        }
     } else if cmd.starts_with("text ") {
         // `text <nx> <ny> <content...>` places a committed text box at normalized page coords.
         let rest = std.text.trim(cmd[5u64..cmd.len])
@@ -133,6 +146,20 @@ fn run_cmd(mut s: State, cmd: str) {
         agent_select_lasso(mut s, parse_f32_list(cmd[13u64..cmd.len]).view_of())
     } else if cmd == "delete-selection" {
         fire(mut s, Msg.DeleteSelection)
+    } else if cmd.starts_with("selection-move ") {
+        let vals = parse_f32_list(cmd[15u64..cmd.len])
+        if vals.len() >= 2u64 { agent_selection_move(mut s, vals[0], vals[1], false) }
+    } else if cmd.starts_with("selection-move-preview ") {
+        let vals = parse_f32_list(cmd[23u64..cmd.len])
+        if vals.len() >= 2u64 { agent_selection_move(mut s, vals[0], vals[1], true) }
+    } else if cmd.starts_with("selection-scale ") {
+        let vals = parse_f32_list(cmd[16u64..cmd.len])
+        if vals.len() >= 1u64 { agent_selection_scale(mut s, vals[0]) }
+    } else if cmd.starts_with("selection-rotate ") {
+        let vals = parse_f32_list(cmd[17u64..cmd.len])
+        if vals.len() >= 1u64 { agent_selection_rotate(mut s, vals[0]) }
+    } else if cmd == "selection-cancel" {
+        fire(mut s, Msg.Cancel)
     } else if cmd.starts_with("color ") {
         let ix = std.num.parse_u64(std.text.trim(cmd[6u64..cmd.len])) ?? 0u64
         fire(mut s, Msg.SetColor(ix))
@@ -244,6 +271,17 @@ fn run_cmd(mut s: State, cmd: str) {
         fire(mut s, Msg.OpenSearch)
     } else if cmd.starts_with("search ") {
         set_search_text(mut s, std.text.trim(cmd[7u64..cmd.len]).clone())
+    } else if cmd.starts_with("scroll ") {
+        let rest = std.text.trim(cmd[7u64..cmd.len])
+        let sp = rest.find(" ") ?? 0xFFFF_FFFFu64
+        if sp != 0xFFFF_FFFFu64 && sp > 0u64 {
+            let which = rest[0u64..sp]
+            let dy = parse_f32(std.text.trim(rest[sp + 1u64..rest.len]))
+            let area = if which == "pages" { ScrollArea.PageManager }
+                else if which == "home-search" { ScrollArea.HomeSearch }
+                else { ScrollArea.EditorSearch }
+            fire(mut s, Msg.ScrollBy { area, dy, t_ns: std.perf.now_ns() })
+        }
     } else if cmd == "settings" {
         s.overlay = Overlay.Settings
     } else if cmd == "chrome" {

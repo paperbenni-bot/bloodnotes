@@ -290,6 +290,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
     // stroke index is page data: keep it across zoom changes, clear it on page change.
     let page_changed = !c.valid || c.nb_id != nb.id || c.page_ix != pi
     let scale_changed = c.tscale != tscale
+    let content_changed = c.applied_rev != s.ink.rev || c.applied_count != page.strokes.len()
     // First open, page/scale switches and recoveries all start with budgeted preview tiles
     // under the low-res page underlay instead of pausing the UI thread on dense pages.
     let force_soft = page_changed || scale_changed
@@ -303,7 +304,7 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
         c.tile_page = tile_page
         c.applied_rev = s.ink.rev
         c.applied_count = page.strokes.len()
-    } else if c.applied_rev != s.ink.rev || c.applied_count != page.strokes.len() {
+    } else if content_changed {
         let n = page.strokes.len()
         let append_ok = c.applied_count + 1u64 == n && s.ink.append_rev == s.ink.rev && c.applied_rev + 1u64 == s.ink.rev
         if append_ok && s.ink.append == 1u8 && n > 0u64 {
@@ -379,9 +380,9 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
             c.applied_rev = s.ink.rev
             c.applied_count = n
         } else {
-            // Structural change (erase/undo/redo/etc.): mark everything stale; visible tiles
-            // re-bake lazily, offscreen stale tiles wait until they scroll into view. The
-            // spatial index is rebuilt once on the next bake, not per pan event.
+            // Structural change (erase/undo/redo/transform commit/etc.): mark everything
+            // stale; visible tiles re-bake lazily, offscreen stale tiles wait until they scroll
+            // into view. The spatial index is rebuilt once on the next bake.
             if c.index_valid || c.cell_head.len() > 0u64 { clear_index(mut c) }
             for k in 0..c.tiles.len() {
                 if c.tiles[k].rev != 0u64 { c.tiles[k].rev = 0u64 }
@@ -413,7 +414,9 @@ pub fn prepare_ink_cache(mut s: State, host: u64) needs { ui.WindowHost } {
         }
     }
     if has_stale { ensure_index(mut c, nb, pi, page, s.ink.rev) }
-    let soft_mode = panning || c.catchup || force_soft
+    let structural_soft = content_changed && !(s.ink.append == 1u8 || s.ink.append == 2u8)
+    let soft_mode = panning || c.catchup || force_soft || structural_soft
+        || s.input.gesture == Gesture.MoveSelection
     let bake_start = std.perf.now_ns()
     let baked = 0u64
     let upgrade_start = std.perf.now_ns()

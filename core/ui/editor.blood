@@ -176,8 +176,8 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
             v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
             vdivider(mut v, "vsep", 20.0)
             v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
-            if s.input.selection.len() > 0u64 {
-                v.text("sel_n", "${s.input.selection.len()} selected", v.style(text_style(font(12.0, ui.FACE_SEMIBOLD), COL_INK)))
+            if selection_count(s) > 0u64 {
+                v.text("sel_n", "${selection_count(s)} selected", v.style(text_style(font(12.0, ui.FACE_SEMIBOLD), COL_INK)))
                 let del_st = v.style(ui.Style {
                     bg: .Some(COL_DANGER_SOFT)
                     hover_bg: .Some(rgba(0xE5484D, 0.18))
@@ -193,7 +193,7 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                     v.text("t", "Delete", v.style(text_style(font(12.0, ui.FACE_BOLD), COL_DANGER)))
                 }
             } else {
-                let hint = if s.tool == TOOL_LASSO { "Draw around ink to select" } else { "Drag a box around ink" }
+                let hint = if s.tool == TOOL_LASSO { "Draw around ink or text to select" } else { "Drag a box around ink or text" }
                 v.text("hint", hint, hint_st)
             }
         } else if compact {
@@ -217,6 +217,33 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
             let size_cur = if is_text_tool && s.text.active { text_size_ix(s.text.size) } else { s.size_ix.to_u64() }
             for i in 0..3u64 {
                 size_chip(mut v, "s$i", i, size_cur == i)
+            }
+            if is_text_tool && s.text.active {
+                v.spacer("g4", .Fixed(1.0), .Fixed(1.0))
+                vdivider(mut v, "vsep3", 20.0)
+                v.spacer("g5", .Fixed(1.0), .Fixed(1.0))
+                let del_st = v.style(ui.Style {
+                    bg: .Some(COL_DANGER_SOFT)
+                    hover_bg: .Some(rgba(0xE5484D, 0.16))
+                    pressed_bg: .Some(rgba(0xE5484D, 0.24))
+                    radius: 13.0
+                })
+                v.row("text_del", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: del_st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.DeleteText)
+                    v.describe_label("Delete text")
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_TRASH, false))
+                }
+                let done_st = v.style(ui.Style {
+                    bg: .Some(COL_ACCENT)
+                    hover_bg: .Some(COL_ACCENT_PRESSED)
+                    pressed_bg: .Some(COL_ACCENT_DEEP)
+                    radius: 13.0
+                })
+                v.row("text_done", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: done_st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.CommitText)
+                    v.describe_label("Done editing text")
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_CHECK, true))
+                }
             }
         } else {
             let n = palette_len(s.tool)
@@ -299,10 +326,6 @@ fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
         v.spacer("g3", .Fixed(2.0), .Fixed(1.0))
         vdivider(mut v, "sep2", 22.0)
         v.spacer("g4", .Fixed(2.0), .Fixed(1.0))
-        tool_button(mut v, s, "export", ICON_SHARE, if s.pdf_active() { .Idle } else { .Disabled }, Msg.ExportPdf)
-        v.spacer("g5", .Fixed(2.0), .Fixed(1.0))
-        vdivider(mut v, "sep3", 22.0)
-        v.spacer("g6", .Fixed(2.0), .Fixed(1.0))
         finger_mode_button(mut v, s)
     }
 }
@@ -315,11 +338,30 @@ fn editor_top_bar(mut v: ui.View<Msg>, s: State, total: u64) {
     v.row("topbar", ui.Box {
         w: .Fill, h: .Fixed(s.view.safe_top + EDITOR_TOP_H), style: pad_st, align: .Center, justify: .Start, gap: 6.0
     }) { mut v =>
+        icon_circle(mut v, s, "search", ICON_SEARCH, s.search.open, Msg.OpenSearch)
         icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, Msg.Back)
         v.spacer("grow_l", .Fill, .Fixed(1.0))
         page_pill(mut v, s, total)
         v.spacer("grow_r", .Fill, .Fixed(1.0))
-        icon_circle(mut v, s, "search", ICON_SEARCH, s.search.open, Msg.OpenSearch)
+        v.spacer("balance", .Fixed(42.0), .Fixed(1.0))
+        // Export lives in the top bar (it is an action, not a drawing tool); disabled for
+        // paper-only notebooks. Tapping asks the platform where to save the annotated PDF.
+        let export_enabled = s.pdf_active()
+        let export_st = v.style(ui.Style {
+            bg: .Some(COL_SURFACE)
+            hover_bg: .Some(if export_enabled { COL_HOVER } else { COL_SURFACE })
+            pressed_bg: .Some(if export_enabled { COL_PRESSED } else { COL_SURFACE })
+            radius: 21.0
+            shadow_blur: 8.0
+            shadow_dy: 2.0
+            shadow_alpha: 0.08
+            opacity: if export_enabled { 1.0 } else { 0.28 }
+        })
+        v.row("export", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), style: export_st, align: .Center, justify: .Center }) { mut v =>
+            if export_enabled { v.on_click(Msg.ExportPdf) }
+            v.describe_label("Export annotated PDF")
+            v.image("i", ui.Size { w: 19.0, h: 19.0 }, s.icon_image(ICON_SHARE, false))
+        }
     }
 }
 
@@ -617,7 +659,7 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
         }
         v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
             match ev.kind {
-                .Wheel { dy, .. } => .Send(Msg.PageManagerScroll { dy, t_ns: ev.time_ns })
+                .Wheel { dy, .. } => .Send(Msg.ScrollBy { area: .PageManager, dy, t_ns: ev.time_ns })
                 _ => .Pass
             }
         }
@@ -657,20 +699,257 @@ fn selection_stamp(s: State, g: PageGeom, area_w: f32, area_h: f32) -> u64 {
     h
 }
 
+/// Places a `nat_w x nat_h` natural-size node with its top-left at `(left, top)` in stage
+/// coordinates, handling negative offsets without clipping the node's presentation transform.
+fn placed_unclipped(mut v: ui.View<Msg>, key: str, area_w: f32, area_h: f32, left: f32, top: f32, nat_w: f32, nat_h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let x_align = if left >= 0.0 { ui.Align.Start } else { ui.Align.End }
+    let y_just = if top >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
+    let outer_w = if left >= 0.0 { area_w } else { std.num.max<f32>(1.0, nat_w + left) }
+    let outer_h = if top >= 0.0 { area_h } else { std.num.max<f32>(1.0, nat_h + top) }
+    let pad = ui.Insets {
+        left: std.num.max<f32>(left, 0.0), top: std.num.max<f32>(top, 0.0), right: 0.0, bottom: 0.0
+    }
+    v.col(key, ui.Box { w: .Fixed(outer_w), h: .Fixed(outer_h), align: x_align, justify: y_just, pad }) { mut v =>
+        body(mut v)
+    }
+}
+
+/// Places a fixed-size screen-space element centred at `(cx, cy)` in stage coordinates.
+fn place_screen_element(mut v: ui.View<Msg>, key: str, area_w: f32, area_h: f32, cx: f32, cy: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    placed_unclipped(mut v, key, area_w, area_h, cx - w * 0.5, cy - h * 0.5, w, h) { mut v =>
+        body(mut v)
+    }
+}
+
+/// Transform preview, selection outline and handles drawn above the page content. During a
+/// move/scale/rotate gesture the selected strokes are rendered from the pre-baked local mesh
+/// inside one styled container (presentation scale + rotation), so frames are cheap no matter
+/// how many objects are selected.
+fn selection_overlay_top(mut v: ui.View<Msg>, s: State, page: Page, g: PageGeom, area_w: f32, area_h: f32) {
+    if selection_count(s) == 0u64 && s.input.gesture != Gesture.MoveSelection { return }
+    if s.input.gesture == Gesture.MoveSelection && s.input.sel_action != .Idle {
+        let b = s.input.sel_bbox
+        let bw = std.num.max<f32>(b.x1 - b.x0, 1.0)
+        let bh = std.num.max<f32>(b.y1 - b.y0, 1.0)
+        let cx = g.x + ((b.x0 + b.x1) * 0.5 + s.input.sel_dx) * g.scale
+        let cy = g.y + ((b.y0 + b.y1) * 0.5 + s.input.sel_dy) * g.scale
+        let st = v.style(ui.Style {
+            scale: std.num.max<f32>(g.scale * s.input.sel_scale, 0.01)
+            anchor_x: 0.5
+            anchor_y: 0.5
+        })
+        placed_unclipped(mut v, "sel_preview_wrap", area_w, area_h, cx - bw * 0.5, cy - bh * 0.5, bw, bh) { mut v =>
+            v.stack("sel_preview", ui.Box { w: .Fixed(bw), h: .Fixed(bh), style: st }) { mut v =>
+                if s.input.sel_preview.len() > 0u64 {
+                    // Rotation is baked into the local preview triangles (UI style rotation is
+                    // Android-only); scale/translate still use the container's presentation
+                    // transform so move/scale frames stay O(1) in selected object count.
+                    if std.f32.abs(s.input.sel_rot) > 0.001 {
+                        let theta = s.input.sel_rot * 3.14159265 / 180.0
+                        let co = std.f32.cos(theta)
+                        let si = std.f32.sin(theta)
+                        let pivx = bw * 0.5
+                        let pivy = bh * 0.5
+                        let inst: Vec<ui.engine.TriInst> = []
+                        for k in 0..s.input.sel_preview.len() {
+                            let t = s.input.sel_preview[k]
+                            let ax = t.ax - pivx
+                            let ay = t.ay - pivy
+                            let bx2 = t.bx - pivx
+                            let by2 = t.by - pivy
+                            let cx2 = t.cx - pivx
+                            let cy2 = t.cy - pivy
+                            let tr = InkTri {
+                                ax: pivx + ax * co - ay * si
+                                ay: pivy + ax * si + ay * co
+                                bx: pivx + bx2 * co - by2 * si
+                                by: pivy + bx2 * si + by2 * co
+                                cx: pivx + cx2 * co - cy2 * si
+                                cy: pivy + cx2 * si + cy2 * co
+                                c0: t.c0, c1: t.c1, c2: t.c2
+                            }
+                            inst.push(tri_inst(tr))
+                        }
+                        v.col("sel_preview_mesh", ui.Box { w: .Fixed(bw), h: .Fixed(bh) }) { mut v =>
+                            v.tris(inst)
+                        }
+                    } else {
+                        let inst = tris_upload(s.input.sel_preview.view_of())
+                        v.col("sel_preview_mesh", ui.Box { w: .Fixed(bw), h: .Fixed(bh) }) { mut v =>
+                            v.tris(inst)
+                        }
+                    }
+                }
+                // Selected text boxes render inside the same transformed container (page units
+                // become screen via the container's presentation scale).
+                let src = if s.input.pending_valid { s.input.pending_page.clone() } else { page.clone() }
+                if s.input.text_selection.len() > 0u64 {
+                    for k in 0..s.input.text_selection.len() {
+                        let ti = s.input.text_selection[k]
+                        if ti < src.texts.len() {
+                            let tb = src.texts[ti]
+                            if tb.text.len() == 0u64 { continue }
+                            page_text_node_local(mut v, "sel_txt_$ti", tb, b.x0, b.y0, bw, bh)
+                        }
+                    }
+                }
+            }
+        }
+        // Live transformed selection outline (axis-aligned bounds of the current transform).
+        if selection_live_bbox(s) is .Some(lb) {
+            let lg = PageGeom {
+                x: g.x + lb.x0 * g.scale, y: g.y + lb.y0 * g.scale,
+                w: std.num.max<f32>(1.0, (lb.x1 - lb.x0) * g.scale),
+                h: std.num.max<f32>(1.0, (lb.y1 - lb.y0) * g.scale),
+                scale: 1.0
+            }
+            let lbox_st = v.style(ui.Style {
+                radius: 3.0
+                border_w: 1.5
+                border: .Some(COL_ACCENT)
+                bg: .Some(rgba(0x4C5BF5, 0.05))
+            })
+            page_box(mut v, "sel_live_box", lg, area_w, area_h) { mut v =>
+                v.rect("r", ui.Box { w: .Fill, h: .Fill, style: lbox_st })
+            }
+        }
+        return
+    }
+    let .Some(b) = selection_live_bbox(s) else { return }
+    let sg = PageGeom {
+        x: g.x + b.x0 * g.scale, y: g.y + b.y0 * g.scale,
+        w: std.num.max<f32>(1.0, (b.x1 - b.x0) * g.scale),
+        h: std.num.max<f32>(1.0, (b.y1 - b.y0) * g.scale),
+        scale: 1.0
+    }
+    let box_st = v.style(ui.Style {
+        radius: 3.0
+        border_w: 1.5
+        border: .Some(COL_ACCENT)
+        bg: .Some(rgba(0x4C5BF5, 0.06))
+    })
+    page_box(mut v, "sel_box", sg, area_w, area_h) { mut v =>
+        v.rect("r", ui.Box { w: .Fill, h: .Fill, style: box_st })
+    }
+    if s.input.text_selection.len() > 0u64 {
+        let tx_st = v.style(ui.Style {
+            radius: 3.0
+            border_w: 1.2
+            border: .Some(COL_ACCENT)
+            bg: .Some(rgba(0x4C5BF5, 0.16))
+        })
+        for k in 0..s.input.text_selection.len() {
+            let ti = s.input.text_selection[k]
+            if ti >= page.texts.len() { continue }
+            let tb = page.texts[ti]
+            let th = text_box_height(tb)
+            let cx = g.x + (tb.x + tb.w * 0.5) * g.scale
+            let cy = g.y + (tb.y + th * 0.5) * g.scale
+            let nw = std.num.max<f32>(tb.w, 1.0)
+            let nh = std.num.max<f32>(th, 1.0)
+            let st = v.style(ui.Style {
+                scale: std.num.max<f32>(g.scale, 0.01)
+                rotation: tb.rot
+                anchor_x: 0.5
+                anchor_y: 0.5
+            })
+            placed_unclipped(mut v, "sel_txt_box_$ti", area_w, area_h, cx - nw * 0.5, cy - nh * 0.5, nw, nh) { mut v =>
+                v.stack("box", ui.Box { w: .Fixed(nw), h: .Fixed(nh), style: st }) { mut v =>
+                    v.rect("r", ui.Box { w: .Fill, h: .Fill, style: tx_st })
+                }
+            }
+        }
+    }
+    if s.input.gesture == Gesture.Idle {
+        let x0 = g.x + b.x0 * g.scale
+        let x1 = g.x + b.x1 * g.scale
+        let y0 = g.y + b.y0 * g.scale
+        let y1 = g.y + b.y1 * g.scale
+        let corner_st = v.style(ui.Style {
+            bg: .Some(COL_SURFACE)
+            border_w: 2.0
+            border: .Some(COL_ACCENT)
+            radius: 5.0
+            shadow_blur: 4.0
+            shadow_dy: 1.0
+            shadow_alpha: 0.16
+        })
+        let cs = SEL_CORNER_SIZE
+        place_screen_element(mut v, "sel_h_tl", area_w, area_h, x0, y0, cs, cs) { mut v =>
+            v.rect("h", ui.Box { w: .Fixed(cs), h: .Fixed(cs), style: corner_st })
+        }
+        place_screen_element(mut v, "sel_h_tr", area_w, area_h, x1, y0, cs, cs) { mut v =>
+            v.rect("h", ui.Box { w: .Fixed(cs), h: .Fixed(cs), style: corner_st })
+        }
+        place_screen_element(mut v, "sel_h_bl", area_w, area_h, x0, y1, cs, cs) { mut v =>
+            v.rect("h", ui.Box { w: .Fixed(cs), h: .Fixed(cs), style: corner_st })
+        }
+        place_screen_element(mut v, "sel_h_br", area_w, area_h, x1, y1, cs, cs) { mut v =>
+            v.rect("h", ui.Box { w: .Fixed(cs), h: .Fixed(cs), style: corner_st })
+        }
+        if s.input.text_selection.len() == 0u64 {
+            let knob_st = v.style(ui.Style {
+                bg: .Some(COL_ACCENT)
+                border_w: 2.0
+                border: .Some(COL_SURFACE)
+                radius: SEL_KNOB_SIZE * 0.5
+                shadow_blur: 5.0
+                shadow_dy: 2.0
+                shadow_alpha: 0.18
+            })
+            let kx = (x0 + x1) * 0.5
+            let ky = y0 - SEL_KNOB_GAP
+            place_screen_element(mut v, "sel_knob", area_w, area_h, kx, ky, SEL_KNOB_SIZE, SEL_KNOB_SIZE) { mut v =>
+                v.stack("k", ui.Box { w: .Fixed(SEL_KNOB_SIZE), h: .Fixed(SEL_KNOB_SIZE), style: knob_st }) { mut v =>
+                    v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_ROTATE, true))
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One positioned text box drawn with the real UI font on the page-stage page rectangle.
-fn page_text_node(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, w: f32, size: f32, color: u32, pg: PageGeom) {
+fn page_text_node(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, w: f32, size: f32, color: u32, rot: f32, pg: PageGeom) {
     let fpx = std.num.max<f32>(1.0, size * pg.scale)
     let sw = std.num.max<f32>(8.0, w * pg.scale)
+    let lines = text_box_lines(text, std.num.max<f32>(size, 1.0), std.num.max<f32>(w, 1.0))
+    let sh = std.num.max<f32>(fpx, lines.len().to_f32() * size * TEXT_LINE_H * pg.scale)
     let st = v.style(ui.Style {
         font: ui.Font.sized(fpx, ui.FACE_REGULAR)
         color: .Some(ui.Color.from_rgb(color, 1.0))
         pad: ui.Insets.zero()
     })
+    let rot_st = v.style(ui.Style { rotation: rot, anchor_x: 0.5, anchor_y: 0.5 })
     v.col(key, ui.Box {
         w: .Fixed(pg.w), h: .Fixed(pg.h), align: .Start, justify: .Start,
         pad: ui.Insets { left: std.num.max<f32>(x * pg.scale, 0.0), top: std.num.max<f32>(y * pg.scale, 0.0), right: 0.0, bottom: 0.0 }
     }) { mut v =>
-        v.text_box("t", text, .Fixed(sw), .Hug, st)
+        v.col("rb", ui.Box { w: .Fixed(sw), h: .Fixed(sh), style: rot_st }) { mut v =>
+            v.text_box("t", text, .Fixed(sw), .Hug, st)
+        }
+    }
+}
+
+/// Renders one text box in selection-local page coordinates (offset by `ox, oy` inside a
+/// natural `nat_w x nat_h` container; container presentation scale maps page units to screen).
+fn page_text_node_local(mut v: ui.View<Msg>, key: str, tb: TextBox, ox: f32, oy: f32, nat_w: f32, nat_h: f32) {
+    let sw = std.num.max<f32>(8.0, tb.w)
+    let sh = std.num.max<f32>(tb.size, text_box_height(tb))
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(std.num.max<f32>(1.0, tb.size), ui.FACE_REGULAR)
+        color: .Some(ui.Color.from_rgb(tb.color, 1.0))
+        pad: ui.Insets.zero()
+    })
+    let rot_st = v.style(ui.Style { rotation: tb.rot, anchor_x: 0.5, anchor_y: 0.5 })
+    v.col(key, ui.Box {
+        w: .Fixed(nat_w), h: .Fixed(nat_h), align: .Start, justify: .Start,
+        pad: ui.Insets { left: std.num.max<f32>(tb.x - ox, 0.0), top: std.num.max<f32>(tb.y - oy, 0.0), right: 0.0, bottom: 0.0 }
+    }) { mut v =>
+        v.col("rb", ui.Box { w: .Fixed(sw), h: .Fixed(sh), style: rot_st }) { mut v =>
+            v.text_box("t", tb.text, .Fixed(sw), .Hug, st)
+        }
     }
 }
 
@@ -682,7 +961,7 @@ fn page_text_layers(mut v: ui.View<Msg>, s: State, page: Page, pi: u64, pg: Page
     page_box(mut v, "texts_$pi", pg, area_w, area_h) { mut v =>
         if editing {
             let draft_tb = TextBox {
-                x: s.text.x, y: s.text.y, w: s.text.w, text: s.text.draft.clone(), size: s.text.size, color: s.text.color
+                x: s.text.x, y: s.text.y, w: s.text.w, text: s.text.draft.clone(), size: s.text.size, color: s.text.color, rot: s.text.rot
             }
             let b = text_box_bbox(draft_tb)
             let bw = std.num.max<f32>(12.0, (b.x1 - b.x0) * pg.scale)
@@ -704,72 +983,34 @@ fn page_text_layers(mut v: ui.View<Msg>, s: State, page: Page, pi: u64, pg: Page
             let tb = page.texts[ti]
             if editing && !s.text.is_new && s.text.index == ti { continue }
             if tb.text.len() == 0u64 { continue }
-            page_text_node(mut v, "tb_$ti", tb.text.clone(), tb.x, tb.y, tb.w, tb.size, tb.color, pg)
+            page_text_node(mut v, "tb_$ti", tb.text.clone(), tb.x, tb.y, tb.w, tb.size, tb.color, tb.rot, pg)
         }
-        if editing && s.text.draft.len() > 0u64 {
-            page_text_node(mut v, "tb_draft", s.text.draft.clone(), s.text.x, s.text.y, s.text.w, s.text.size, s.text.color, pg)
-        }
-    }
-}
-
-/// Floating text field + Done/Delete controls shown while the text tool is editing a box.
-fn text_panel_overlay(mut v: ui.View<Msg>, s: State) {
-    let vp = v.vp()
-    let top_pad = s.view.safe_top + (if s.chrome_hidden { 8.0 } else { EDITOR_TOP_H + 4.0 })
-    let wrap_st = v.style(ui.Style {
-        pad: ui.Insets { left: 12.0, top: top_pad, right: 12.0, bottom: 0.0 }
-    })
-    let card_st = v.style(ui.Style {
-        bg: .Some(COL_SURFACE)
-        radius: 16.0
-        shadow_blur: 18.0
-        shadow_dy: 6.0
-        shadow_alpha: 0.14
-        pad: ui.Insets.all(8.0)
-        border_w: 1.0
-        border: .Some(COL_LINE)
-    })
-    let fst = v.style(ui.Style {
-        bg: .Some(COL_CHIP_OFF)
-        radius: 11.0
-        pad: ui.Insets.xy(12.0, 4.0)
-        color: .Some(COL_INK)
-        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
-        caret_ink: .Some(COL_ACCENT)
-    })
-    let del_st = v.style(ui.Style {
-        bg: .Some(COL_DANGER_SOFT)
-        hover_bg: .Some(rgba(0xE5484D, 0.16))
-        pressed_bg: .Some(rgba(0xE5484D, 0.24))
-        radius: 19.0
-    })
-    let done_st = v.style(ui.Style {
-        bg: .Some(COL_ACCENT)
-        hover_bg: .Some(COL_ACCENT_PRESSED)
-        pressed_bg: .Some(COL_ACCENT_DEEP)
-        radius: 19.0
-    })
-    v.col("text_wrap", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: wrap_st }) { mut v =>
-        v.row("text_panel", ui.Box {
-            w: .Fixed(std.num.min<f32>(520.0, vp.w - 24.0)), h: .Hug, style: card_st, align: .Center, gap: 7.0
-        }) { mut v =>
-            v.field("text_field", "Text", s.text.draft, ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: fst }, |move t| Msg.SetTextDraft(move t))
-            v.row("text_del", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0), style: del_st, align: .Center, justify: .Center }) { mut v =>
-                v.on_click(Msg.DeleteText)
-                v.describe_label("Delete text")
-                v.image("i", ui.Size { w: 17.0, h: 17.0 }, s.icon_image(ICON_TRASH, false))
+        if editing {
+            if s.text.draft.len() > 0u64 {
+                page_text_node(mut v, "tb_draft", s.text.draft.clone(), s.text.x, s.text.y, s.text.w, s.text.size, s.text.color, s.text.rot, pg)
             }
-            v.row("text_done", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0), style: done_st, align: .Center, justify: .Center }) { mut v =>
-                v.on_click(Msg.CommitText)
-                v.describe_label("Done editing text")
-                v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(ICON_CHECK, true))
+            // Approximate inline caret at the end of the wrapped draft text.
+            let lines = text_box_lines(s.text.draft, std.num.max<f32>(s.text.size, 1.0), std.num.max<f32>(s.text.w, 1.0))
+            let last_ix = std.num.max<u64>(lines.len(), 1u64) - 1u64
+            let last_len = text_char_count(lines[last_ix]).to_f32()
+            let adv = s.text.size * TEXT_ADVANCE
+            let caret_x = s.text.x + std.num.min<f32>(last_len * adv, s.text.w)
+            let caret_y = s.text.y + last_ix.to_f32() * s.text.size * TEXT_LINE_H
+            let cw = std.num.max<f32>(1.5, 2.0 / std.num.max<f32>(pg.scale, 0.1))
+            let chh = std.num.max<f32>(s.text.size * 0.95, 4.0)
+            let caret_st = v.style(ui.Style { bg: .Some(COL_ACCENT), radius: cw * 0.5 })
+            v.col("text_caret_wrap", ui.Box {
+                w: .Fixed(pg.w), h: .Fixed(pg.h), align: .Start, justify: .Start,
+                pad: ui.Insets {
+                    left: std.num.clamp<f32>(caret_x * pg.scale, 0.0, pg.w),
+                    top: std.num.clamp<f32>(caret_y * pg.scale, 0.0, pg.h),
+                    right: 0.0, bottom: 0.0
+                }
+            }) { mut v =>
+                v.rect("c", ui.Box { w: .Fixed(cw * pg.scale), h: .Fixed(chh * pg.scale), style: caret_st })
             }
         }
     }
-}
-
-fn max_list_h(view_h: f32) -> f32 {
-    std.num.clamp<f32>(view_h * 0.30, 120.0, 300.0)
 }
 
 /// Editor top search panel: finds page titles, typed text boxes and PDF text in the open
@@ -822,7 +1063,7 @@ fn search_panel_overlay(mut v: ui.View<Msg>, s: State) {
                         v.text("t", msg, v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED)))
                     }
                 } else {
-                    let hit_n = std.num.min<u64>(s.search.hits.len(), 64u64)
+                    let hit_n = std.num.min<u64>(s.search.hits.len(), SEARCH_LIST_MAX)
                     let lbl = v.style(text_style(font(10.5, ui.FACE_BOLD), COL_MUTED))
                     v.text("hit_count", "${s.search.hits.len()} matching ${if s.search.hits.len() == 1u64 { "page" } else { "pages" }}", lbl)
                     let row_st = v.style(ui.Style {
@@ -831,15 +1072,18 @@ fn search_panel_overlay(mut v: ui.View<Msg>, s: State) {
                         pressed_bg: .Some(COL_PRESSED)
                         radius: 10.0
                         pad: ui.Insets.xy(10.0, 6.0)
+                        clip_children: true
                     })
                     let ht = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_INK))
                     let hs = v.style(text_style(font(11.0, ui.FACE_REGULAR), COL_MUTED))
-                    let list_h = std.num.min<f32>(max_list_h(s.view.height), 64.0 * hit_n.to_f32())
-                    v.scroll("search_results", ui.Box { w: .Fill, h: .Fixed(list_h) }) { mut v =>
-                        v.col("search_result_list", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    let content_h = search_list_content_h(s.search.hits.len())
+                    let list_h = std.num.min<f32>(search_list_h(s.view.height), content_h)
+                    let off = s.search.editor_scroll.offset
+                    kinetic_scroll_view(mut v, "search_results", .Fixed(list_h), off, content_h, .EditorSearch) { mut v =>
+                        v.col("search_result_list", ui.Box { w: .Fill, h: .Fixed(content_h), gap: SEARCH_HIT_GAP }) { mut v =>
                             for hi in 0..hit_n {
                                 let hit = s.search.hits[hi]
-                                v.col("hit_$hi", ui.Box { w: .Fill, h: .Hug, style: row_st, gap: 1.0 }) { mut v =>
+                                v.col("hit_$hi", ui.Box { w: .Fill, h: .Fixed(SEARCH_HIT_H), style: row_st, gap: 1.0 }) { mut v =>
                                     v.on_click(Msg.OpenSearchHit(hit.nb_id, hit.page_ix))
                                     v.text("t", hit.label, ht)
                                     v.text_box("s", hit.snippet, .Fill, .Hug, hs)
@@ -1101,7 +1345,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                 }
                 // Selection overlay: translucent accent tint over selected strokes plus a
                 // bounding box; lasso/rect drag previews while the select tool is active.
-                if s.input.selection.len() > 0u64 {
+                if s.input.selection.len() > 0u64 && s.input.sel_action == .Idle {
                     let sel_st = selection_stamp(s, g, area_w, area_h)
                     if v.begin_memo("sel_tint", sel_st) is .Some(memo_g) {
                         let tris: Vec<InkTri> = []
@@ -1119,23 +1363,6 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                             }
                         }
                         v.end_memo(move memo_g)
-                    }
-                    if selection_bbox(s) is .Some(b) {
-                        let sg = PageGeom {
-                            x: g.x + b.x0 * g.scale, y: g.y + b.y0 * g.scale,
-                            w: std.num.max<f32>(1.0, (b.x1 - b.x0) * g.scale),
-                            h: std.num.max<f32>(1.0, (b.y1 - b.y0) * g.scale),
-                            scale: 1.0
-                        }
-                        let box_st = v.style(ui.Style {
-                            radius: 3.0
-                            border_w: 1.5
-                            border: .Some(COL_ACCENT)
-                            bg: .Some(rgba(0x4C5BF5, 0.06))
-                        })
-                        page_box(mut v, "sel_box", sg, area_w, area_h) { mut v =>
-                            v.rect("r", ui.Box { w: .Fill, h: .Fill, style: box_st })
-                        }
                     }
                 }
                 if s.input.gesture == Gesture.Select {
@@ -1189,6 +1416,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                     }
                     tpi += 1u64
                 }
+                selection_overlay_top(mut v, s, page, g, area_w, area_h)
             }
         }
         v.on_input(|move ev| -> ui.Reply<Msg> {
@@ -1284,14 +1512,17 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         if s.search.open && !s.pages_open && !s.chrome_hidden {
             search_panel_overlay(mut v, s)
         }
-        if s.text.active && !s.pages_open {
-            text_panel_overlay(mut v, s)
-        }
         if s.pages_open && !s.chrome_hidden {
             pages_overlay(mut v, s)
         }
         if (s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage) && !s.chrome_hidden {
             page_dialog(mut v, s)
+        }
+        // Inline text editing keeps a transparent 1x1 input node focused so desktop keys and
+        // the Android hidden-EditText IME bridge stream into the live on-page text box.
+        if s.text.active {
+            let hid_st = v.style(ui.Style { opacity: 0.0, pad: ui.Insets.zero() })
+            v.field("text_input", "Edit text", s.text.draft, ui.FieldSpec { w: .Fixed(1.0), h: .Fixed(1.0), style: hid_st }, |move t| Msg.SetTextDraft(move t))
         }
     }
 }

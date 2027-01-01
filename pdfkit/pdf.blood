@@ -21,8 +21,9 @@ extern service Pdfium {
     fn load_standard_font(doc: u64, name: [u8]) -> u64 = "bn_pdf_load_standard_font"
     fn close_font(font: u64) = "bn_pdf_close_font"
     fn add_text_line(
-        doc: u64, page: u64, font: u64, utf8: [u8], x: f32, y: f32, size: f32,
-        r: u32, g: u32, b: u32
+        doc: u64, page: u64, font: u64, utf8: [u8],
+        a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, size: f32,
+        pr: u32, pg: u32, pb: u32
     ) -> i32 = "bn_pdf_add_text_line"
     fn page_text_utf8(doc: u64, index: i32, mut out: [u8]) -> u64 = "bn_pdf_page_text_utf8"
     fn set_line_cap(obj: u64, cap: i32) -> i32 = "bn_pdf_set_line_cap"
@@ -274,14 +275,29 @@ fn draw_page_texts(page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32, doc:
         let sz = std.num.clamp<f32>(tb.size, 1.0, 500.0)
         let lines = bn.text_box_lines(tb.text, sz, std.num.max<f32>(tb.w, 1.0))
         let line_h = sz * bn.TEXT_LINE_H
+        let box_h = bn.text_box_height(tb)
+        let bcx = tb.x + tb.w * 0.5
+        let bcy = tb.y + box_h * 0.5
+        let theta = tb.rot * 3.14159265 / 180.0
+        let cth = std.f32.cos(theta)
+        let sth = std.f32.sin(theta)
+        // PDF matrices are y-up: clockwise screen rotation theta is matrix rotation by -theta.
+        let ma = cth
+        let mb = -sth
+        let mc = sth
+        let md = cth
         for li in 0..lines.len() {
             let line = lines[li]
             if line.len() == 0u64 { continue }
             let top = tb.y + li.to_f32() * line_h + sz * 0.88
-            let x = map_x(tb.x, sx)
-            let y = map_y(top, sy, lh)
+            let rx = tb.x - bcx
+            let ry = top - bcy
+            let px = bcx + rx * cth - ry * sth
+            let py = bcy + rx * sth + ry * cth
+            let e = map_x(px, sx)
+            let f = map_y(py, sy, lh)
             let _ = Pdfium.add_text_line(
-                doc, page, font, std.bytes.of_str(line), x, y, sz * sy, r, g, b
+                doc, page, font, std.bytes.of_str(line), ma, mb, mc, md, e, f, sz * sy, r, g, b
             )
         }
     }

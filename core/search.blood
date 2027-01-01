@@ -125,21 +125,29 @@ pub fn refresh_search(mut s: State) {
     let query = std.text.trim(s.search_text).clone()
     let hits: Vec<SearchHit> = []
     s.search.hits = move hits
-    if query.len() == 0u64 { return }
-    if s.screen == Screen.Home {
-        for i in 0..s.doc.notebooks.len() {
-            push_search_hits_for(mut s, s.doc.notebooks[i], query)
-        }
-    } else if s.screen == Screen.Editor && s.search.open {
-        if s.page_slot() is .Some((ni, _)) {
-            push_search_hits_for(mut s, s.doc.notebooks[ni], query)
+    if query.len() > 0u64 {
+        if s.screen == Screen.Home {
+            for i in 0..s.doc.notebooks.len() {
+                push_search_hits_for(mut s, s.doc.notebooks[i], query)
+            }
+        } else if s.screen == Screen.Editor && s.search.open {
+            if s.page_slot() is .Some((ni, _)) {
+                push_search_hits_for(mut s, s.doc.notebooks[ni], query)
+            }
         }
     }
+    let home_max = home_search_scroll_max(s)
+    let ed_max = editor_search_scroll_max(s)
+    scroll_clamp(mut s.search.home_scroll, home_max)
+    scroll_clamp(mut s.search.editor_scroll, ed_max)
 }
 
 /// Sets the search query and recomputes hits immediately from any already-loaded data.
 pub fn set_search_text(mut s: State, text: str) {
     s.search_text = text.clone()
+    // A new query starts at the top of the freshly filtered result list.
+    scroll_reset(mut s.search.home_scroll, 0.0)
+    scroll_reset(mut s.search.editor_scroll, 0.0)
     refresh_search(mut s)
 }
 
@@ -255,6 +263,8 @@ pub fn open_search_hit(mut s: State, nb_id: u64, page_ix: u64) {
     if notebook_index(s.doc, nb_id) is .None { return }
     s.search.open = false
     s.search_text = ""
+    scroll_reset(mut s.search.editor_scroll, 0.0)
+    scroll_reset(mut s.search.home_scroll, 0.0)
     refresh_search(mut s)
     if s.screen != Screen.Editor || s.open_id != nb_id {
         open_notebook(mut s, nb_id)

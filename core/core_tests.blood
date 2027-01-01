@@ -1240,29 +1240,29 @@ test "page manager virtualizes visible pages and flings its scroll offset" {
     assert m.total == 21u64 && m.cols == 3u64 && m.rows == 7u64
     let (p0, p1) = page_grid_visible_pages(s)
     assert p0 == 0u64 && p1 == 9u64
-    fire(mut s, Msg.PageManagerScroll { dy: 280.0, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.ScrollBy { area: .PageManager, dy: 280.0, t_ns: 1_000_000_000u64 })
     let (q0, q1) = page_grid_visible_pages(s)
     assert q0 > 0u64 && q1 > p1
     // Fling from recent scroll samples advances the offset then settles inside bounds.
-    s.page_mgr.scroll = 0.0
-    s.page_mgr.samples.clear()
-    fire(mut s, Msg.PageManagerScroll { dy: 120.0, t_ns: 2_000_000_000u64 })
-    fire(mut s, Msg.PageManagerScroll { dy: 240.0, t_ns: 2_016_000_000u64 })
-    fire(mut s, Msg.PageManagerScrollEnd { t_ns: 2_024_000_000u64 })
-    assert s.page_mgr.fling_active
-    let before = s.page_mgr.scroll
-    fire(mut s, Msg.PageManagerScrollTick)
+    s.page_mgr.scroll.offset = 0.0
+    s.page_mgr.scroll.samples.clear()
+    fire(mut s, Msg.ScrollBy { area: .PageManager, dy: 120.0, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.ScrollBy { area: .PageManager, dy: 240.0, t_ns: 2_016_000_000u64 })
+    fire(mut s, Msg.ScrollHostEnd { cancel: false, t_ns: 2_024_000_000u64 })
+    assert s.page_mgr.scroll.fling_active
+    let before = s.page_mgr.scroll.offset
+    fire(mut s, Msg.ScrollTick { area: .PageManager })
     let t = 2_050_000_000u64
     let guard = 0u64
-    while s.page_mgr.fling_active && guard < 500u64 {
+    while s.page_mgr.scroll.fling_active && guard < 500u64 {
         t += 16_000_000u64
-        let _ = page_scroll_tick(mut s, t)
+        let _ = scroll_tick_all(mut s, t)
         guard += 1u64
     }
-    assert !s.page_mgr.fling_active && s.page_mgr.scroll > before
-    assert s.page_mgr.scroll <= m.max_scroll + 0.01 && s.page_mgr.scroll >= 0.0
+    assert !s.page_mgr.scroll.fling_active && s.page_mgr.scroll.offset > before
+    assert s.page_mgr.scroll.offset <= m.max_scroll + 0.01 && s.page_mgr.scroll.offset >= 0.0
     fire(mut s, Msg.ClosePageManager)
-    assert !s.page_mgr.fling_active && s.page_mgr.scroll == 0.0
+    assert !s.page_mgr.scroll.fling_active && s.page_mgr.scroll.offset == 0.0
 }
 
 test "page thumbnail cache round-trips pixels and title and rejects stale keys" {
@@ -1422,23 +1422,25 @@ test "stylus barrel button hold erases and release returns to the selected pen" 
     assert page_of(s).strokes.len() == 1u64
 }
 
-test "hiding chrome keeps editor page geometry stable across inset changes" {
+test "100 percent zoom fills hidden-chrome space and shrinks back when chrome returns" {
     let s = new_editor()
+    s.view.width = 800.0
+    s.view.height = 1280.0
     set_safe_insets(mut s, 32.0, 16.0)
-    let g0 = editor_page_geom(s, 411.0, 860.0)
-    assert s.view.layout_safe_top == 32.0 && s.view.layout_safe_bottom == 16.0
+    let g0 = editor_page_geom(s, 800.0, 1280.0)
     toggle_chrome(mut s)
     assert s.chrome_hidden
-    // Android immersive hides system bars and reports zero insets; layout must not move.
+    // Android immersive hides system bars too (zero insets): page fills the extra space.
     set_safe_insets(mut s, 0.0, 0.0)
-    let g1 = editor_page_geom(s, 411.0, 860.0)
-    assert g1.x == g0.x && g1.y == g0.y && g1.scale == g0.scale
-    assert s.view.safe_top == 0.0 && s.view.layout_safe_top == 32.0
+    let g1 = editor_page_geom(s, 800.0, 1280.0)
+    assert g1.scale > g0.scale
+    assert g1.h > g0.h && g1.w > g0.w
     toggle_chrome(mut s)
     assert !s.chrome_hidden
     set_safe_insets(mut s, 32.0, 16.0)
-    let g2 = editor_page_geom(s, 411.0, 860.0)
-    assert g2.x == g0.x && g2.y == g0.y && g2.scale == g0.scale
+    let g2 = editor_page_geom(s, 800.0, 1280.0)
+    assert std.f32.abs(g2.x - g0.x) < 0.001 && std.f32.abs(g2.y - g0.y) < 0.001
+    assert std.f32.abs(g2.scale - g0.scale) < 0.0001
 }
 
 test "search finds titles, typed text and indexed PDF/archive pages and jumps" {
@@ -1487,6 +1489,65 @@ test "search finds titles, typed text and indexed PDF/archive pages and jumps" {
     assert !ed.search.open && ed.search_text.len() == 0u64
 }
 
+test "home and editor search results share bounded kinetic scrolling and flings" {
+    let s = new_editor()
+    for i in 0..30u64 { fire(mut s, Msg.AddPage) }
+    let pages: Vec<str> = []
+    for i in 0..30u64 { pages.push("needle on page ${i + 1u64}") }
+    fire(mut s, Msg.Back)
+    assert s.screen == Screen.Home
+    ingest_search_text(mut s, 1u64, s.doc.notebooks[0].updated_ns, pages.clone())
+    fire(mut s, Msg.SetSearchText("needle"))
+    assert s.search.hits.len() == 30u64
+    let hmax = home_search_scroll_max(s)
+    assert hmax > 0.0
+    fire(mut s, Msg.ScrollBy { area: .HomeSearch, dy: 90.0, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.ScrollBy { area: .HomeSearch, dy: 150.0, t_ns: 1_016_000_000u64 })
+    assert s.search.home_scroll.offset == 240.0
+    fire(mut s, Msg.ScrollHostEnd { cancel: false, t_ns: 1_024_000_000u64 })
+    assert s.search.home_scroll.fling_active && any_scroll_fling_active(s)
+    let hbefore = s.search.home_scroll.offset
+    let t = 1_050_000_000u64
+    let guard = 0u64
+    while s.search.home_scroll.fling_active && guard < 500u64 {
+        t += 16_000_000u64
+        let _ = scroll_tick_all(mut s, t)
+        guard += 1u64
+    }
+    assert s.search.home_scroll.offset > hbefore
+    assert s.search.home_scroll.offset <= hmax + 0.01
+    fire(mut s, Msg.SetSearchText("needle"))
+    assert s.search.home_scroll.offset == 0.0
+
+    let ed = new_editor()
+    for i in 0..30u64 { fire(mut ed, Msg.AddPage) }
+    let pages2: Vec<str> = []
+    for i in 0..30u64 { pages2.push("needle on page ${i + 1u64}") }
+    ingest_search_text(mut ed, 1u64, ed.doc.notebooks[0].updated_ns, pages2)
+    fire(mut ed, Msg.OpenSearch)
+    fire(mut ed, Msg.SetSearchText("needle"))
+    assert ed.search.hits.len() == 30u64
+    let emax = editor_search_scroll_max(ed)
+    assert emax > 0.0
+    fire(mut ed, Msg.ScrollBy { area: .EditorSearch, dy: 120.0, t_ns: 2_000_000_000u64 })
+    fire(mut ed, Msg.ScrollBy { area: .EditorSearch, dy: 200.0, t_ns: 2_016_000_000u64 })
+    assert ed.search.editor_scroll.offset == 320.0
+    fire(mut ed, Msg.ScrollHostEnd { cancel: false, t_ns: 2_024_000_000u64 })
+    assert ed.search.editor_scroll.fling_active
+    let ebefore = ed.search.editor_scroll.offset
+    let t2 = 2_050_000_000u64
+    let guard2 = 0u64
+    while ed.search.editor_scroll.fling_active && guard2 < 500u64 {
+        t2 += 16_000_000u64
+        let _ = scroll_tick_all(mut ed, t2)
+        guard2 += 1u64
+    }
+    assert ed.search.editor_scroll.offset > ebefore
+    assert ed.search.editor_scroll.offset <= emax + 0.01
+    fire(mut ed, Msg.CloseSearch)
+    assert ed.search.editor_scroll.offset == 0.0
+}
+
 test "folders move between parents safely and breadcrumbs expose their chain" {
     let s = new_editor()
     let school = add_folder_at(mut s.doc, "School", 0u32, 0u64)
@@ -1506,7 +1567,139 @@ test "folders move between parents safely and breadcrumbs expose their chain" {
     assert folder_path(s.doc, physics) == "Math / Physics"
     assert s.host.library_dirty
     // Large tablets show many compact cards instead of only ~5.
-    assert home_cols(1280.0) >= 7u64
-    assert home_cols(800.0) >= 4u64
-    assert home_cols(411.0) >= 2u64
+    assert home_cols_for(1280.0) >= 7u64
+    assert home_cols_for(800.0) >= 4u64
+    assert home_cols_for(411.0) >= 2u64
+}
+
+test "selection transform moves, scales and rotates strokes without per-frame page edits" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 200.0, 140.0)
+    draw_line(mut s, 120.0, 160.0, 180.0, 200.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 80.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: 260.0, y: 240.0, p: 0.55, t_ns: 1_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    assert s.input.selection.len() == 2u64
+    let orig = page_of(s)
+    let b0 = selection_bbox(s) ?? return
+    let cx = (b0.x0 + b0.x1) * 0.5
+    let cy = (b0.y0 + b0.y1) * 0.5
+    // Move by dragging inside the selection; the live page is temporarily empty of selected
+    // strokes and moving updates only transform values (ink revision does not churn per move).
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 3_000_000u64 })
+    assert s.input.sel_action == .Move && s.input.gesture == Gesture.MoveSelection
+    assert page_of(s).strokes.len() == 0u64
+    let rev_mid = s.ink.rev
+    fire(mut s, Msg.Move { x: cx + 25.0, y: cy + 15.0, p: 0.55, t_ns: 3_100_000u64 })
+    assert s.input.sel_dx == 25.0 && s.input.sel_dy == 15.0
+    assert s.ink.rev == rev_mid
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_200_000u64 })
+    assert s.input.gesture == Gesture.Idle && s.input.sel_action == .Idle
+    let moved = page_of(s)
+    assert moved.strokes.len() == 2u64
+    assert std.f32.abs(moved.strokes[0].points[0].x - (orig.strokes[0].points[0].x + 25.0)) < 0.01
+    assert std.f32.abs(moved.strokes[0].points[0].y - (orig.strokes[0].points[0].y + 15.0)) < 0.01
+    fire(mut s, Msg.Undo)
+    assert std.f32.abs(page_of(s).strokes[0].points[0].x - orig.strokes[0].points[0].x) < 0.01
+    fire(mut s, Msg.Redo)
+    assert std.f32.abs(page_of(s).strokes[0].points[0].x - (orig.strokes[0].points[0].x + 25.0)) < 0.01
+    // Scale from a corner handle to double the selection around its centre.
+    let b1 = selection_bbox(s) ?? return
+    let c1x = (b1.x0 + b1.x1) * 0.5
+    let c1y = (b1.y0 + b1.y1) * 0.5
+    let press_x = b1.x1
+    let press_y = b1.y1
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: press_x, y: press_y, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.sel_action == .Scale
+    fire(mut s, Msg.Move { x: c1x + (press_x - c1x) * 2.0, y: c1y + (press_y - c1y) * 2.0, p: 0.55, t_ns: 4_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    let scaled = page_of(s)
+    assert std.f32.abs(scaled.strokes[0].size - orig.strokes[0].size * 2.0) < 0.01
+    // Rotate from the knob above the box by 90 degrees clockwise.
+    let b2 = selection_bbox(s) ?? return
+    let c2x = (b2.x0 + b2.x1) * 0.5
+    let c2y = (b2.y0 + b2.y1) * 0.5
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    let kx = c2x
+    let ky = b2.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
+    let kdist = std.f32.sqrt((kx - c2x) * (kx - c2x) + (ky - c2y) * (ky - c2y))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: kx, y: ky, p: 0.55, t_ns: 5_000_000u64 })
+    assert s.input.sel_action == .Rotate
+    fire(mut s, Msg.Move { x: c2x + kdist, y: c2y, p: 0.55, t_ns: 5_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 5_200_000u64 })
+    let rotated = page_of(s)
+    let rb = selection_bbox(s) ?? return
+    // A horizontal stroke becomes vertical: its bbox is now taller than wide.
+    assert rb.y1 - rb.y0 > rb.x1 - rb.x0
+    // Cancel restores the pre-gesture page without adding undo history.
+    let undo_before = s.history.undo.len()
+    let before_cancel = page_of(s)
+    let bc = selection_bbox(s) ?? return
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: (bc.x0 + bc.x1) * 0.5, y: (bc.y0 + bc.y1) * 0.5, p: 0.55, t_ns: 6_000_000u64 })
+    fire(mut s, Msg.Move { x: (bc.x0 + bc.x1) * 0.5 + 30.0, y: (bc.y0 + bc.y1) * 0.5, p: 0.55, t_ns: 6_100_000u64 })
+    fire(mut s, Msg.Cancel)
+    assert s.input.gesture == Gesture.Idle && !s.input.pending_valid
+    assert s.history.undo.len() == undo_before
+    assert page_of(s).strokes.len() == before_cancel.strokes.len()
+    let _ = rotated
+}
+
+test "text boxes are selectable, movable, scaled, rotated and deleted by the selection tool" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 120.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Select this text"))
+    fire(mut s, Msg.CommitText)
+    assert page_of(s).texts.len() == 1u64
+    let orig = page_of(s).texts[0]
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 30.0, y: 80.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 420.0, y: 260.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.selection.len() == 0u64 && s.input.text_selection.len() == 1u64
+    assert selection_count(s) == 1u64
+    // Move the text box.
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 120.0, y: 140.0, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.sel_action == .Move && page_of(s).texts.len() == 0u64
+    fire(mut s, Msg.Move { x: 145.0, y: 155.0, p: 0.55, t_ns: 4_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    let moved = page_of(s).texts[0]
+    assert std.f32.abs(moved.x - (orig.x + 25.0)) < 0.01
+    assert std.f32.abs(moved.y - (orig.y + 15.0)) < 0.01
+    assert s.input.text_selection.len() == 1u64
+    // Scale around the selection centre.
+    let b1 = selection_bbox(s) ?? return
+    let c1x = (b1.x0 + b1.x1) * 0.5
+    let c1y = (b1.y0 + b1.y1) * 0.5
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: b1.x1, y: b1.y1, p: 0.55, t_ns: 5_000_000u64 })
+    assert s.input.sel_action == .Scale
+    fire(mut s, Msg.Move { x: c1x + (b1.x1 - c1x) * 1.5, y: c1y + (b1.y1 - c1y) * 1.5, p: 0.55, t_ns: 5_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 5_200_000u64 })
+    let scaled = page_of(s).texts[0]
+    assert std.f32.abs(scaled.size - orig.size * 1.5) < 0.01
+    assert std.f32.abs(scaled.w - orig.w * 1.5) < 0.01
+    // Text selections do not rotate (rotation handle is ink-only); drag-view stays stable.
+    assert s.input.text_selection.len() == 1u64
+    // Delete removes the selected text box; undo restores it.
+    fire(mut s, Msg.DeleteSelection)
+    assert page_of(s).texts.len() == 0u64 && selection_count(s) == 0u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).texts.len() == 1u64
+    // Lasso selects text boxes too.
+    let tb = page_of(s).texts[0]
+    let aabb = text_box_aabb(tb)
+    let lx0 = aabb.x0 - 10.0
+    let ly0 = aabb.y0 - 10.0
+    let lx1 = aabb.x1 + 10.0
+    let ly1 = aabb.y1 + 10.0
+    fire(mut s, Msg.SetTool(TOOL_LASSO))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: lx0, y: ly0, p: 0.55, t_ns: 7_000_000u64 })
+    fire(mut s, Msg.Move { x: lx1, y: ly0, p: 0.55, t_ns: 7_100_000u64 })
+    fire(mut s, Msg.Move { x: lx1, y: ly1, p: 0.55, t_ns: 7_200_000u64 })
+    fire(mut s, Msg.Move { x: lx0, y: ly1, p: 0.55, t_ns: 7_300_000u64 })
+    fire(mut s, Msg.Move { x: lx0, y: ly0, p: 0.55, t_ns: 7_400_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 7_500_000u64 })
+    assert s.input.text_selection.len() == 1u64
 }

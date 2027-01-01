@@ -1,0 +1,331 @@
+/// Selection transform gestures (move, uniform corner scale, rotate handle) and preview mesh.
+/// The selected strokes are removed from the rendered page for the duration of the gesture and
+/// drawn from a pre-baked local triangle mesh transformed by presentation style, so dragging
+/// many objects touches only a few floats per frame instead of rewriting every point and
+/// rebuilding tiles. The transformed geometry is committed once on release as one undo step.
+namespace bn
+
+/// Screen-space sizes of the transform handles (logical dp).
+pub const SEL_CORNER_SIZE: f32 = 22.0
+pub const SEL_KNOB_SIZE: f32 = 28.0
+/// Distance from the selection top edge to the rotation knob centre (logical dp).
+pub const SEL_KNOB_GAP: f32 = 36.0
+
+@derive(Copy, Eq, Show)
+pub enum SelectionHandle {
+    Miss
+    Scale
+    Rotate
+}
+
+fn sel_text_selected(s: State, idx: u64) -> bool {
+    for k in 0..s.input.text_selection.len() {
+        if s.input.text_selection[k] == idx { return true }
+    }
+    false
+}
+
+fn sel_stroke_selected(s: State, idx: u64) -> bool {
+    for k in 0..s.input.selection.len() {
+        if s.input.selection[k] == idx { return true }
+    }
+    false
+}
+
+/// Hit-tests the transform handles in page coordinates using screen-sized hit targets.
+pub fn selection_handle_hit(s: State, x: f32, y: f32, scale: f32) -> SelectionHandle {
+    let .Some(b) = selection_bbox(s) else { return SelectionHandle.Miss }
+    let sc = std.num.max<f32>(scale, 0.05)
+    let cx = (b.x0 + b.x1) * 0.5
+    let knot_x = cx
+    let knot_y = b.y0 - SEL_KNOB_GAP / sc
+    let kr = (SEL_KNOB_SIZE * 0.65) / sc
+    let dx = x - knot_x
+    let dy = y - knot_y
+    if dx * dx + dy * dy <= kr * kr { return .Rotate }
+    let cr = (SEL_CORNER_SIZE * 0.85) / sc
+    let c2 = cr * cr
+    let d00 = (x - b.x0) * (x - b.x0) + (y - b.y0) * (y - b.y0)
+    if d00 <= c2 { return .Scale }
+    let d10 = (x - b.x1) * (x - b.x1) + (y - b.y0) * (y - b.y0)
+    if d10 <= c2 { return .Scale }
+    let d01 = (x - b.x0) * (x - b.x0) + (y - b.y1) * (y - b.y1)
+    if d01 <= c2 { return .Scale }
+    let d11 = (x - b.x1) * (x - b.x1) + (y - b.y1) * (y - b.y1)
+    if d11 <= c2 { return .Scale }
+    .Miss
+}
+
+/// Selection bbox as currently displayed (live transform box while a gesture is active).
+pub fn selection_live_bbox(s: State) -> Option<InkBBox> {
+    if s.input.sel_action == .Idle { return selection_bbox(s) }
+    let b = s.input.sel_bbox
+    let k = s.input.sel_scale
+    let theta = s.input.sel_rot * 3.14159265 / 180.0
+    let c = std.f32.abs(std.f32.cos(theta))
+    let sn = std.f32.abs(std.f32.sin(theta))
+    let cx = (b.x0 + b.x1) * 0.5 + s.input.sel_dx
+    let cy = (b.y0 + b.y1) * 0.5 + s.input.sel_dy
+    let hw = ((b.x1 - b.x0) * c + (b.y1 - b.y0) * sn) * 0.5 * k
+    let hh = ((b.x1 - b.x0) * sn + (b.y1 - b.y0) * c) * 0.5 * k
+    .Some(InkBBox { x0: cx - hw, y0: cy - hh, x1: cx + hw, y1: cy + hh })
+}
+
+/// Starts a transform gesture from the pre-gesture page snapshot. The selection indices stay
+/// valid against `pending_page` throughout the drag.
+pub fn start_selection_transform(mut s: State, action: SelectionAction, press_x: f32, press_y: f32) -> bool {
+    if action == .Idle || selection_count(s) == 0u64 { return false }
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    let page = s.doc.notebooks[ni].pages[pi].clone()
+    let .Some(b) = selection_bbox(s) else { return false }
+    snapshot_page(mut s)
+    // Temporarily remove selected strokes (and selected text boxes) from the page so tiles and
+    // UI text layers show only the remaining page; the live preview draws the selection.
+    let kept: Vec<Stroke> = []
+    for i in 0..page.strokes.len() {
+        if !sel_stroke_selected(s, i) { kept.push(page.strokes[i].clone()) }
+    }
+    s.doc.notebooks[ni].pages[pi].strokes = move kept
+    let kept_t: Vec<TextBox> = []
+    for i in 0..page.texts.len() {
+        if !sel_text_selected(s, i) { kept_t.push(page.texts[i].clone()) }
+    }
+    s.doc.notebooks[ni].pages[pi].texts = move kept_t
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    // Bake the selected strokes once into a selection-local mesh (page coordinates relative to
+    // the selection bbox), including selected text boxes as UI text nodes drawn in the preview.
+    let g = editor_page_geom(s, s.view.width, s.view.height)
+    let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
+    let local_scale = std.num.max<f32>(g.scale, 0.05)
+    let xf = Xform {
+        ox: -b.x0
+        oy: -b.y0
+        scale: 1.0
+        feather: 0.7 / std.num.max<f32>(local_scale * dpr, 0.01)
+    }
+    let tris: Vec<InkTri> = []
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < page.strokes.len() {
+            let st = page.strokes[idx]
+            if st.tool == TOOL_HIGHLIGHT { stroke_tris(mut tris, st, xf, false) }
+        }
+    }
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < page.strokes.len() {
+            let st = page.strokes[idx]
+            if st.tool != TOOL_HIGHLIGHT { stroke_tris(mut tris, st, xf, false) }
+        }
+    }
+    s.input.sel_preview = move tris
+    s.input.sel_bbox = b
+    s.input.sel_action = action
+    s.input.sel_dx = 0.0
+    s.input.sel_dy = 0.0
+    s.input.sel_scale = 1.0
+    s.input.sel_rot = 0.0
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let ddx = press_x - cx
+    let ddy = press_y - cy
+    s.input.sel_start_dist = std.num.max<f32>(std.f32.sqrt(ddx * ddx + ddy * ddy), 1.0)
+    s.input.sel_start_angle = std.f32.atan2(ddy, ddx)
+    s.input.move_changed = false
+    s.input.last_x = press_x
+    s.input.last_y = press_y
+    s.input.gesture = Gesture.MoveSelection
+    s.content_rev += 1u64
+    true
+}
+
+/// Updates the live transform from the pointer's page coordinates. No page data or tiles are
+/// rebuilt here; only the transform values change and the preview is transformed by the UI.
+pub fn update_selection_transform(mut s: State, x: f32, y: f32) {
+    if s.input.sel_action == .Idle { return }
+    let b = s.input.sel_bbox
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let (pw, ph) = s.page_size()
+    let old_dx = s.input.sel_dx
+    let old_dy = s.input.sel_dy
+    let old_scale = s.input.sel_scale
+    let old_rot = s.input.sel_rot
+    match s.input.sel_action {
+        .Move => {
+            let max_dx = std.num.max<f32>(-b.x0, pw - b.x1)
+            let max_dy = std.num.max<f32>(-b.y0, ph - b.y1)
+            s.input.sel_dx = std.num.clamp<f32>(x - s.input.press_x, -b.x0, max_dx)
+            s.input.sel_dy = std.num.clamp<f32>(y - s.input.press_y, -b.y0, max_dy)
+        }
+        .Scale => {
+            let dx = x - cx
+            let dy = y - cy
+            let dist = std.f32.sqrt(dx * dx + dy * dy)
+            let k = dist / std.num.max<f32>(s.input.sel_start_dist, 1.0)
+            // Keep the scaled selection inside the page bounds around its centre when possible.
+            let half_w = (b.x1 - b.x0) * 0.5
+            let half_h = (b.y1 - b.y0) * 0.5
+            let max_k_x = if half_w > 0.01 { std.num.min<f32>(cx, pw - cx) / half_w } else { 100.0 }
+            let max_k_y = if half_h > 0.01 { std.num.min<f32>(cy, ph - cy) / half_h } else { 100.0 }
+            let cap = std.num.max<f32>(0.05, std.num.min<f32>(max_k_x, max_k_y))
+            s.input.sel_scale = std.num.clamp<f32>(k, 0.05, std.num.min<f32>(20.0, cap))
+        }
+        .Rotate => {
+            let dx = x - cx
+            let dy = y - cy
+            let ang = std.f32.atan2(dy, dx)
+            let delta = ang - s.input.sel_start_angle
+            while delta > 3.14159265 { delta -= 6.2831853 }
+            while delta < -3.14159265 { delta += 6.2831853 }
+            s.input.sel_rot = delta * 180.0 / 3.14159265
+        }
+        .Idle => ()
+    }
+    let changed = s.input.sel_dx != old_dx || s.input.sel_dy != old_dy
+        || s.input.sel_scale != old_scale || s.input.sel_rot != old_rot
+    if changed {
+        s.input.move_changed = true
+        s.content_rev += 1u64
+    }
+}
+
+fn reset_selection_transform(mut s: State) {
+    s.input.sel_action = .Idle
+    s.input.sel_dx = 0.0
+    s.input.sel_dy = 0.0
+    s.input.sel_scale = 1.0
+    s.input.sel_rot = 0.0
+    s.input.sel_preview.clear()
+    s.input.move_changed = false
+}
+
+/// Returns a copy of `src` with the selected strokes/text boxes transformed by the current
+/// live move/scale/rotate values (rotation/scaling about the original selection centre).
+pub fn transform_selection_page(s: State, src: Page) -> Page {
+    let out = src.clone()
+    let b = s.input.sel_bbox
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let k = s.input.sel_scale
+    let theta = s.input.sel_rot * 3.14159265 / 180.0
+    let co = std.f32.cos(theta)
+    let si = std.f32.sin(theta)
+    let tx = cx + s.input.sel_dx
+    let ty = cy + s.input.sel_dy
+    for kk in 0..s.input.selection.len() {
+        let idx = s.input.selection[kk]
+        if idx >= out.strokes.len() { continue }
+        let st = out.strokes[idx].clone()
+        for j in 0..st.points.len() {
+            let p = st.points[j]
+            let lx = (p.x - cx) * k
+            let ly = (p.y - cy) * k
+            st.points[j].x = tx + lx * co - ly * si
+            st.points[j].y = ty + lx * si + ly * co
+        }
+        st.size = std.num.max<f32>(0.2, st.size * k)
+        out.strokes[idx] = move st
+    }
+    // Text boxes (selected by the selection tool): scale size/width, rotate, keep centre.
+    for kk in 0..s.input.text_selection.len() {
+        let idx = s.input.text_selection[kk]
+        if idx >= out.texts.len() { continue }
+        let old = out.texts[idx].clone()
+        let h = text_box_height(old)
+        let ocx = old.x + old.w * 0.5
+        let ocy = old.y + h * 0.5
+        let lx = (ocx - cx) * k
+        let ly = (ocy - cy) * k
+        let ncx = tx + lx * co - ly * si
+        let ncy = ty + lx * si + ly * co
+        let nw = std.num.max<f32>(12.0, old.w * k)
+        let nsz = std.num.max<f32>(4.0, old.size * k)
+        let probe = TextBox {
+            x: 0.0, y: 0.0, w: nw, text: old.text.clone(), size: nsz, color: old.color, rot: old.rot
+        }
+        let nh = text_box_height(probe)
+        let tb = TextBox {
+            x: ncx - nw * 0.5
+            y: ncy - nh * 0.5
+            w: nw
+            text: old.text.clone()
+            size: nsz
+            color: old.color
+            rot: old.rot
+        }
+        out.texts[idx] = move tb
+    }
+    move out
+}
+
+/// Finishes/cancels the active selection transform. On commit the transformed page replaces the
+/// temporary page and one undo snapshot is pushed; on cancel/no-op the pre-gesture snapshot is
+/// restored. Selection indices stay valid either way.
+pub fn finish_selection_transform(mut s: State, commit: bool) {
+    if s.input.sel_action == .Idle && s.input.gesture != Gesture.MoveSelection {
+        reset_selection_transform(mut s)
+        return
+    }
+    if s.page_slot() is .Some((ni, pi)) {
+        if commit && s.input.move_changed && s.input.pending_valid {
+            let page = transform_selection_page(s, s.input.pending_page)
+            s.doc.notebooks[ni].pages[pi] = move page
+            s.doc.notebooks[ni].pages[pi].loaded = true
+            commit_pending(mut s)
+            note_ink_structural(mut s)
+            s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+        } else {
+            if s.input.pending_valid {
+                s.doc.notebooks[ni].pages[pi] = s.input.pending_page.clone()
+                s.input.pending_valid = false
+                s.input.pending_page = Page {}
+                note_ink_structural(mut s)
+                s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            }
+        }
+    }
+    reset_selection_transform(mut s)
+    s.input.gesture = Gesture.Idle
+    s.content_rev += 1u64
+}
+
+/// Agent helper: drag the current selection by a page-point delta (or leave the preview active).
+pub fn agent_selection_move(mut s: State, dx: f32, dy: f32, preview_only: bool) {
+    let .Some(b) = selection_bbox(s) else { return }
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: cx + dx, y: cy + dy, p: 0.55, t_ns: 2_000_000u64 })
+    if !preview_only { fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 }) }
+}
+
+/// Agent helper: drag a corner handle to scale the current selection around its centre.
+pub fn agent_selection_scale(mut s: State, factor: f32) {
+    let .Some(b) = selection_bbox(s) else { return }
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let px = b.x1
+    let py = b.y1
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: px, y: py, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: cx + (px - cx) * factor, y: cy + (py - cy) * factor, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+}
+
+/// Agent helper: drag the rotation knob clockwise by `degrees` around the selection centre.
+pub fn agent_selection_rotate(mut s: State, degrees: f32) {
+    let .Some(b) = selection_bbox(s) else { return }
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let kx = cx
+    let ky = b.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
+    let rad = std.f32.sqrt((kx - cx) * (kx - cx) + (ky - cy) * (ky - cy))
+    let a0 = std.f32.atan2(ky - cy, kx - cx)
+    let a1 = a0 + degrees * 3.14159265 / 180.0
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: kx, y: ky, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: cx + std.f32.cos(a1) * rad, y: cy + std.f32.sin(a1) * rad, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+}

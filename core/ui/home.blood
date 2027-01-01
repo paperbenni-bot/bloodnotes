@@ -22,13 +22,6 @@ fn text_contains_ci(hay: str, needle: str) -> bool {
     h.contains(n)
 }
 
-fn home_cols(w: f32) -> u64 {
-    // Aim for ~148dp cards (+12dp gutter) so large tablets show many items instead of a few.
-    let usable = std.num.max<f32>(220.0, w - 36.0)
-    let n = ((usable + 12.0) / 160.0).to_u64()
-    std.num.clamp<u64>(n, 2u64, 8u64)
-}
-
 fn cover_art(mut v: ui.View<Msg>, cover_w: f32, cover_h: f32) {
     v.canvas_static("cover_art", ui.Size { w: cover_w, h: cover_h }) { mut c =>
         let soft = ui.Color.srgb(255u8, 255u8, 255u8, 0.20)
@@ -60,14 +53,6 @@ fn more_button(mut v: ui.View<Msg>, s: State, key: str, move msg: Msg) {
     }
 }
 
-fn home_preview_h(card_w: f32) -> f32 {
-    (card_w - 12.0) * 1.05
-}
-
-fn home_card_h(card_w: f32) -> f32 {
-    home_preview_h(card_w) + 52.0
-}
-
 fn note_card(mut v: ui.View<Msg>, s: State, nb: Notebook, card_w: f32, ix: u64) {
     let card_st = v.style(ui.Style {
         bg: .Some(COL_SURFACE)
@@ -83,8 +68,8 @@ fn note_card(mut v: ui.View<Msg>, s: State, nb: Notebook, card_w: f32, ix: u64) 
     let title_st = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_INK))
     let meta_st = v.style(text_style(font(9.5, ui.FACE_MEDIUM), COL_MUTED))
     let inner_w = card_w - 12.0
-    let base_h = home_preview_h(card_w)
-    let card_h = home_card_h(card_w)
+    let base_h = home_preview_h_for(card_w)
+    let card_h = home_card_h_for(card_w)
     let area_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 10.0, clip_children: true, border_w: 1.0, border: .Some(COL_LINE) })
     let (pw, ph) = (if nb.page_w >= 50.0 { nb.page_w } else { PAGE_W }, if nb.page_h >= 50.0 { nb.page_h } else { PAGE_H })
     // Crop-to-fill thumbnail: cover the preview box and let the rounded container clip the
@@ -148,7 +133,7 @@ fn folder_card(mut v: ui.View<Msg>, s: State, folder: FolderInfo, card_w: f32) {
     let meta_st = v.style(text_style(font(9.5, ui.FACE_MEDIUM), COL_MUTED))
     let tile_st = v.style(ui.Style { bg: .Some(rgb(cover_color(folder.color.to_u64()))), radius: 10.0, clip_children: true })
     let inner_w = card_w - 12.0
-    let card_h = home_card_h(card_w)
+    let card_h = home_card_h_for(card_w)
     v.col("folder_${folder.id}", ui.Box { w: .Fixed(card_w), h: .Fixed(card_h), style: card_st, gap: 5.0 }) { mut v =>
         v.row("info", ui.Box { w: .Fixed(inner_w), h: .Hug, gap: 4.0, align: .Start }) { mut v =>
             v.col("labels", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
@@ -706,6 +691,114 @@ fn home_overlay(mut v: ui.View<Msg>, s: State) {
     }
 }
 
+
+@derive(Copy, Eq)
+enum HomeLibMode {
+    Library
+    Folder
+    Search
+}
+
+/// Shared home library/search content column. `content_h > 0` pins the exact height used by
+/// the kinetic search viewport; normal home mode lets it Hug inside `View.scroll`.
+fn home_library_content(
+    mut v: ui.View<Msg>, s: State, mode: HomeLibMode, query: str, folder_nm: str,
+    cols: u64, gap: f32, card_w: f32, content_h: f32
+) {
+    let pad = 18.0
+    let searching = mode == .Search
+    let folder_valid = mode == .Folder
+    let sub_st = v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED))
+    v.col("lib_content", ui.Box {
+        w: .Fill, h: if content_h > 0.0 { .Fixed(content_h) } else { .Hug }, gap: 14.0,
+        pad: ui.Insets { left: pad, top: 4.0, right: pad, bottom: s.view.safe_bottom + 106.0 }
+    }) { mut v =>
+        // One mixed list of folders and notes for the current level (or global
+        // search results). Folders come first, then notes, in the same grid.
+        let fids: Vec<u64> = []
+        let list_parent = if folder_valid && !searching { s.home_folder } else { 0u64 }
+        for i in 0..s.doc.folders.len() {
+            let f = s.doc.folders[i]
+            if searching {
+                if text_contains_ci(f.name, query) { fids.push(f.id) }
+            } else if f.parent == list_parent {
+                fids.push(f.id)
+            }
+        }
+        let nids: Vec<u64> = []
+        for i in 0..s.doc.notebooks.len() {
+            let nb = s.doc.notebooks[i]
+            let folder_ok = if searching { true } else if folder_valid { nb.folder == s.home_folder } else { nb.folder == 0u64 }
+            if folder_ok && search_note_matches(s, nb, query) { nids.push(nb.id) }
+        }
+        let total_items = fids.len() + nids.len()
+        if total_items > 0u64 {
+            let start = 0u64
+            while start < total_items {
+                v.row("grid_${start}", ui.Box { w: .Fill, h: .Hug, gap: gap, align: .Start }) { mut v =>
+                    for c in 0..cols {
+                        let idx = start + c
+                        if idx < total_items {
+                            if idx < fids.len() {
+                                if folder_index(s.doc, fids[idx]) is .Some(k) {
+                                    let f = s.doc.folders[k].clone()
+                                    folder_card(mut v, s, f, card_w)
+                                }
+                            } else if notebook_index(s.doc, nids[idx - fids.len()]) is .Some(k) {
+                                let nb = s.doc.notebooks[k].clone()
+                                note_card(mut v, s, nb, card_w, k)
+                            }
+                        }
+                    }
+                }
+                start += cols
+            }
+            // Matching pages (typed text, page titles, PDF text) with direct
+            // jump targets; tapping opens the notebook at that page.
+            if searching && s.search.hits.len() > 0u64 {
+                let hit_n = std.num.min<u64>(s.search.hits.len(), HOME_SEARCH_HITS_MAX)
+                let sec_st = v.style(text_style(font(10.5, ui.FACE_BOLD), COL_MUTED))
+                let ht = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_INK))
+                let hs = v.style(text_style(font(11.0, ui.FACE_REGULAR), COL_MUTED))
+                let row_st = v.style(ui.Style {
+                    bg: .Some(COL_SURFACE)
+                    hover_bg: .Some(COL_CARD_HOVER)
+                    pressed_bg: .Some(COL_PRESSED)
+                    radius: 12.0
+                    border_w: 1.0
+                    border: .Some(COL_LINE)
+                    pad: ui.Insets.xy(12.0, 8.0)
+                })
+                v.col("search_pages", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.text("lbl", "${s.search.hits.len()} matching ${if s.search.hits.len() == 1u64 { "page" } else { "pages" }}", sec_st)
+                    for hi in 0..hit_n {
+                        let hit = s.search.hits[hi]
+                        let nb_title = "Notebook"
+                        if notebook_index(s.doc, hit.nb_id) is .Some(nbi) {
+                            nb_title = s.doc.notebooks[nbi].title.clone()
+                        }
+                        v.col("hit_$hi", ui.Box { w: .Fill, h: .Fixed(SEARCH_HIT_H), style: row_st, gap: 2.0 }) { mut v =>
+                            v.on_click(Msg.OpenSearchHit(hit.nb_id, hit.page_ix))
+                            v.text("t", "$nb_title · ${hit.label}", ht)
+                            v.text_box("s", hit.snippet, .Fill, .Hug, hs)
+                        }
+                    }
+                }
+            }
+        } else if searching {
+            v.col("no_results", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { top: 42.0, bottom: 20.0 } }) { mut v =>
+                v.image("i", ui.Size { w: 28.0, h: 28.0 }, s.icon_image(ICON_SEARCH, false))
+                v.text("t", "No notes match \"$query\"", v.style(text_style(font(15.0, ui.FACE_BOLD), COL_INK)))
+                v.text("s", "Try another title or page name.", sub_st)
+            }
+        } else if folder_valid {
+            empty_folder(mut v, s, folder_nm)
+        } else {
+            empty_library(mut v, s)
+        }
+    }
+}
+
 fn home_screen(mut v: ui.View<Msg>, s: State) {
     let vp = v.vp()
     let title_st = v.style(text_style(font(26.0, ui.FACE_BOLD), COL_INK))
@@ -732,7 +825,7 @@ fn home_screen(mut v: ui.View<Msg>, s: State) {
     }
     let pad = 18.0
     let gap = 12.0
-    let cols = home_cols(vp.w)
+    let cols = home_cols_for(vp.w)
     let content_w = std.num.max<f32>(200.0, vp.w - pad * 2.0)
     let card_w = (content_w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
     let fab_st = circle_button_style(mut v, 58.0, true)
@@ -824,94 +917,16 @@ fn home_screen(mut v: ui.View<Msg>, s: State) {
                         }
                     }
                 }
-                v.scroll("library", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    v.col("lib_content", ui.Box {
-                        w: .Fill, h: .Hug, gap: 14.0,
-                        pad: ui.Insets { left: pad, top: 4.0, right: pad, bottom: s.view.safe_bottom + 106.0 }
-                    }) { mut v =>
-                        // One mixed list of folders and notes for the current level (or global
-                        // search results). Folders come first, then notes, in the same grid.
-                        let fids: Vec<u64> = []
-                        let list_parent = if folder_valid && !searching { s.home_folder } else { 0u64 }
-                        for i in 0..s.doc.folders.len() {
-                            let f = s.doc.folders[i]
-                            if searching {
-                                if text_contains_ci(f.name, query) { fids.push(f.id) }
-                            } else if f.parent == list_parent {
-                                fids.push(f.id)
-                            }
-                        }
-                        let nids: Vec<u64> = []
-                        for i in 0..s.doc.notebooks.len() {
-                            let nb = s.doc.notebooks[i]
-                            let folder_ok = if searching { true } else if folder_valid { nb.folder == s.home_folder } else { nb.folder == 0u64 }
-                            if folder_ok && search_note_matches(s, nb, query) { nids.push(nb.id) }
-                        }
-                        let total_items = fids.len() + nids.len()
-                        if total_items > 0u64 {
-                            let start = 0u64
-                            while start < total_items {
-                                v.row("grid_${start}", ui.Box { w: .Fill, h: .Hug, gap: gap, align: .Start }) { mut v =>
-                                    for c in 0..cols {
-                                        let idx = start + c
-                                        if idx < total_items {
-                                            if idx < fids.len() {
-                                                if folder_index(s.doc, fids[idx]) is .Some(k) {
-                                                    let f = s.doc.folders[k].clone()
-                                                    folder_card(mut v, s, f, card_w)
-                                                }
-                                            } else if notebook_index(s.doc, nids[idx - fids.len()]) is .Some(k) {
-                                                let nb = s.doc.notebooks[k].clone()
-                                                note_card(mut v, s, nb, card_w, k)
-                                            }
-                                        }
-                                    }
-                                }
-                                start += cols
-                            }
-                            // Matching pages (typed text, page titles, PDF text) with direct
-                            // jump targets; tapping opens the notebook at that page.
-                            if searching && s.search.hits.len() > 0u64 {
-                                let hit_n = std.num.min<u64>(s.search.hits.len(), 24u64)
-                                let sec_st = v.style(text_style(font(10.5, ui.FACE_BOLD), COL_MUTED))
-                                let ht = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_INK))
-                                let hs = v.style(text_style(font(11.0, ui.FACE_REGULAR), COL_MUTED))
-                                let row_st = v.style(ui.Style {
-                                    bg: .Some(COL_SURFACE)
-                                    hover_bg: .Some(COL_CARD_HOVER)
-                                    pressed_bg: .Some(COL_PRESSED)
-                                    radius: 12.0
-                                    border_w: 1.0
-                                    border: .Some(COL_LINE)
-                                    pad: ui.Insets.xy(12.0, 8.0)
-                                })
-                                v.col("search_pages", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                                    v.text("lbl", "${s.search.hits.len()} matching ${if s.search.hits.len() == 1u64 { "page" } else { "pages" }}", sec_st)
-                                    for hi in 0..hit_n {
-                                        let hit = s.search.hits[hi]
-                                        let nb_title = "Notebook"
-                                        if notebook_index(s.doc, hit.nb_id) is .Some(nbi) {
-                                            nb_title = s.doc.notebooks[nbi].title.clone()
-                                        }
-                                        v.col("hit_$hi", ui.Box { w: .Fill, h: .Hug, style: row_st, gap: 2.0 }) { mut v =>
-                                            v.on_click(Msg.OpenSearchHit(hit.nb_id, hit.page_ix))
-                                            v.text("t", "$nb_title · ${hit.label}", ht)
-                                            v.text_box("s", hit.snippet, .Fill, .Hug, hs)
-                                        }
-                                    }
-                                }
-                            }
-                        } else if searching {
-                            v.col("no_results", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { top: 42.0, bottom: 20.0 } }) { mut v =>
-                                v.image("i", ui.Size { w: 28.0, h: 28.0 }, s.icon_image(ICON_SEARCH, false))
-                                v.text("t", "No notes match \"$query\"", v.style(text_style(font(15.0, ui.FACE_BOLD), COL_INK)))
-                                v.text("s", "Try another title or page name.", sub_st)
-                            }
-                        } else if folder_valid {
-                            empty_folder(mut v, s, folder_nm)
-                        } else {
-                            empty_library(mut v, s)
-                        }
+                if searching {
+                    let content_h = home_search_content_h(s)
+                    let off = s.search.home_scroll.offset
+                    kinetic_scroll_view(mut v, "library_search", .Fill, off, content_h, .HomeSearch) { mut v =>
+                        home_library_content(mut v, s, .Search, query, folder_nm, cols, gap, card_w, content_h)
+                    }
+                } else {
+                    let mode = if folder_valid { HomeLibMode.Folder } else { HomeLibMode.Library }
+                    v.scroll("library", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        home_library_content(mut v, s, mode, query, folder_nm, cols, gap, card_w, 0.0)
                     }
                 }
             }

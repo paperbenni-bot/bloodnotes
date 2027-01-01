@@ -113,7 +113,11 @@ pub fn page_manager_dims(nb: bn.Notebook) -> bn.ThumbDims {
     bn.page_thumb_dims(nb.page_w, nb.page_h)
 }
 
-fn release_page_thumb_items(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+fn release_page_thumb_items(mut s: bn.State, host: u64) needs { ui.WindowHost, bnpdf.Pdfium } {
+    for i in 0..s.page_thumbs.reqs.len() {
+        bnpdf.worker_release(s.page_thumbs.reqs[i].req)
+    }
+    s.page_thumbs.reqs.clear()
     for i in 0..s.page_thumbs.items.len() {
         let img = s.page_thumbs.items[i].image
         if img != 0u32 && host != 0u64 { let _ = ui.WindowHost.release_image(host, img.to_u64()) }
@@ -122,7 +126,7 @@ fn release_page_thumb_items(mut s: bn.State, host: u64) needs { ui.WindowHost } 
 }
 
 /// Releases all uploaded page-manager previews immediately (folder reload / shutdown).
-pub fn release_page_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+pub fn release_page_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost, bnpdf.Pdfium } {
     release_page_thumb_items(mut s, host)
     s.page_thumbs.nb_id = 0u64
     s.page_thumbs.file = ""
@@ -131,7 +135,7 @@ pub fn release_page_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
 
 /// Keeps the page-preview cache scoped to the open page-manager session and current page
 /// identity/epoch; releases uploaded previews as soon as the sheet closes or pages change.
-pub fn sync_page_thumb_session(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+pub fn sync_page_thumb_session(mut s: bn.State, host: u64) needs { ui.WindowHost, bnpdf.Pdfium } {
     if s.screen != bn.Screen.Editor || !s.pages_open {
         if s.page_thumbs.items.len() > 0u64 { release_page_thumb_items(mut s, host) }
         s.page_thumbs.nb_id = 0u64
@@ -166,12 +170,12 @@ pub fn next_page_thumb_target(s: bn.State) -> Option<u64> {
     let total = nb.pages.len()
     if pi >= first && pi < last && pi < total {
         let pg = nb.pages[pi]
-        if !s.page_thumb_known(nb.id, pi, pg.rev) { return .Some(pi) }
+        if !s.page_thumb_known(nb.id, pi, pg.rev) && !s.page_thumb_inflight(pi) { return .Some(pi) }
     }
     let p = first
     while p < last && p < total {
         let pg = nb.pages[p]
-        if !s.page_thumb_known(nb.id, p, pg.rev) { return .Some(p) }
+        if !s.page_thumb_known(nb.id, p, pg.rev) && !s.page_thumb_inflight(p) { return .Some(p) }
         p += 1u64
     }
     .None
@@ -195,7 +199,12 @@ fn evict_page_thumb_outside_visible(mut s: bn.State, host: u64) needs { ui.Windo
 }
 
 pub fn page_thumbs_pending(s: bn.State) -> bool {
-    next_page_thumb_target(s) is .Some(_)
+    s.page_thumbs.reqs.len() > 0u64 || next_page_thumb_target(s) is .Some(_)
+}
+
+/// Composites page annotations over a worker-rendered PDF preview base image.
+pub fn overlay_worker_thumb(base: [u8], nb: bn.Notebook, page: bn.Page, dims: bn.ThumbDims) -> Vec<u8> {
+    bn.thumb_overlay_ink(base, dims.w, dims.h, page, nb.page_w, nb.page_h)
 }
 
 pub fn put_page_thumb(

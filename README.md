@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.13.0, arm64-v8a, Android 9+)** | [bloodnotes-0.13.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.13.0.apk) |
-| **Linux bundle (v0.13.0, x86_64)** | [bloodnotes-0.13.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.13.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.14.0, arm64-v8a, Android 9+)** | [bloodnotes-0.14.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.14.0.apk) |
+| **Linux bundle (v0.14.0, x86_64)** | [bloodnotes-0.14.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.14.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,45 +28,41 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.13.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.14.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.13.0 — text tool, library/PDF search with jump-to-page, stylus barrel-button eraser, breadcrumb folder navigation and smoother preview tiling.**
-> - **Text tool.** A new **T** tool places editable text boxes on any page (tap empty
->   space to create, tap an existing box to edit it). A floating field panel works with the
->   Android IME bridge and desktop keyboard; colour and size come from the options pill,
->   Done commits with one undo step, and Delete removes the box. Text wraps to its box width,
->   stays crisp at every zoom via the UI text renderer, appears in page-thumbnail/page-manager
->   previews, and exports to annotated PDFs as real selectable PDF text (Helvetica). Boxes
->   persist in each page payload (`texts`) with backward-compatible decoding of older notes.
-> - **Search with jump to matching pages.** The top search bar on home searches the whole
->   library, and a search button in the editor top bar searches the open notebook. Results
->   match notebook/page titles, typed text boxes, archived page text, and text extracted from
->   imported PDFs through PDFium; matching pages show a snippet and tapping one jumps straight
->   to that page. Indexing runs incrementally on host ticks with per-notebook caches keyed by
->   revision, so typing stays responsive.
-> - **Stylus barrel-button eraser.** The Android host reads stylus primary/secondary button
->   state and reports changes as wire event 210. Holding the barrel button turns the next
->   stylus touch (or a pen stroke already in progress) into an eraser; releasing it returns to
->   the selected pen/highlighter, with toolbar/options feedback while held.
-> - **Home navigation and layout.** Nested folders show tappable breadcrumbs back to any
->   ancestor; folders can be moved into or out of other folders (with cycle/self guards) via
->   the folder action sheet; and cards use a compact ~160 dp grid target so large tablets show
->   up to 8 columns instead of only a few oversized cards.
-> - **Smoothness and hidden-chrome stability.** Soft-mode 128 px preview tile bakes now run
->   under a shared per-frame CPU budget for first opens, page/scale changes, panning and
->   catch-up (full tiles upgrade under the same budget while the low-res active page underlay
->   keeps ink readable); blank previews are skipped; preview/tile scratch buffers are reused;
->   ZIP central directories parse once per visible-page batch; PDF thumbnail and 2048 px page
->   uploads are capped at one texture per frame. Tap-to-hide chrome now freezes editor layout
->   safe insets so Android immersive transitions cannot rescale/reposition the page or
->   rebuild ink tiles over the writing.
-> - **Tech-debt cleanup.** Runtime states use enums (`Screen`, `Overlay`, `Gesture`,
->   `PointerKind`, `UpdateStage`, `PageLayout`, `PageBtnKind`) while persisted `.bnote` wire
->   codes stay numeric and documented; Android event handling and desktop CLI parsing were
->   split into focused helpers; text editing and search live in their own core modules.
-> - 63 pure-Blood tests, lint/dead-code clean, 33 Lucide icons bundled, signed APK and Linux
+> **Status: v0.14.0 — inline text editing, selection scale/rotate transforms, text selection, quieter page manager, 100% hidden-chrome fit, save-as export and shared kinetic search scrolling.**
+> - **Inline text editing.** The text tool now edits directly on the page: the wrapped draft and
+>   accent caret render in place at the page position, with Done and Delete in the options pill
+>   and the same hidden IME/desktop keyboard bridge. No floating text field.
+> - **Selection scale/rotate and smoother moves.** Selected strokes and text boxes get scale
+>   corner handles and a rotate knob; moving many objects previews from a cached local mesh with
+>   container transform/CPU-rotated preview triangles instead of mutating points or rebuilding
+>   tiles on every pointer move, and commits as one undo step. Rotation UI stays hidden for
+>   text-only selections.
+> - **Text boxes are first-class selections.** Rect/lasso selection, click/hit testing, bounding
+>   boxes and handles include text boxes; selected text can be moved, scaled and deleted like ink.
+> - **Search placement and scrolling.** The editor search button moved to the far left before
+>   Back, aligned with the search panel. Home and editor search results now share pure-Blood
+>   kinetic scroll/fling state with the page manager (`core/scroll.blood`), touch-drag on Android
+>   scrolls editor results instead of drawing, and result lists clip smoothly at both ends.
+> - **Page-manager scrolling performance.** Visible PDF previews render asynchronously on the
+>   background worker with placeholders; completed textures upload and cache at most one per tick,
+>   fresh paper renders and uploads/cache writes defer while the grid is actively scrolling, and
+>   cache hits are capped per frame.
+> - **100% zoom and hidden chrome.** 100% fit uses the available content area: hiding chrome
+>   frees the top/bottom editor bars (safe insets still apply) so the page fills the newly
+>   available space, and showing chrome shrinks 100% back. Ink/camera geometry uses the same
+>   layout throughout the transition.
+> - **Export moved and asks where to save.** Export is a top-right editor action (disabled for
+>   paper-only notebooks) instead of a bottom toolbar share icon. Android opens the system
+>   `ACTION_CREATE_DOCUMENT` save picker; interactive Linux asks with a zenity save dialog.
+>   `--export-pdf` keeps automatic folder output for headless/CI use.
+> - **Tech-debt cleanup.** Shared one-axis scroll state/metrics in `core/scroll.blood` and the
+>   reusable clipped kinetic viewport helper in `core/ui/scroll_view.blood` replace the
+>   page-manager-only scroll copy; `EV_SCROLL_END` routing is generic across lists.
+> - 66 pure-Blood tests, lint/dead-code clean, 34 Lucide icons bundled, signed APK and Linux
 >   build.
 >
 > **v0.12.0 — virtualized, cached and kinetic page manager; line/ellipse/rectangle drawing tools; lasso and rectangle stroke selection.**
@@ -368,7 +364,7 @@ binary, so keep the folder together).
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/settings.png" width="23%" alt="Settings sheet: Notes folder, update check, website and version">
 </p>
 <p align="center">
-  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/text.png" width="30%" alt="Text tool: editable wrapped text boxes placed on a ruled page, with colour and size options">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/text.png" width="30%" alt="Text tool: inline wrapped text editing on a ruled page with caret and Done/Delete options">
   &nbsp;
   <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/search.png" width="30%" alt="Search: PDF text search results with page snippets and tap-to-jump">
   &nbsp;
@@ -380,7 +376,7 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.13.0
+## What works in v0.14.0
 
 - **Library, folders and thumbnails.** A Notewise-inspired home with search, one mixed grid of
   nested folders and notes, cover-cropped first-page thumbnails on fixed-height cards (text above,
@@ -397,8 +393,10 @@ refreshed only for major visual releases, not for every app release.
   pressure; eraser removes whole strokes; 40-step undo/redo per page; zoom (50–3200%), pan
   (finger/mouse drag), fit reset. **Shapes:** Line, Ellipse and Rectangle tools render a live
   drag preview and commit sampled pen strokes with pen colour/size. **Selection:** Lasso and
-  Rectangle select tools tint selected strokes with a bounding box; drag inside to move them
-  (page-clamped, single undo step) and use the options pill Delete button to remove them.
+  Rectangle select tools tint selected strokes and text boxes with a bounding box and scale
+  corner handles plus a rotate knob; drag inside to move, drag a corner to scale, drag the knob
+  to rotate (strokes), all committed as one undo step and clamped to the page; use Delete in the
+  options pill to remove the selection.
   Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
   The zoom pill is transient: it appears above the bottom bar after scroll/zoom activity and
@@ -406,28 +404,31 @@ refreshed only for major visual releases, not for every app release.
   wheel or Ctrl/Cmd + `=` / `-` / `0`. The page pill number opens the page manager: a virtualized
   scrollable grid of real cached page thumbnails (tap to jump, rename, delete, add) with
   pure-Blood kinetic touch scrolling on Android; only visible pages are rendered/cached and
-  persistent per-page cache files make warm opens instant. 100+ page notebooks grow the
-  indicator instead of truncating it. Two-finger pan and zoom work simultaneously, with pinch
+  persistent per-page cache files make warm opens instant, and previews render asynchronously
+  on the background worker while the grid scrolls. 100+ page notebooks grow the indicator
+  instead of truncating it. Two-finger pan and zoom work simultaneously, with pinch
   deadzone filtering so parallel two-finger scrolling never jitters the zoom. On Android, tapping
   Search or any dialog text field opens the system keyboard through the hidden-EditText IME
   bridge with selection and caret sync.
 - **Text tool.** The **T** toolbar button places editable text boxes on any page: tap empty
-  space to create, tap a box to edit it; type in the floating field panel (Android IME and
-  desktop keyboard), pick pen colours/sizes in the options pill, press Done to commit (one undo
-  step) or Delete to remove. Text wraps to the box width, draws crisp with the real UI font at
-  every zoom, appears in page thumbnails and page-manager previews through the shared bitmap
-  preview rasterizer, and is written into annotated PDF exports as real selectable text.
-- **Search.** The home top bar searches the whole library and the editor top-bar search button
-  searches the open notebook. Matches cover notebook/page titles, typed text boxes, archived
-  page text and PDF text extracted via PDFium; matching pages list a snippet and tapping one
-  jumps to that page. Extraction is incremental on host ticks with per-notebook caches keyed
-  by revision.
+  space to create, tap a box to edit it; the wrapped draft and caret appear inline on the page
+  (Android IME and desktop keyboard), with colour/size in the options pill and Done/Delete
+  beside them. Text boxes are selectable, movable, scalable and deletable with the selection
+  tools. Text wraps to the box width, draws crisp with the real UI font at every zoom, appears
+  in page thumbnails and page-manager previews through the shared bitmap preview rasterizer,
+  and is written into annotated PDF exports as real selectable text.
+- **Search.** The home top bar searches the whole library and the editor search button (far
+  left of the top bar, before Back) searches the open notebook. Matches cover notebook/page
+  titles, typed text boxes, archived page text and PDF text extracted via PDFium; matching
+  pages list a snippet and tapping one jumps to that page. Home and editor result lists share
+  pure-Blood kinetic scrolling with the page manager, so touch drags/flings coast smoothly.
+  Extraction is incremental on host ticks with per-notebook caches keyed by revision.
 - **Touch modes and chrome.** The hand/pencil icon at the right of the bottom toolbar toggles
   finger scrolling (default) and finger drawing/erasing; holding it shows a tooltip. In draw
   mode two fingers still pan and zoom. A single finger tap toggles all editor chrome; on Android
-  hiding chrome also enters immersive fullscreen (status and navigation bars hidden); editor
-  layout safe insets are frozen while hidden, so hiding/showing chrome never shifts, rescales
-  or rebuilds the page/ink tiles. A finger
+  hiding chrome also enters immersive fullscreen (status and navigation bars hidden); 100% fit
+  uses the newly available content area while chrome is hidden and shrinks back when it returns,
+  with ink/camera staying aligned to the same geometry. A finger
   tap in draw mode cancels the pending stroke instead of leaving a dot. Continuous layouts get
   a full-height right-edge page scrubber (top = first page, bottom = last) that fades out 2.5 s
   after activity. The page indicator opens a **Pages** sheet for jumping to, renaming and
@@ -467,11 +468,14 @@ refreshed only for major visual releases, not for every app release.
   Cached PDFium document/page handles are reused. When the active view and background worker
   are idle, up to two adjacent/visible PDF pages are prefetched as full-page high-resolution
   textures (max 2048 px, LRU 2) so neighbouring pages stay crisp while scrolling without
-  blocking interactive work. **Export** (share icon) writes `<name>-annotated.pdf` beside the notebook: original
-  PDF plus every stroke as real PDF path objects (pressure widths for pen, translucent Multiply
-  highlighter) and every text box as real PDF text objects, so text stays selectable and links
-  survive. Search extracts page text with PDFium to find and jump to matching pages. Exported `*-annotated.pdf` files are
-  not auto-imported as notebooks.
+  blocking interactive work. **Export** (top-right editor button, disabled for paper-only notes)
+  asks where to save: Android opens the system `ACTION_CREATE_DOCUMENT` save picker and desktop
+  uses a zenity save dialog; `--export-pdf` remains the automatic CLI path. The exported
+  `<name>-annotated.pdf` contains the original PDF plus every stroke as real PDF path objects
+  (pressure widths for pen, translucent Multiply highlighter) and every text box as real PDF
+  text objects, so text stays selectable and links survive. Search extracts page text with
+  PDFium to find and jump to matching pages. Exported `*-annotated.pdf` files are not
+  auto-imported as notebooks.
 - **Updater.** Same flow as the Set game: GitHub latest release → background download → banner
   with Install; Android uses PackageInstaller, Linux replaces the binary and restarts.
 - **Cross-platform + agent control.** Identical UI on Android and Linux. The Linux binary can

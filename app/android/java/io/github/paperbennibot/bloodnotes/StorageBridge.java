@@ -9,6 +9,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -30,6 +31,7 @@ public final class StorageBridge {
     private static final String KEY_TREE = "tree_uri";
     private static final int REQ_PICK = 4107;
     private static final int REQ_PDF = 4108;
+    private static final int REQ_EXPORT = 4109;
     private static final String EXT = ".bnote";
     private static final int MAX_FILES = 512;
     private static final long MAX_FILE = 512L * 1024L * 1024L;
@@ -40,6 +42,9 @@ public final class StorageBridge {
     // caches the bytes and the copy call consumes and releases the cache immediately.
     private static String cachedReadName;
     private static byte[] cachedReadData;
+    // Pending annotated-PDF payload while the system create-document picker is open.
+    private static byte[] pendingExportData;
+    private static String pendingExportName;
 
     private StorageBridge() {
     }
@@ -76,7 +81,63 @@ public final class StorageBridge {
         }
     }
 
+    /** Asks the user where to save an annotated PDF and writes `data` to the chosen document. */
+    static boolean exportPdf(Context ctx, String name, byte[] data) {
+        Activity a = activity;
+        if (a == null || data == null) return false;
+        String suggested = (name == null || name.isEmpty()) ? "bloodnotes-export.pdf" : name;
+        if (!suggested.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) suggested = suggested + ".pdf";
+        try {
+            pendingExportData = data;
+            pendingExportName = suggested;
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/pdf");
+            intent.putExtra(Intent.EXTRA_TITLE, suggested);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            a.startActivityForResult(intent, REQ_EXPORT);
+            return true;
+        } catch (Throwable ignored) {
+            pendingExportData = null;
+            pendingExportName = null;
+            return false;
+        }
+    }
+
+    private static void finishExport(Activity a, int resultCode, Intent data) {
+        byte[] payload = pendingExportData;
+        String name = pendingExportName;
+        pendingExportData = null;
+        pendingExportName = null;
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null || payload == null) {
+            return;
+        }
+        OutputStream os = null;
+        boolean ok = false;
+        try {
+            os = a.getContentResolver().openOutputStream(data.getData(), "wt");
+            if (os != null) {
+                os.write(payload);
+                os.flush();
+                ok = true;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (os != null) {
+                try { os.close(); } catch (Throwable ignored) {}
+            }
+        }
+        String msg = ok ? "Exported " + name : "Could not save PDF";
+        try { Toast.makeText(a, msg, Toast.LENGTH_SHORT).show(); } catch (Throwable ignored) {}
+    }
+
     static void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_EXPORT) {
+            Activity a = activity;
+            if (a != null) finishExport(a, resultCode, data);
+            else { pendingExportData = null; pendingExportName = null; }
+            return;
+        }
         if (resultCode != Activity.RESULT_OK || data == null) return;
         Activity a = activity;
         if (a == null) return;

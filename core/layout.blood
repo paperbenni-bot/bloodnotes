@@ -336,11 +336,13 @@ pub const EDITOR_TOP_H: f32 = 60.0
 pub const EDITOR_BOTTOM_H: f32 = 108.0
 
 pub fn editor_chrome_top(s: State) -> f32 {
-    s.view.layout_safe_top + EDITOR_TOP_H
+    // Hidden chrome frees its bar height so fit-to-screen 100% zoom fills the extra space;
+    // showing chrome again (or Android system bars returning) shrinks 100% back to fit.
+    s.view.safe_top + (if s.chrome_hidden { 0.0 } else { EDITOR_TOP_H })
 }
 
 pub fn editor_chrome_bottom(s: State) -> f32 {
-    s.view.layout_safe_bottom + EDITOR_BOTTOM_H
+    s.view.safe_bottom + (if s.chrome_hidden { 0.0 } else { EDITOR_BOTTOM_H })
 }
 
 pub fn canvas_area_h(s: State) -> f32 {

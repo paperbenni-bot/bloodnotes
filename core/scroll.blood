@@ -1,0 +1,364 @@
+/// Reusable pure-Blood kinetic scroll state and list metrics shared by the page manager, home
+/// search results and editor search results. One implementation of velocity sampling,
+/// SplineOverScroller-style fling planning and tick integration serves every scrollable list.
+namespace bn
+
+/// Time after the last input during which a list still counts as actively scrolling (hosts use
+/// this to defer expensive preview work while the user is dragging/flinging).
+pub const SCROLL_ACTIVE_NS: u64 = 140_000_000u64;
+
+/// Generic one-axis scroll state (offset grows downward).
+pub struct ScrollState {
+    pub offset: f32 = 0.0
+    pub max: f32 = 0.0
+    pub fling_active: bool = false
+    pub fling_start_ns: u64 = 0u64
+    pub fling_start: f32 = 0.0
+    pub fling_dist: f32 = 0.0
+    pub fling_dur_ns: u64 = 0u64
+    pub fling_tick_pending: bool = false
+    pub last_input_ns: u64 = 0u64
+    pub samples: Vec<PanSample> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScrollArea {
+    PageManager
+    HomeSearch
+    EditorSearch
+}
+
+pub fn scroll_reset(mut st: ScrollState, max: f32) {
+    st.offset = 0.0
+    st.max = std.num.max<f32>(max, 0.0)
+    st.fling_active = false
+    st.fling_start_ns = 0u64
+    st.fling_start = 0.0
+    st.fling_dist = 0.0
+    st.fling_dur_ns = 0u64
+    st.fling_tick_pending = false
+    st.last_input_ns = 0u64
+    st.samples.clear()
+}
+
+pub fn scroll_clamp(mut st: ScrollState, max: f32) {
+    st.max = std.num.max<f32>(max, 0.0)
+    st.offset = std.num.clamp<f32>(st.offset, 0.0, st.max)
+}
+
+fn scroll_record(mut st: ScrollState, t_ns: u64) {
+    let t = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
+    let y = st.offset
+    let n = st.samples.len()
+    if n > 0u64 {
+        let last = st.samples[n - 1u64]
+        if t < last.t_ns { return }
+        if t - last.t_ns > FLING_STOP_GAP_NS {
+            st.samples.clear()
+        } else if t == last.t_ns {
+            st.samples[n - 1u64] = PanSample { t_ns: t, x: y, y: 0.0 }
+            return
+        }
+    }
+    st.samples.push(PanSample { t_ns: t, x: y, y: 0.0 })
+    while st.samples.len() > PAN_SAMPLE_CAP {
+        st.samples = st.samples.slice(1u64, st.samples.len())
+    }
+    if st.samples.len() > 1u64 {
+        let newest = st.samples[st.samples.len() - 1u64].t_ns
+        while st.samples.len() > 1u64 && newest - st.samples[0u64].t_ns > FLING_WINDOW_NS {
+            st.samples = st.samples.slice(1u64, st.samples.len())
+        }
+    }
+}
+
+pub fn scroll_stop_fling(mut st: ScrollState) {
+    st.fling_active = false
+    st.fling_dur_ns = 0u64
+    st.fling_dist = 0.0
+}
+
+/// Applies one direct/wheel scroll delta (positive scrolls content up / offset down).
+pub fn scroll_by(mut st: ScrollState, dy: f32, max: f32, t_ns: u64) {
+    if !std.f32.is_finite(dy) || dy == 0.0 {
+        scroll_clamp(mut st, max)
+        return
+    }
+    if st.fling_active { scroll_stop_fling(mut st) }
+    scroll_clamp(mut st, max)
+    st.offset = std.num.clamp<f32>(st.offset + dy, 0.0, st.max)
+    let ts = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
+    st.last_input_ns = ts
+    scroll_record(mut st, ts)
+}
+
+/// Finishes a touch scroll and starts an OverScroller-equivalent fling from the recent samples
+/// when release velocity exceeds the native threshold. Returns true when a fling started.
+pub fn scroll_end(mut st: ScrollState, max: f32, t_ns: u64, reduce_motion: bool) -> bool {
+    scroll_clamp(mut st, max)
+    if reduce_motion || st.max <= 0.0 {
+        scroll_stop_fling(mut st)
+        st.samples.clear()
+        return false
+    }
+    let release = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
+    let n = st.samples.len()
+    if n == 0u64 { return false }
+    let last = st.samples[n - 1u64]
+    if release > last.t_ns && release - last.t_ns > FLING_STOP_GAP_NS {
+        st.samples.clear()
+        return false
+    }
+    if last.x != st.offset { scroll_record(mut st, release) }
+    let n2 = st.samples.len()
+    if n2 < 2u64 {
+        st.samples.clear()
+        return false
+    }
+    let .Some(raw_v) = estimate_velocity_axis(st.samples.view_of(), true) else {
+        st.samples.clear()
+        return false
+    }
+    let v = std.num.clamp<f32>(raw_v, -FLING_MAX_SPEED, FLING_MAX_SPEED)
+    if std.f32.abs(v) < FLING_MIN_SPEED {
+        st.samples.clear()
+        return false
+    }
+    let ax = plan_fling_axis(st.offset, v, 0.0, st.max)
+    if ax.dur_ns == 0u64 {
+        st.samples.clear()
+        return false
+    }
+    st.fling_active = true
+    st.fling_start_ns = st.samples[n2 - 1u64].t_ns
+    st.fling_start = st.offset
+    st.fling_dist = ax.dist
+    st.fling_dur_ns = ax.dur_ns
+    st.last_input_ns = release
+    st.samples.clear()
+    true
+}
+
+pub fn scroll_cancel(mut st: ScrollState) {
+    scroll_stop_fling(mut st)
+    st.samples.clear()
+}
+
+/// Advances one fling frame. Returns true when the offset changed or the fling ended.
+pub fn scroll_tick(mut st: ScrollState, now_ns: u64, max: f32) -> bool {
+    if !st.fling_active { return false }
+    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
+    if now <= st.fling_start_ns { return false }
+    let elapsed = now - st.fling_start_ns
+    scroll_clamp(mut st, max)
+    let old = st.offset
+    let dur = st.fling_dur_ns
+    let want = if dur == 0u64 || elapsed >= dur {
+        st.fling_start + st.fling_dist
+    } else {
+        let (df, _) = fling_spline_sample(elapsed, dur)
+        st.fling_start + df * st.fling_dist
+    }
+    st.offset = std.num.clamp<f32>(want, 0.0, st.max)
+    let ended = dur == 0u64 || elapsed >= dur
+    if st.offset != old { st.last_input_ns = now }
+    if ended { scroll_stop_fling(mut st) }
+    st.offset != old || ended
+}
+
+/// True while a fling is active or the list moved within `SCROLL_ACTIVE_NS`.
+pub fn scroll_recent(st: ScrollState, now_ns: u64) -> bool {
+    if st.fling_active { return true }
+    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
+    st.last_input_ns != 0u64 && now >= st.last_input_ns && now - st.last_input_ns < SCROLL_ACTIVE_NS
+}
+
+// --- shared list metrics (search results and home cards) ----------------------
+
+pub const SEARCH_HIT_H: f32 = 58.0;
+pub const SEARCH_HIT_GAP: f32 = 4.0;
+pub const HOME_HIT_GAP: f32 = 6.0;
+pub const SEARCH_LIST_MAX: u64 = 64u64;
+pub const HOME_SEARCH_HITS_MAX: u64 = 24u64;
+
+pub fn search_list_h(view_h: f32) -> f32 {
+    std.num.clamp<f32>(view_h * 0.30, 120.0, 300.0)
+}
+
+pub fn search_list_content_h(hit_count: u64) -> f32 {
+    let n = std.num.min<u64>(hit_count, SEARCH_LIST_MAX)
+    if n == 0u64 { return 0.0 }
+    n.to_f32() * SEARCH_HIT_H + (n - 1u64).to_f32() * SEARCH_HIT_GAP
+}
+
+pub fn editor_search_scroll_max(s: State) -> f32 {
+    let content = search_list_content_h(s.search.hits.len())
+    let view_h = search_list_h(s.view.height)
+    std.num.max<f32>(0.0, content - view_h)
+}
+
+/// Home card grid helpers shared by the home UI and search scroll metrics.
+pub fn home_cols_for(w: f32) -> u64 {
+    let usable = std.num.max<f32>(220.0, w - 36.0)
+    let n = ((usable + 12.0) / 160.0).to_u64()
+    std.num.clamp<u64>(n, 2u64, 8u64)
+}
+
+pub fn home_preview_h_for(card_w: f32) -> f32 {
+    (card_w - 12.0) * 1.05
+}
+
+pub fn home_card_h_for(card_w: f32) -> f32 {
+    home_preview_h_for(card_w) + 52.0
+}
+
+fn home_hits_section_h(hit_count: u64) -> f32 {
+    let n = std.num.min<u64>(hit_count, HOME_SEARCH_HITS_MAX)
+    if n == 0u64 { return 0.0 }
+    15.0 + 6.0 + n.to_f32() * SEARCH_HIT_H + (n - 1u64).to_f32() * HOME_HIT_GAP
+}
+
+/// Height of the home library content when a search query is active (matching the search-mode
+/// layout in `core/ui/home.blood`).
+pub fn home_search_content_h(s: State) -> f32 {
+    let query = std.text.trim(s.search_text)
+    if query.len() == 0u64 { return 0.0 }
+    let pad = 18.0
+    let gap = 12.0
+    let cols = home_cols_for(s.view.width)
+    let content_w = std.num.max<f32>(200.0, s.view.width - pad * 2.0)
+    let card_w = (content_w - gap * (cols - 1u64).to_f32()) / cols.to_f32()
+    let card_h = home_card_h_for(card_w)
+    let folders = 0u64
+    for i in 0..s.doc.folders.len() {
+        if text_contains_ci(s.doc.folders[i].name, query) { folders += 1u64 }
+    }
+    let notes = 0u64
+    for i in 0..s.doc.notebooks.len() {
+        if search_note_matches(s, s.doc.notebooks[i], query) { notes += 1u64 }
+    }
+    let total = folders + notes
+    let rows = if total == 0u64 { 0u64 } else { (total + cols - 1u64) / cols }
+    let grid_h = if rows == 0u64 { 0.0 } else { rows.to_f32() * card_h + (rows - 1u64).to_f32() * 14.0 }
+    let hits_h = home_hits_section_h(s.search.hits.len())
+    let col_h = grid_h
+    if hits_h > 0.0 {
+        if col_h > 0.0 { col_h += 14.0 }
+        col_h += hits_h
+    }
+    if total == 0u64 && hits_h <= 0.0 { col_h = 150.0 }
+    4.0 + col_h + s.view.safe_bottom + 106.0
+}
+
+/// Approximate viewport height of the home library above the FAB padding.
+pub fn home_search_view_h(s: State) -> f32 {
+    std.num.max<f32>(120.0, s.view.height - s.view.safe_top - 112.0)
+}
+
+pub fn home_search_scroll_max(s: State) -> f32 {
+    let content = home_search_content_h(s)
+    let view_h = home_search_view_h(s)
+    std.num.max<f32>(0.0, content - view_h)
+}
+
+// --- unified scroll operations across page manager / home search / editor search ---
+
+pub fn any_scroll_fling_active(s: State) -> bool {
+    if s.screen == Screen.Editor && s.pages_open && s.page_mgr.scroll.fling_active { return true }
+    if s.screen == Screen.Editor && s.search.open && s.search.editor_scroll.fling_active { return true }
+    if s.screen == Screen.Home && std.text.trim(s.search_text).len() > 0u64
+        && s.search.home_scroll.fling_active { return true }
+    false
+}
+
+/// Advances every active scroll's fling spline (used by Android frame ticks and Linux timers).
+pub fn scroll_tick_all(mut s: State, now_ns: u64) -> bool {
+    let changed = page_scroll_tick(mut s, now_ns)
+    let es = if s.screen == Screen.Editor && s.search.open {
+        let max = editor_search_scroll_max(s)
+        scroll_tick(mut s.search.editor_scroll, now_ns, max)
+    } else { false }
+    let hs = if s.screen == Screen.Home && std.text.trim(s.search_text).len() > 0u64 {
+        let max = home_search_scroll_max(s)
+        scroll_tick(mut s.search.home_scroll, now_ns, max)
+    } else { false }
+    changed || es || hs
+}
+
+/// Routes a direct scroll delta (wheel / Android touch scroll conversion) to the target list.
+pub fn scroll_area_by(mut s: State, area: ScrollArea, dy: f32, t_ns: u64) {
+    match area {
+        .PageManager => page_scroll_by(mut s, dy, t_ns),
+        .HomeSearch => {
+            if s.screen != Screen.Home || std.text.trim(s.search_text).len() == 0u64 { return }
+            let max = home_search_scroll_max(s)
+            scroll_by(mut s.search.home_scroll, dy, max, t_ns)
+        }
+        .EditorSearch => {
+            if s.screen != Screen.Editor || !s.search.open { return }
+            let max = editor_search_scroll_max(s)
+            scroll_by(mut s.search.editor_scroll, dy, max, t_ns)
+        }
+    }
+}
+
+/// Finishes the scroll owning the current touch (host EV_SCROLL_END), starting its fling.
+pub fn scroll_host_end(mut s: State, cancel: bool, t_ns: u64) {
+    if s.screen == Screen.Editor && s.pages_open {
+        if cancel { page_scroll_cancel(mut s) } else { page_scroll_end(mut s, t_ns) }
+        return
+    }
+    if s.screen == Screen.Editor && s.search.open {
+        if cancel {
+            scroll_cancel(mut s.search.editor_scroll)
+        } else {
+            let max = editor_search_scroll_max(s)
+            let _ = scroll_end(mut s.search.editor_scroll, max, t_ns, s.view.reduce_motion)
+        }
+        return
+    }
+    if s.screen == Screen.Home && std.text.trim(s.search_text).len() > 0u64 {
+        if cancel {
+            scroll_cancel(mut s.search.home_scroll)
+        } else {
+            let max = home_search_scroll_max(s)
+            let _ = scroll_end(mut s.search.home_scroll, max, t_ns, s.view.reduce_motion)
+        }
+    }
+}
+
+pub fn schedule_scroll_tick(mut s: State, area: ScrollArea, mut cmds: ui.Cmds<Msg>) {
+    if s.input.fling_host_ticks { return }
+    match area {
+        .PageManager => {
+            if page_scroll_fling_active(s) && !s.page_mgr.scroll.fling_tick_pending {
+                s.page_mgr.scroll.fling_tick_pending = true
+                cmds.after(std.time.millis(8), Msg.ScrollTick { area })
+            }
+        }
+        .EditorSearch => {
+            if s.screen == Screen.Editor && s.search.open && s.search.editor_scroll.fling_active
+                && !s.search.editor_scroll.fling_tick_pending {
+                s.search.editor_scroll.fling_tick_pending = true
+                cmds.after(std.time.millis(8), Msg.ScrollTick { area })
+            }
+        }
+        .HomeSearch => {
+            if s.screen == Screen.Home && s.search.home_scroll.fling_active
+                && !s.search.home_scroll.fling_tick_pending {
+                s.search.home_scroll.fling_tick_pending = true
+                cmds.after(std.time.millis(8), Msg.ScrollTick { area })
+            }
+        }
+    }
+}
+
+pub fn schedule_active_scroll_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.screen == Screen.Editor && s.pages_open {
+        schedule_scroll_tick(mut s, .PageManager, mut cmds)
+    } else if s.screen == Screen.Editor && s.search.open {
+        schedule_scroll_tick(mut s, .EditorSearch, mut cmds)
+    } else if s.screen == Screen.Home {
+        schedule_scroll_tick(mut s, .HomeSearch, mut cmds)
+    }
+}

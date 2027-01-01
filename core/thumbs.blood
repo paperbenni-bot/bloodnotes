@@ -315,8 +315,21 @@ pub struct PageThumb {
 }
 
 /// Runtime page-manager preview cache for the open notebook (released when closed).
+/// One in-flight background PDF page-manager preview request.
+@derive(Copy)
+pub struct PageThumbReq {
+    pub nb_id: u64 = 0u64
+    pub page_ix: u64 = 0u64
+    pub rev: u64 = 0u64
+    pub req: u64 = 0u64
+    pub w: u32 = 0u32
+    pub h: u32 = 0u32
+}
+
+/// Runtime page-manager preview cache for the open notebook (released when closed).
 pub struct PageThumbState {
     pub items: Vec<PageThumb> = []
+    pub reqs: Vec<PageThumbReq> = []
     pub nb_id: u64 = 0u64
     pub file: str = ""
     pub epoch: u64 = 0u64
@@ -350,6 +363,14 @@ pub fn State.page_thumb_known(s: State, nb_id: u64, pi: u64, rev: u64) -> bool {
     for i in 0..s.page_thumbs.items.len() {
         let t = s.page_thumbs.items[i]
         if t.nb_id == nb_id && t.page_ix == pi && t.rev == rev { return true }
+    }
+    false
+}
+
+/// True while a background page preview request for `pi` is still in flight.
+pub fn State.page_thumb_inflight(s: State, pi: u64) -> bool {
+    for i in 0..s.page_thumbs.reqs.len() {
+        if s.page_thumbs.reqs[i].page_ix == pi { return true }
     }
     false
 }

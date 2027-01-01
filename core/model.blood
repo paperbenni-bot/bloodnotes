@@ -67,6 +67,8 @@ pub struct TextBox {
     pub text: str = ""
     pub size: f32 = 18.0
     pub color: u32 = 0x23262D
+    /// Clockwise rotation in degrees around the box centre (persisted).
+    pub rot: f32 = 0.0
 }
 
 @derive(std.Json)

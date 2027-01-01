@@ -66,14 +66,17 @@ files are not vendored.
 8. **Notes folder bridge (Java `StorageBridge`).**
    - Exported C functions `blood_android_storage_has_folder`, `blood_android_storage_pick`,
      `blood_android_storage_pick_pdf`, `blood_android_storage_list`,
-     `blood_android_storage_read`, `blood_android_storage_write` and
+     `blood_android_storage_read`, `blood_android_storage_write`,
+     `blood_android_storage_export_pdf` and
      `blood_android_storage_delete` call `io.github.paperbennibot.bloodnotes.StorageBridge`
      over JNI. `list` returns a small UTF-8 JSON array of names (`{"file"}` for `.bnote`
      archives, `{"file","pdf":true}` for `.pdf`); `read` returns any `.bnote`/`.pdf`/`.json`
      document's bytes (the v2 archive is parsed in Blood); `write` creates or replaces one
      `.bnote`, `.pdf` or `.json` document in the persisted SAF tree; `delete` removes a
      `.bnote` when the user deletes a note from the library. `pick_pdf` opens
-     `ACTION_OPEN_DOCUMENT` for one PDF and copies it into the folder.
+     `ACTION_OPEN_DOCUMENT` for one PDF and copies it into the folder; `export_pdf` opens
+     `ACTION_CREATE_DOCUMENT` (request 4109) so the user chooses where the annotated PDF is
+     saved, then reports success/failure with a Toast in `onActivityResult`.
      `StorageBridge.readNote` caches the bytes from the size-probe call and releases them on the
      immediately following copy call, so large files are read from SAF once per open.
    - No Java→C callback is needed: Blood calls `pick_folder`/`pick_pdf`, and the app re-reads

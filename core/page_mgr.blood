@@ -81,7 +81,7 @@ pub fn page_grid_metrics(s: State) -> PageGridMetrics {
 
 /// Clamped page-manager scroll offset for metrics `m`.
 pub fn page_grid_scroll(s: State, m: PageGridMetrics) -> f32 {
-    std.num.clamp<f32>(s.page_mgr.scroll, 0.0, m.max_scroll)
+    std.num.clamp<f32>(s.page_mgr.scroll.offset, 0.0, m.max_scroll)
 }
 
 /// Half-open visible row range for the current page-manager scroll offset.
@@ -109,161 +109,57 @@ pub fn page_grid_visible_pages(s: State) -> (u64, u64) {
 }
 
 pub fn page_scroll_fling_active(s: State) -> bool {
-    s.screen == Screen.Editor && s.pages_open && s.page_mgr.fling_active
+    s.screen == Screen.Editor && s.pages_open && s.page_mgr.scroll.fling_active
 }
 
 pub fn reset_page_scroll(mut s: State) {
-    s.page_mgr.scroll = 0.0
-    s.page_mgr.max_scroll = 0.0
-    s.page_mgr.fling_active = false
-    s.page_mgr.fling_start_ns = 0u64
-    s.page_mgr.fling_start = 0.0
-    s.page_mgr.fling_dist = 0.0
-    s.page_mgr.fling_dur_ns = 0u64
-    s.page_mgr.fling_tick_pending = false
-    s.page_mgr.samples.clear()
+    scroll_reset(mut s.page_mgr.scroll, 0.0)
 }
 
 /// Scrolls the page manager so the active page's row starts at the top of the viewport.
 pub fn prime_page_manager_scroll(mut s: State) {
     reset_page_scroll(mut s)
     let m = page_grid_metrics(s)
-    s.page_mgr.max_scroll = m.max_scroll
+    s.page_mgr.scroll.max = m.max_scroll
     if m.rows == 0u64 || m.cols == 0u64 { return }
     let row = s.page_ix / m.cols
     let step = m.row_h + m.gap
-    s.page_mgr.scroll = std.num.clamp<f32>(row.to_f32() * step, 0.0, m.max_scroll)
+    s.page_mgr.scroll.offset = std.num.clamp<f32>(row.to_f32() * step, 0.0, m.max_scroll)
+    s.page_mgr.scroll.last_input_ns = 0u64
 }
 
-fn page_scroll_record(mut s: State, t_ns: u64) {
-    if s.screen != Screen.Editor { return }
-    let t = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
-    let y = s.page_mgr.scroll
-    let n = s.page_mgr.samples.len()
-    if n > 0u64 {
-        let last = s.page_mgr.samples[n - 1u64]
-        if t < last.t_ns { return }
-        if t - last.t_ns > FLING_STOP_GAP_NS {
-            s.page_mgr.samples.clear()
-        } else if t == last.t_ns {
-            s.page_mgr.samples[n - 1u64] = PanSample { t_ns: t, x: y, y: 0.0 }
-            return
-        }
-    }
-    s.page_mgr.samples.push(PanSample { t_ns: t, x: y, y: 0.0 })
-    while s.page_mgr.samples.len() > PAN_SAMPLE_CAP {
-        s.page_mgr.samples = s.page_mgr.samples.slice(1u64, s.page_mgr.samples.len())
-    }
-    if s.page_mgr.samples.len() > 1u64 {
-        let newest = s.page_mgr.samples[s.page_mgr.samples.len() - 1u64].t_ns
-        while s.page_mgr.samples.len() > 1u64 && newest - s.page_mgr.samples[0u64].t_ns > FLING_WINDOW_NS {
-            s.page_mgr.samples = s.page_mgr.samples.slice(1u64, s.page_mgr.samples.len())
-        }
-    }
-}
-
-fn page_scroll_stop_fling(mut s: State) {
-    s.page_mgr.fling_active = false
-    s.page_mgr.fling_dur_ns = 0u64
-    s.page_mgr.fling_dist = 0.0
-}
-
-/// Applies one direct/wheel scroll delta (positive scrolls down) and records it for velocity.
+/// Applies one direct/wheel scroll delta (positive scrolls down) and records velocity.
 pub fn page_scroll_by(mut s: State, dy: f32, t_ns: u64) {
     if s.screen != Screen.Editor || !s.pages_open { return }
-    if !std.f32.is_finite(dy) || dy == 0.0 { return }
-    if s.page_mgr.fling_active { page_scroll_stop_fling(mut s) }
     let m = page_grid_metrics(s)
-    s.page_mgr.max_scroll = m.max_scroll
-    s.page_mgr.scroll = std.num.clamp<f32>(s.page_mgr.scroll + dy, 0.0, m.max_scroll)
-    page_scroll_record(mut s, t_ns)
+    scroll_by(mut s.page_mgr.scroll, dy, m.max_scroll, t_ns)
 }
 
-/// Finishes a page-manager touch scroll and starts a pure-Blood OverScroller-equivalent fling
-/// from the recent scroll samples when release velocity exceeds the native threshold.
+/// Finishes a page-manager touch scroll and starts a pure-Blood fling when fast enough.
 pub fn page_scroll_end(mut s: State, t_ns: u64) {
     if s.screen != Screen.Editor || !s.pages_open { return }
     let m = page_grid_metrics(s)
-    s.page_mgr.max_scroll = m.max_scroll
-    s.page_mgr.scroll = std.num.clamp<f32>(s.page_mgr.scroll, 0.0, m.max_scroll)
-    if s.view.reduce_motion || m.max_scroll <= 0.0 {
-        page_scroll_stop_fling(mut s)
-        s.page_mgr.samples.clear()
-        return
-    }
-    let release = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
-    let n = s.page_mgr.samples.len()
-    if n == 0u64 { return }
-    let last = s.page_mgr.samples[n - 1u64]
-    if release > last.t_ns && release - last.t_ns > FLING_STOP_GAP_NS {
-        // Holding still before lifting clears release velocity, matching Android's pointer-stop.
-        s.page_mgr.samples.clear()
-        return
-    }
-    if last.x != s.page_mgr.scroll { page_scroll_record(mut s, release) }
-    let n2 = s.page_mgr.samples.len()
-    if n2 < 2u64 {
-        s.page_mgr.samples.clear()
-        return
-    }
-    let .Some(raw_v) = estimate_velocity_axis(s.page_mgr.samples.view_of(), true) else {
-        s.page_mgr.samples.clear()
-        return
-    }
-    let v = std.num.clamp<f32>(raw_v, -FLING_MAX_SPEED, FLING_MAX_SPEED)
-    if std.f32.abs(v) < FLING_MIN_SPEED {
-        s.page_mgr.samples.clear()
-        return
-    }
-    let ax = plan_fling_axis(s.page_mgr.scroll, v, 0.0, m.max_scroll)
-    if ax.dur_ns == 0u64 {
-        s.page_mgr.samples.clear()
-        return
-    }
-    s.page_mgr.fling_active = true
-    s.page_mgr.fling_start_ns = s.page_mgr.samples[n2 - 1u64].t_ns
-    s.page_mgr.fling_start = s.page_mgr.scroll
-    s.page_mgr.fling_dist = ax.dist
-    s.page_mgr.fling_dur_ns = ax.dur_ns
-    s.page_mgr.samples.clear()
+    let _ = scroll_end(mut s.page_mgr.scroll, m.max_scroll, t_ns, s.view.reduce_motion)
 }
 
-/// Cancels an in-flight page-manager fling and velocity samples (tap/new touch/close).
+/// Cancels an in-flight page-manager fling and velocity samples.
 pub fn page_scroll_cancel(mut s: State) {
-    page_scroll_stop_fling(mut s)
-    s.page_mgr.samples.clear()
+    scroll_cancel(mut s.page_mgr.scroll)
 }
 
-/// Advances the page-manager fling spline. Returns true when the scroll offset changed or the
-/// fling ended (hosts should repaint). Called from Android EV_TICK and Linux timer messages.
+/// Advances the page-manager fling spline. Returns true when the offset changed or ended.
 pub fn page_scroll_tick(mut s: State, now_ns: u64) -> bool {
-    if !s.page_mgr.fling_active { return false }
+    if !s.page_mgr.scroll.fling_active { return false }
     if s.screen != Screen.Editor || !s.pages_open {
         page_scroll_cancel(mut s)
         return true
     }
-    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
-    if now <= s.page_mgr.fling_start_ns { return false }
-    let elapsed = now - s.page_mgr.fling_start_ns
     let m = page_grid_metrics(s)
-    s.page_mgr.max_scroll = m.max_scroll
-    let old = s.page_mgr.scroll
-    let dur = s.page_mgr.fling_dur_ns
-    let want = if dur == 0u64 || elapsed >= dur {
-        s.page_mgr.fling_start + s.page_mgr.fling_dist
-    } else {
-        let (df, _) = fling_spline_sample(elapsed, dur)
-        s.page_mgr.fling_start + df * s.page_mgr.fling_dist
-    }
-    s.page_mgr.scroll = std.num.clamp<f32>(want, 0.0, m.max_scroll)
-    let ended = dur == 0u64 || elapsed >= dur
-    if ended { page_scroll_stop_fling(mut s) }
-    s.page_mgr.scroll != old || ended
+    scroll_tick(mut s.page_mgr.scroll, now_ns, m.max_scroll)
 }
 
-pub fn schedule_page_scroll_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    if s.page_mgr.fling_active && !s.input.fling_host_ticks && !s.page_mgr.fling_tick_pending {
-        s.page_mgr.fling_tick_pending = true
-        cmds.after(std.time.millis(8), Msg.PageManagerScrollTick)
-    }
+/// True while the page-manager grid is being dragged/flung or moved within the last 140 ms.
+/// Hosts defer fresh paper-thumbnail rendering while this holds so scrolling stays fluid.
+pub fn page_manager_scrolling(s: State, now_ns: u64) -> bool {
+    scroll_recent(s.page_mgr.scroll, now_ns)
 }

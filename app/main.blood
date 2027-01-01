@@ -65,6 +65,7 @@ extern service AndroidStorageHost {
     fn pick_pdf(handle: u64) -> u64 = "blood_android_storage_pick_pdf"
     fn list_notes(handle: u64, mut out: [u8]) -> u64 = "blood_android_storage_list"
     fn write_note(handle: u64, name: [u8], data: [u8]) -> u64 = "blood_android_storage_write"
+    fn export_pdf(handle: u64, name: [u8], data: [u8]) -> u64 = "blood_android_storage_export_pdf"
     fn read_note(handle: u64, name: [u8], mut out: [u8]) -> u64 = "blood_android_storage_read"
     fn delete_note(handle: u64, name: [u8]) -> u64 = "blood_android_storage_delete"
 }
@@ -351,6 +352,53 @@ fn apply_page_followups(handle: u64, mut app: App) needs { AndroidStorageHost } 
     }
 }
 
+/// Polls in-flight background PDF page-manager preview requests. Takes and uploads at most one
+/// finished texture per call so scrolling stays smooth; overlays ink and persists the cache.
+fn poll_page_thumb_reqs(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, ui.WindowHost } {
+    let changed = false
+    let uploads = 0u64
+    let scrolling = bn.page_manager_scrolling(app.state, std.perf.now_ns())
+    let i = 0u64
+    while i < app.state.page_thumbs.reqs.len() {
+        let r = app.state.page_thumbs.reqs[i]
+        if r.nb_id != app.state.page_thumbs.nb_id || !app.state.pages_open {
+            bnpdf.worker_release(r.req)
+            let _ = app.state.page_thumbs.reqs.swap_remove(i) ?? bn.PageThumbReq {}
+            changed = true
+            continue
+        }
+        let st = bnpdf.worker_status(r.req)
+        // Defer finished-PDF upload/cache writes while the grid is actively scrolling; worker
+        // results stay ready and upload one per tick once scrolling settles.
+        if st == 0i32 || (st == 1i32 && (uploads >= 1u64 || scrolling)) {
+            i += 1u64
+            continue
+        }
+        let _ = app.state.page_thumbs.reqs.swap_remove(i) ?? bn.PageThumbReq {}
+        if st != 1i32 {
+            bnpdf.worker_release(r.req)
+            bnhost.mark_page_thumb_missing(mut app.state, handle, r.nb_id, r.page_ix, r.rev, r.w, r.h)
+            changed = true
+            continue
+        }
+        uploads += 1u64
+        let .Some(ni) = bn.notebook_index(app.state.doc, r.nb_id) else { continue }
+        let nb = app.state.doc.notebooks[ni].clone()
+        if r.page_ix >= nb.pages.len() { let _ = bnhost.take_pixels(r.req, r.w, r.h); continue }
+        let base = bnhost.take_pixels(r.req, r.w, r.h) ?? continue
+        let page = page_for_thumb(handle, mut app.state, nb, r.page_ix) ?? bn.Page {}
+        if page.title.len() > 0u64 { bn.update_lazy_page_title(mut app.state, nb.id, r.page_ix, page.title) }
+        let title = if page.title.len() > 0u64 { page.title.clone() } else { nb.pages[r.page_ix].title.clone() }
+        let dims = bn.ThumbDims { w: r.w, h: r.h }
+        let rgba = bnhost.overlay_worker_thumb(base.view_of(), nb, page, dims)
+        let enc = bn.page_thumb_cache_encode(nb.updated_ns, r.page_ix, title, r.w, r.h, rgba.view_of())
+        let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(bn.page_cache_name(nb.id, r.page_ix)), enc)
+        bnhost.put_page_thumb(mut app.state, handle, nb.id, r.page_ix, r.rev, r.w, r.h, rgba)
+        changed = true
+    }
+    changed
+}
+
 /// Loads/renders one visible page-manager preview. 0 = idle, 1 = quick cache hit/missing,
 /// 2 = rendered (hosts stop after one render per frame but keep going on cache hits).
 fn load_one_page_thumb(handle: u64, mut app: App) -> u8 needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, ui.WindowHost } {
@@ -368,25 +416,27 @@ fn load_one_page_thumb(handle: u64, mut app: App) -> u8 needs { AndroidStorageHo
             return 1u8
         }
     }
+    if bn.page_has_pdf(nb, pi) {
+        // PDF previews render on the background worker; never call PDFium on the UI thread here.
+        let worker_ok = app.state.pdf.worker_gen != 0u64 && app.state.pdf.doc_id == nb.id && app.state.pdf.doc_file == nb.pdf
+        if !worker_ok { return 0u8 }
+        let sc = dims.w.to_f32() / std.num.max<f32>(nb.page_w, 1.0)
+        let req = bnpdf.worker_submit(
+            app.state.pdf.worker_gen, ph.pdf_ix.to_u32(), dims.w, dims.h,
+            0.0, 0.0, sc, 1.0, nb.page_w, nb.page_h,
+        )
+        if req == 0u64 { return 0u8 }
+        bnhost.mark_page_thumb_missing(mut app.state, handle, nb.id, pi, ph.rev, dims.w, dims.h)
+        app.state.page_thumbs.reqs.push(bn.PageThumbReq { nb_id: nb.id, page_ix: pi, rev: ph.rev, req, w: dims.w, h: dims.h })
+        return 2u8
+    }
+    if bn.page_manager_scrolling(app.state, std.perf.now_ns()) { return 0u8 }
     let .Some(page) = page_for_thumb(handle, mut app.state, nb, pi) else {
         bnhost.mark_page_thumb_missing(mut app.state, handle, nb.id, pi, ph.rev, dims.w, dims.h)
         return 1u8
     }
     if page.title.len() > 0u64 { bn.update_lazy_page_title(mut app.state, nb.id, pi, page.title) }
     let title = if page.title.len() > 0u64 { page.title.clone() } else { ph.title.clone() }
-    if bn.page_has_pdf(nb, pi) {
-        let pdf = pdf_bytes_for_nb(handle, app.state, nb)
-        if pdf.len() > 0u64 {
-            if bnhost.build_pdf_thumb(pdf.view_of(), ph.pdf_ix, nb, page, dims) is .Some(rgba) {
-                let enc = bn.page_thumb_cache_encode(nb.updated_ns, pi, title, dims.w, dims.h, rgba.view_of())
-                let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cname), enc)
-                bnhost.put_page_thumb(mut app.state, handle, nb.id, pi, ph.rev, dims.w, dims.h, rgba)
-                return 2u8
-            }
-        }
-        bnhost.mark_page_thumb_missing(mut app.state, handle, nb.id, pi, ph.rev, dims.w, dims.h)
-        return 1u8
-    }
     let rgba = bnhost.build_paper_thumb(nb, page, dims)
     let enc = bn.page_thumb_cache_encode(nb.updated_ns, pi, title, dims.w, dims.h, rgba.view_of())
     let _ = AndroidCacheHost.write_cache(handle, std.bytes.of_str(cname), enc)
@@ -394,15 +444,19 @@ fn load_one_page_thumb(handle: u64, mut app: App) -> u8 needs { AndroidStorageHo
     2u8
 }
 
-/// Loads all visible cache hits and at most one freshly rendered page preview per frame.
+/// Polls worker results, loads at most two quick cache hits and schedules one fresh preview per
+/// frame so page-manager scrolling never blocks on a batch of texture uploads or render jobs.
 fn load_visible_page_thumbs(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, AndroidCacheHost, bnpdf.Pdfium, ui.WindowHost } {
-    let changed = false
+    let changed = poll_page_thumb_reqs(handle, mut app)
+    let hits = 0u64
+    let hit_cap = if bn.page_manager_scrolling(app.state, std.perf.now_ns()) { 1u64 } else { 2u64 }
     let guard = 0u64
-    while guard < 32u64 && bnhost.page_thumbs_pending(app.state) {
+    while guard < 8u64 && hits < hit_cap && bnhost.page_thumbs_pending(app.state) {
         let r = load_one_page_thumb(handle, mut app)
         if r == 0u8 { break }
         changed = true
         if r == 2u8 { break }
+        hits += 1u64
         guard += 1u64
     }
     changed
@@ -516,11 +570,11 @@ fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpd
         bn.set_notice(mut s, "PDF export failed.")
         return
     }
-    let ok = AndroidStorageHost.write_note(handle, std.bytes.of_str(name), out_bytes)
+    let ok = AndroidStorageHost.export_pdf(handle, std.bytes.of_str(name), out_bytes)
     if ok != 0u64 {
-        bn.set_notice(mut s, "Exported $name")
+        bn.set_notice(mut s, "Choose where to save $name")
     } else {
-        bn.set_notice(mut s, "Could not write $name")
+        bn.set_notice(mut s, "Could not open the save dialog.")
     }
 }
 
@@ -653,17 +707,11 @@ fn handle_wire_event(
         return .Some(if app.state.input.fling_active { flags | ui.android.REQ_WANTS_FRAME } else { flags })
     }
     if kind == EV_SCROLL_END {
-        if app.state.screen == bn.Screen.Editor && app.state.pages_open {
-            if a == 0 {
-                bn.fire(mut app.state, bn.Msg.PageManagerScrollEnd { t_ns: now_ns })
-            } else {
-                bn.fire(mut app.state, bn.Msg.PageManagerScrollCancel)
-            }
-            app.surface.inner.window.invalidate()
-        }
+        bn.fire(mut app.state, bn.Msg.ScrollHostEnd { cancel: a != 0, t_ns: now_ns })
+        app.surface.inner.window.invalidate()
         app.dirty = true
         let flags = ui.android.Surface.requests(app.surface, 0u32, true)
-        return .Some(if bn.page_scroll_fling_active(app.state) { flags | ui.android.REQ_WANTS_FRAME } else { flags })
+        return .Some(if bn.any_scroll_fling_active(app.state) { flags | ui.android.REQ_WANTS_FRAME } else { flags })
     }
     if kind == EV_INSETS {
         bn.set_safe_insets(mut app.state, a.to_f32() / 16.0, b.to_f32() / 16.0)
@@ -770,9 +818,9 @@ fn tick_android_frame(
 ) needs { AndroidStorageHost, AndroidCacheHost, AndroidImeHost, bnpdf.Pdfium, ui.WindowHost } {
     let hint_changed = bn.update_editor_hints(mut app.state, now_ns)
     let tick_busy = app.state.input.fling_active || app.state.ink.tile_pending
-        || bn.page_scroll_fling_active(app.state) || bnhost.pdf_wants_frame(app.state)
+        || bn.any_scroll_fling_active(app.state) || bnhost.pdf_wants_frame(app.state)
     bn.fling_tick(mut app.state, now_ns)
-    let page_scroll_changed = bn.page_scroll_tick(mut app.state, now_ns)
+    let page_scroll_changed = bn.scroll_tick_all(mut app.state, now_ns)
     ensure_page_loaded(handle, mut app)
     let pdf_view_changed = prepare_pdf_view(handle, mut app)
     // Prepare the tile grid once per frame, not per input sample: stylus/finger batches
@@ -798,7 +846,7 @@ fn tick_android_frame(
         || previews_changed || home_thumb_changed || page_thumb_changed || page_scroll_changed
         || search_changed
         || app.state.input.fling_active || app.state.ink.tile_pending
-        || bn.page_scroll_fling_active(app.state) || bnhost.pdf_wants_frame(app.state) {
+        || bn.any_scroll_fling_active(app.state) || bnhost.pdf_wants_frame(app.state) {
         app.surface.inner.window.invalidate()
     }
     ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
@@ -829,7 +877,7 @@ fn tick_android_frame(
         }
     }
     if app.state.ink.tile_pending || app.state.input.fling_active
-        || bn.page_scroll_fling_active(app.state)
+        || bn.any_scroll_fling_active(app.state)
         || bnhost.pdf_wants_frame(app.state) || bnhost.home_thumbs_pending(app.state)
         || bnhost.page_thumbs_pending(app.state) || bn.search_work_pending(app.state) {
         app.dirty = true
@@ -856,7 +904,7 @@ fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost,
     let editor_search_id = ui.key("editor_root").child("search_wrap").child("search_panel").child("search_row").child("search_field")
     let home_dialog_id = ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
     let editor_dialog_id = ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
-    let text_field_id = ui.key("editor_root").child("text_wrap").child("text_panel").child("text_field")
+    let text_field_id = ui.key("editor_root").child("text_input")
     let found_kind: u64 = if focused.is_none() { 0u64 }
         else if focused == home_dialog_id || focused == editor_dialog_id { 1u64 }
         else if focused == search_id || focused == editor_search_id { 2u64 }
@@ -912,13 +960,14 @@ fn finish_android_flags(mut app: App, kind: u32) -> u32 {
     app.dirty = false
     let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
     let busy = app.state.input.fling_active || app.state.ink.tile_pending
-        || bn.page_scroll_fling_active(app.state) || bn.page_previews_pending(app.state)
+        || bn.any_scroll_fling_active(app.state) || bn.page_previews_pending(app.state)
         || bnhost.pdf_wants_frame(app.state) || app.state.zoom_hint_visible
         || app.state.side_hint_visible || bnhost.home_thumbs_pending(app.state)
         || bnhost.page_thumbs_pending(app.state) || bn.search_work_pending(app.state)
     let flags = if busy { flags | ui.android.REQ_WANTS_FRAME } else { flags }
     if kind == ui.engine.EV_DOWN && app.state.screen == bn.Screen.Editor
-        && !app.state.pages_open && app.state.overlay == bn.Overlay.Closed {
+        && !app.state.pages_open && app.state.overlay == bn.Overlay.Closed
+        && !app.state.search.open {
         flags | 16u32
     } else {
         flags

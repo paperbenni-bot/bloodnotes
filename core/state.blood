@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.13.0"
+pub const APP_VERSION: str = "0.14.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 @derive(Copy, Eq, Show)
@@ -38,6 +38,15 @@ pub enum Gesture {
     Select
     MoveSelection
     Text
+}
+
+/// Drag mode for the active selection transform gesture.
+@derive(Copy, Eq, Show)
+pub enum SelectionAction {
+    Idle
+    Move
+    Scale
+    Rotate
 }
 
 /// Host-reported pointer kind, mapped from Android `MotionEvent.TOOL_TYPE_*` at the boundary.
@@ -153,10 +162,9 @@ pub enum Msg {
     OpenDeletePage(u64)
     SavePageTitle
     ConfirmDeletePage
-    PageManagerScroll { dy: f32, t_ns: u64 = 0u64 }
-    PageManagerScrollEnd { t_ns: u64 = 0u64 }
-    PageManagerScrollCancel
-    PageManagerScrollTick
+    ScrollBy { area: ScrollArea, dy: f32, t_ns: u64 = 0u64 }
+    ScrollHostEnd { cancel: bool, t_ns: u64 = 0u64 }
+    ScrollTick { area: ScrollArea }
     DeleteSelection
 }
 
@@ -230,10 +238,6 @@ pub struct ViewState {
     pub safe_bottom: f32 = 0.0
     pub safe_left: f32 = 0.0
     pub safe_right: f32 = 0.0
-    /// Safe-area insets used for editor page layout. Frozen while the editor chrome is hidden
-    /// so toggling UI visibility never rescales/repositions the page or rebuilds ink tiles.
-    pub layout_safe_top: f32 = 0.0
-    pub layout_safe_bottom: f32 = 0.0
     pub reduce_motion: bool = false
 }
 
@@ -288,6 +292,8 @@ pub struct InputState {
     // --- stroke selection / select tools ------------------------------------
     /// Indices into the active page's stroke list selected by lasso/rect select.
     pub selection: Vec<u64> = []
+    /// Indices into the active page's text box list selected by lasso/rect select.
+    pub text_selection: Vec<u64> = []
     /// In-progress lasso polygon points (page coordinates).
     pub select_path: Vec<Pt> = []
     /// Latest pointer position in page coordinates during shape/select/move gestures.
@@ -295,20 +301,23 @@ pub struct InputState {
     pub last_y: f32 = 0.0
     /// True when a move-selection drag actually changed the page.
     pub move_changed: bool = false
+    // --- live selection transform (move / corner scale / rotate handle) ------
+    pub sel_action: SelectionAction = .Idle
+    pub sel_bbox: InkBBox = InkBBox {}
+    pub sel_dx: f32 = 0.0
+    pub sel_dy: f32 = 0.0
+    pub sel_scale: f32 = 1.0
+    pub sel_rot: f32 = 0.0
+    pub sel_start_angle: f32 = 0.0
+    pub sel_start_dist: f32 = 1.0
+    /// Pre-tessellated selected strokes in selection-local page coordinates (relative to
+    /// `sel_bbox` top-left), reused across every transform frame.
+    pub sel_preview: Vec<InkTri> = []
 }
 
-/// Page-manager grid scroll position and pure-Blood kinetic fling state.
+/// Page-manager grid scroll state (shared kinetic scroll implementation).
 pub struct PageManagerState {
-    pub scroll: f32 = 0.0
-    pub max_scroll: f32 = 0.0
-    pub fling_active: bool = false
-    pub fling_start_ns: u64 = 0u64
-    pub fling_start: f32 = 0.0
-    pub fling_dist: f32 = 0.0
-    pub fling_dur_ns: u64 = 0u64
-    pub fling_tick_pending: bool = false
-    /// Recent scroll positions (x = offset) for LSQ2 release velocity.
-    pub samples: Vec<PanSample> = []
+    pub scroll: ScrollState = ScrollState {}
 }
 
 /// Per-page undo/redo snapshots for the open page (cleared on navigation).
@@ -505,6 +514,9 @@ pub struct SearchState {
     pub hits: Vec<SearchHit> = []
     pub pdf_docs: Vec<SearchPdfDoc> = []
     pub text_docs: Vec<SearchTextDoc> = []
+    /// Shared kinetic scroll state for the home search results and editor search results.
+    pub home_scroll: ScrollState = ScrollState {}
+    pub editor_scroll: ScrollState = ScrollState {}
 }
 
 /// In-progress text box editor (runtime only; committed to `Page.texts` when Done).
@@ -518,6 +530,7 @@ pub struct TextEditState {
     pub w: f32 = 260.0
     pub size: f32 = 18.0
     pub color: u32 = 0x23262D
+    pub rot: f32 = 0.0
     pub draft: str = ""
 }
 
@@ -743,17 +756,11 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.pdf.thumb_reqs.clear()
 }
 
-/// Host reports changed safe-area insets; editor page layout only follows them while the
-/// chrome is visible so hiding/showing the UI never moves or rescales the page.
+/// Host reports changed safe-area insets. Editor fit-to-screen geometry follows them together
+/// with the chrome visibility so 100% always fills exactly the available content area.
 pub fn set_safe_insets(mut s: State, top: f32, bottom: f32) {
-    let t = std.num.clamp<f32>(top, 0.0, 200.0)
-    let b = std.num.clamp<f32>(bottom, 0.0, 200.0)
-    s.view.safe_top = t
-    s.view.safe_bottom = b
-    if !s.chrome_hidden {
-        s.view.layout_safe_top = t
-        s.view.layout_safe_bottom = b
-    }
+    s.view.safe_top = std.num.clamp<f32>(top, 0.0, 200.0)
+    s.view.safe_bottom = std.num.clamp<f32>(bottom, 0.0, 200.0)
 }
 
 /// Host reports the device scale used to render physical-pixel-exact PDF views.
