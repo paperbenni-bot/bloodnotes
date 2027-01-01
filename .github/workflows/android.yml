@@ -136,15 +136,27 @@ jobs:
           mkdir -p dist
           ./scripts/build-linux.sh
           cp build/bloodnotes-linux dist/bloodnotes-linux-x86_64
-          cp build/libpdfium.so dist/libpdfium.so
           chmod +x dist/bloodnotes-linux-x86_64
-          if ldd dist/bloodnotes-linux-x86_64 | grep -q libwgpu_native; then
-            echo "Linux binary still depends on libwgpu_native.so" >&2
+          if readelf -d dist/bloodnotes-linux-x86_64 | grep -qE "libpdfium|libwgpu_native"; then
+            echo "Linux launcher unexpectedly depends on libpdfium/libwgpu_native" >&2
             exit 1
           fi
-          ldd dist/bloodnotes-linux-x86_64 | grep -E "pdfium|not found" || true
+          if ldd dist/bloodnotes-linux-x86_64 | grep -q "not found"; then
+            echo "Linux launcher has unresolved shared libraries" >&2
+            exit 1
+          fi
           file dist/bloodnotes-linux-x86_64
-          tar -czf dist/bloodnotes-linux-x86_64.tar.gz -C dist bloodnotes-linux-x86_64 libpdfium.so
+          tar -czf dist/bloodnotes-linux-x86_64.tar.gz -C dist bloodnotes-linux-x86_64
+          # Standalone check: copy the single file away from dist, with fresh HOME/cache and
+          # no libpdfium.so beside it; launcher extraction must make PDFium work.
+          mkdir -p "$RUNNER_TEMP/isolated"
+          cp dist/bloodnotes-linux-x86_64 "$RUNNER_TEMP/isolated/bloodnotes"
+          HOME="$RUNNER_TEMP/isolated-home" XDG_CACHE_HOME="$RUNNER_TEMP/isolated-cache" \
+            VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+            "$RUNNER_TEMP/isolated/bloodnotes" --demo editor \
+            --headless-render "$RUNNER_TEMP/isolated.png" --frames 2
+          test -s "$RUNNER_TEMP/isolated.png"
+          find "$RUNNER_TEMP/isolated-cache/bloodnotes/runtime" -name libpdfium.so -size +1M | grep -q .
 
       - name: Smoke-test headless render and agent folder storage
         run: |
@@ -204,7 +216,6 @@ jobs:
           name: bloodnotes-linux
           path: |
             dist/bloodnotes-linux-x86_64
-            dist/libpdfium.so
             dist/bloodnotes-linux-x86_64.tar.gz
           if-no-files-found: error
 
@@ -293,8 +304,8 @@ jobs:
           cp dist/bloodnotes.apk "dist/bloodnotes-$version.apk"
           cp dist/bloodnotes-linux-x86_64 "dist/bloodnotes-$version-linux-x86_64"
           cp dist/bloodnotes-linux-x86_64.tar.gz "dist/bloodnotes-$version-linux-x86_64.tar.gz"
-          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and Linux x86_64 bundle (binary + libpdfium.so), version $version."
-          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz dist/libpdfium.so"
+          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and self-contained Linux x86_64 binary/tar bundle, version $version."
+          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz"
           if gh release view continuous >/dev/null 2>&1; then
             gh release upload continuous $assets --clobber
             gh release edit continuous --notes "$notes"
@@ -316,7 +327,7 @@ jobs:
           cp dist/bloodnotes.apk "dist/bloodnotes-$version.apk"
           cp dist/bloodnotes-linux-x86_64 "dist/bloodnotes-$version-linux-x86_64"
           cp dist/bloodnotes-linux-x86_64.tar.gz "dist/bloodnotes-$version-linux-x86_64.tar.gz"
-          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz dist/libpdfium.so"
+          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" $assets --clobber
           else

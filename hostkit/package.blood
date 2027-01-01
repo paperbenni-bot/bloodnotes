@@ -4,7 +4,7 @@
 /// the stateful algorithms around `bn.State`, `bnpdf` and `ui.WindowHost`.
 Package {
     name: "bnhost"
-    version: "0.15.0"
+    version: "0.15.1"
     caps: []
     deps: [
         Dep { name: "bncore", source: .Path { path: "../core" } },

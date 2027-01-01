@@ -62,15 +62,16 @@ features:
 ## Download
 
 - **Android (arm64-v8a, Android 9+):** [bloodnotes-BNVERSIONTOKEN.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-BNVERSIONTOKEN.apk)
-- **Linux (x86_64):** [bloodnotes-BNVERSIONTOKEN-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-BNVERSIONTOKEN-linux-x86_64.tar.gz) — extract and run `./bloodnotes-linux-x86_64` (contains the binary and `libpdfium.so`)
+- **Linux (x86_64, single self-contained file):** [bloodnotes-BNVERSIONTOKEN-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-BNVERSIONTOKEN-linux-x86_64) — PDFium embedded; also available as [`.tar.gz`](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-BNVERSIONTOKEN-linux-x86_64.tar.gz)
 - **Older versions / release notes:** [github.com/paperbenni-bot/bloodnotes/releases](https://github.com/paperbenni-bot/bloodnotes/releases) — every release keeps its versioned files, so downloads no longer collide in your Downloads folder.
 - **Latest release:** [github.com/paperbenni-bot/bloodnotes/releases](https://github.com/paperbenni-bot/bloodnotes/releases)
 - **Continuous build of `main`:** [releases/tag/continuous](https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous)
 
 ## Status
 
-vBNVERSIONTOKEN adds a hand tool, compact anchored selection scaling with free/aspect modes, the Android inline text keyboard fix, button-anchored tooltips, full-resolution ink on all visible pages and PDF page rendering during kinetic scrolling:
+vBNVERSIONTOKEN makes Linux a single self-contained binary (PDFium is extracted to a per-user cache on launch, and the updater replaces that one file) and adds a hand tool, compact anchored selection scaling with free/aspect modes, the Android inline text keyboard fix, button-anchored tooltips, full-resolution ink on all visible pages and PDF page rendering during kinetic scrolling:
 
+- **Self-contained Linux binary:** the downloaded `bloodnotes-*-linux-x86_64` file embeds the real executable and `libpdfium.so`; a tiny launcher extracts them to a content-addressed cache and runs them, so no sibling shared library or folder keeping is needed.
 - **Hand tool + anchored tooltip:** the bottom toolbar's hand tool pans with stylus, finger or left mouse drag; a second tap restores the previous tool. Its hold tooltip is anchored above/below the button itself and may overlay pills while held.
 - **Selection handles and scaling:** smaller handles with 8 resize points (corners + side midpoints) plus the rotate knob; scaling anchors the opposite corner/edge, corner drags scale freely with a 12° diagonal aspect snap, side handles scale one axis, and an `Aspect` chip locks ratio.
 - **Inline text keyboard:** the hidden inline text input now remains focusable (tiny transparent non-zero-alpha field), so the Android IME opens immediately when starting/editing text.

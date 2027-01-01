@@ -245,6 +245,6 @@ vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
 
 ```sh
 blood pkg fetch && blood check && blood test
-./scripts/build-linux.sh                                      # build/bloodnotes-linux + libpdfium.so
+./scripts/build-linux.sh                                      # self-contained build/bloodnotes-linux (PDFium embedded)
 ANDROID_HOME=... ANDROID_NDK_HOME=... ./scripts/build-apk.sh   # build/bloodnotes.apk
 ```

@@ -833,7 +833,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
     let save_flag = opts.save_flag
     let win_w = opts.win_w
     let win_h = opts.win_h
-    let exe_path = std.os.self_path()?
+    let exe_path = match bnupd.launcher_path() {
+        .Some(p) => p,
+        .None => std.os.self_path()?,
+    }
     let interactive = !headless && !dump
     let state = bn.State.new()
     state.view.width = win_w

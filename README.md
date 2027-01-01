@@ -18,8 +18,9 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.15.0, arm64-v8a, Android 9+)** | [bloodnotes-0.15.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.0.apk) |
-| **Linux bundle (v0.15.0, x86_64)** | [bloodnotes-0.15.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.15.1, arm64-v8a, Android 9+)** | [bloodnotes-0.15.1.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.1.apk) |
+| **Linux single file (v0.15.1, x86_64)** | [bloodnotes-0.15.1-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.1-linux-x86_64) |
+| **Linux bundle (v0.15.1, x86_64)** | [bloodnotes-0.15.1-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.15.1-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +29,17 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.15.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
-(the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
-binary, so keep the folder together).
+Linux: the single `bloodnotes-0.15.1-linux-x86_64` download is self-contained (PDFium is
+embedded and extracted to a per-user cache on launch); the `.tar.gz` contains the same
+single binary. The in-app updater replaces that one executable, so no sibling `libpdfium.so`
+is needed or moved around.
 
-> **Status: v0.15.0 — hand tool, compact 8-handle anchored scaling with free/aspect modes, Android inline text keyboard fix, anchored tooltips, full-resolution ink on every visible page and PDF page rendering during kinetic scrolling.**
+> **Status: v0.15.1 — self-contained Linux binary (PDFium embedded), plus v0.15.0's hand tool, compact 8-handle anchored scaling, inline text keyboard fix, anchored tooltips, full-resolution ink on visible pages and PDF rendering during kinetic scrolling.**
+> - **Self-contained Linux binary.** `build/bloodnotes-linux` is now a small launcher with the real
+>   executable and `libpdfium.so` appended. On launch it extracts both into a content-addressed
+>   per-user cache directory, points `LD_LIBRARY_PATH` at that directory and execs the real
+>   binary (exporting `BLOODNOTES_LAUNCHER` so the in-app updater replaces the outer launcher).
+>   The downloaded file works alone from any directory and updates stay single-file.
 > - **Inline text keyboard fix.** The hidden inline input node now stays focusable (tiny
 >   non-zero-alpha transparent field) so the Android IME opens immediately when starting or
 >   editing text on the page, matching the other text fields.
@@ -377,7 +384,7 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.15.0
+## What works in v0.15.1
 
 - **Library, folders and thumbnails.** A Notewise-inspired home with search, one mixed grid of
   nested folders and notes, cover-cropped first-page thumbnails on fixed-height cards (text above,
@@ -731,8 +738,12 @@ scripts/              build-linux.sh, build-apk.sh, build-site.sh, linux-clang
   the pages, regenerates content and saves a copy through a small C shim that wraps
   `FPDF_SaveAsCopy` into an in-memory buffer.
 - **Linux side.** `ui.Window.open` + wgpu-native Vulkan; updater worker in `pkg/http` +
-  `pkg/tls`; headless renders via `--headless-render`. The release bundle ships
-  `libpdfium.so` next to the binary (patched rpath `$ORIGIN`).
+  `pkg/tls`; headless renders via `--headless-render`. `scripts/build-linux.sh` packs the
+  compiled binary and `libpdfium.so` behind `linux/launcher.c` into one self-contained
+  executable; the launcher extracts them into a per-user content-addressed runtime cache,
+  supplies the library search path and execs the real binary. The real inner binary is also
+  patched to rpath `$ORIGIN` when `patchelf` is available, and the updater replaces the outer
+  launcher via `BLOODNOTES_LAUNCHER`.
 
 ## Build from source
 
@@ -741,10 +752,11 @@ Needs Blood 0.0.30 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 48 tests
+blood test                                   # 68 tests
 
-# Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
-# or run with LD_LIBRARY_PATH=$PWD/build)
+# Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
+# with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3
+# and a C compiler for the launcher)
 ./scripts/build-linux.sh
 
 # Android arm64 APK (needs Android SDK 34, build-tools 35, NDK r27+, JDK; bundles

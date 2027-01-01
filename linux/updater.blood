@@ -1,7 +1,8 @@
 /// Linux auto-updater: checks the latest GitHub release in the background, downloads
-/// the `bloodnotes-linux-x86_64` asset next to the cache directory, and replaces the
-/// running binary when the Install button is pressed. `BLOODNOTES_UPDATE_API` can point
-/// at a mirror (or a local test server) instead of the GitHub API.
+/// the self-contained `bloodnotes-linux-x86_64` launcher next to the cache directory, and
+/// replaces the outer launcher when the Install button is pressed (falling back to the
+/// executable path for direct/dev builds). `BLOODNOTES_UPDATE_API` can point at a mirror
+/// (or a local test server) instead of the GitHub API.
 namespace bnupd
 
 pub const API_URL: str = "https://api.github.com/repos/paperbenni-bot/bloodnotes/releases/latest"
@@ -209,12 +210,23 @@ pub fn poll(mut s: bn.State) needs { std.sys.Env, std.sys.Fs } {
     s.update.tag = tag
 }
 
+/// The file the updater should replace and restart. Packed Linux builds are launched by an
+/// outer self-extracting launcher that exports `BLOODNOTES_LAUNCHER`; replacing the extracted
+/// inner binary would revert on the next launch, so target the outer launcher when present.
+pub fn launcher_path() -> Option<str> needs { std.os.Libc, std.sys.Env } {
+    let raw = std.os.env_bytes("BLOODNOTES_LAUNCHER") ?? std.bytes.Bytes.new()
+    let custom = raw.into_str_lossy()
+    if custom.len() > 0u64 { return .Some(custom) }
+    let exe = try { std.os.self_path()? } catch { std.os.Errno { .. } => return .None }
+    .Some(exe)
+}
+
 /// Replace the running executable with the downloaded binary (atomic rename, mode 0755).
-pub fn install(dir: str) -> bool needs { std.os.Libc, std.sys.Fs } {
+pub fn install(dir: str) -> bool needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
     let path = download_path(dir)
     let data = try { std.sys.Fs.read_regular_bounded(path, MAX_ASSET_BYTES)? } catch { std.sys.IoError { .. } => return false }
     if data.len() < 4096u64 { return false }
-    let exe = try { std.os.self_path()? } catch { std.os.Errno { .. } => return false }
+    let .Some(exe) = launcher_path() else { return false }
     let bytes = data.into_vec()
     let ok = try {
         std.os.replace_file_bytes_with_mode(std.bytes.of_str(exe), bytes, std.os.Durability.Synced, 0o755u32)?
