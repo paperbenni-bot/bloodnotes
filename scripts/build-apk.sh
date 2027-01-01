@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a signed arm64-v8a APK of Bloodnotes.
 #
-# Needs: blood 0.0.28 (on PATH), ANDROID_HOME with platforms;android-34 and
+# Needs: blood 0.0.30 (on PATH), ANDROID_HOME with platforms;android-34 and
 # build-tools;35.0.0, ANDROID_NDK_HOME (NDK r27 or newer), a JDK (javac for the
 # update/storage shims, keytool for debug signing) and zip.
 set -euo pipefail

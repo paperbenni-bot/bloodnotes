@@ -49,10 +49,6 @@ extern service Pdfium {
     fn set_multiply(obj: u64) -> i32 = "bn_pdf_set_multiply"
 }
 
-/// Logical Bloodnotes page size; ink coordinates are stored in this space.
-pub const PAGE_W: f32 = 595.0
-pub const PAGE_H: f32 = 842.0
-
 /// Initializes the PDFium library once per host. Call inside `provide { bnpdf.Pdfium }`.
 pub fn init() needs { Pdfium } {
     Pdfium.init()
@@ -178,29 +174,6 @@ pub fn render_loaded(
 
 // --- vector export ---------------------------------------------------------
 
-@derive(Copy)
-pub struct ExportPoint {
-    pub x: f32 = 0.0
-    pub y: f32 = 0.0
-    pub p: f32 = 0.55
-}
-
-pub struct ExportStroke {
-    pub tool: u8 = 0u8
-    pub color: u32 = 0u32
-    pub size: f32 = 3.0
-    pub points: Vec<ExportPoint> = []
-}
-
-pub struct ExportPage {
-    pub strokes: Vec<ExportStroke> = []
-}
-
-pub fn stroke_width(size: f32, pressure: f32) -> f32 {
-    let p = std.num.clamp<f32>(pressure, 0.0, 1.0)
-    std.num.max<f32>(0.5, size * (0.42 + 0.95 * p))
-}
-
 fn rgb(rgb_hex: u32) -> (u32, u32, u32) {
     ((rgb_hex >> 16u32) & 0xFFu32, (rgb_hex >> 8u32) & 0xFFu32, rgb_hex & 0xFFu32)
 }
@@ -233,7 +206,7 @@ fn add_highlighter(obj: u64, r: u32, g: u32, b: u32, width: f32) needs { Pdfium 
 
 /// Adds every stroke as real PDF path objects to the matching pages of a copy of `data` and
 /// returns the annotated PDF bytes (text, links and pages of the original stay intact).
-pub fn export_doc(data: [u8], pages: [ExportPage], page_w: f32, page_h: f32) -> Option<Vec<u8>> needs { Pdfium } {
+pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Option<Vec<u8>> needs { Pdfium } {
     if data.len() == 0u64 { return .None }
     let doc = Pdfium.doc_from_mem(data, 0u64)
     if doc == 0u64 { return .None }
@@ -247,8 +220,8 @@ pub fn export_doc(data: [u8], pages: [ExportPage], page_w: f32, page_h: f32) -> 
         let pw = Pdfium.page_width(page).to_f32()
         let ph = Pdfium.page_height(page).to_f32()
         if pw > 0.0 && ph > 0.0 {
-            let lw = if page_w >= 50.0 && page_w <= 10000.0 { page_w } else { PAGE_W }
-            let lh = if page_h >= 50.0 && page_h <= 10000.0 { page_h } else { PAGE_H }
+            let lw = if page_w >= 50.0 && page_w <= 10000.0 { page_w } else { bn.PAGE_W }
+            let lh = if page_h >= 50.0 && page_h <= 10000.0 { page_h } else { bn.PAGE_H }
             let sx = pw / lw
             let sy = ph / lh
             // PDF user space has y up from the bottom-left.
@@ -257,7 +230,7 @@ pub fn export_doc(data: [u8], pages: [ExportPage], page_w: f32, page_h: f32) -> 
                 let st = page_rec.strokes[si]
                 if st.points.len() == 0u64 { continue }
                 let (r, g, b) = rgb(st.color)
-                if st.tool == 1u8 {
+                if st.tool == bn.TOOL_HIGHLIGHT {
                     // Highlighter: one path, constant width, translucent Multiply ink.
                     let p0 = st.points[0]
                     let obj = Pdfium.create_path(map_x(p0.x, sx), map_y(p0.y, sy, lh))
@@ -276,7 +249,7 @@ pub fn export_doc(data: [u8], pages: [ExportPage], page_w: f32, page_h: f32) -> 
                     // Pen: each segment carries its own pressure-derived width.
                     if st.points.len() == 1u64 {
                         let p0 = st.points[0]
-                        let w = stroke_width(st.size, p0.p) * sx
+                        let w = bn.stroke_width(st.size, p0.p) * sx
                         let ax = map_x(p0.x, sx)
                         let ay = map_y(p0.y, sy, lh)
                         let _ = add_pen_segment(page, ax, ay, ax + 0.1, ay, w, r, g, b)
@@ -284,7 +257,7 @@ pub fn export_doc(data: [u8], pages: [ExportPage], page_w: f32, page_h: f32) -> 
                         for k in 1..st.points.len() {
                             let a = st.points[k - 1u64]
                             let c = st.points[k]
-                            let w = stroke_width(st.size, (a.p + c.p) * 0.5) * sx
+                            let w = bn.stroke_width(st.size, (a.p + c.p) * 0.5) * sx
                             let _ = add_pen_segment(page, map_x(a.x, sx), map_y(a.y, sy, lh), map_x(c.x, sx), map_y(c.y, sy, lh), w, r, g, b)
                         }
                     }

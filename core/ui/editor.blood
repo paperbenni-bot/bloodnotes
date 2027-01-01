@@ -1,0 +1,519 @@
+/// Paper editor screen: page-stage placement, template/PDF/ink layers, live wet stroke and
+/// pointer-to-message mapping.
+namespace bn
+
+fn ink_xform(s: State, g: PageGeom) -> Xform {
+    let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
+    Xform { ox: g.x, oy: g.y, scale: g.scale, feather: 0.7 / dpr }
+}
+
+/// Dry layer for one pass: highlighters (under) or pen ink (over). Each stroke becomes one
+/// filled variable-width ribbon; all ribbons share one triangle batch / draw call.
+fn committed_layer_tris(page: Page, highlighters: bool, xf: Xform) -> Vec<InkTri> {
+    let out: Vec<InkTri> = []
+    for i in 0..page.strokes.len() {
+        let st = page.strokes[i]
+        if (st.tool == TOOL_HIGHLIGHT) == highlighters {
+            stroke_tris(mut out, st, xf, false)
+        }
+    }
+    move out
+}
+
+/// Memo stamp for the finalized head of a long wet stroke. It changes only when the
+/// checkpoint advances (every 8 samples), the camera moves, or another stroke/page begins.
+@overflow(wrap)
+fn live_head_stamp(s: State, cut: u64, g: PageGeom, area_w: f32, area_h: f32) -> u64 {
+    let h = s.content_rev * 0x9E3779B97F4A7C15u64
+    h ^= s.ink.rev * 0xD6E8FEB86659FD93u64
+    h ^= cut * 0x94D049BB133111EBu64
+    if s.input.current.points.len() > 0u64 {
+        let p0 = s.input.current.points[0]
+        h ^= (p0.x * 4096.0 + 200000.0).to_u64() * 0xBF58476D1CE4E5B9u64
+        h ^= (p0.y * 4096.0 + 200000.0).to_u64() * 0x9E3779B97F4A7C15u64
+    }
+    if s.input.current.points.len() > 1u64 {
+        let p1 = s.input.current.points[1]
+        h ^= (p1.x * 4096.0 + 200000.0).to_u64() * 0x2545F4914F6CDD1Du64
+        h ^= (p1.y * 4096.0 + 200000.0).to_u64() * 0xC2B2AE3D27D4EB4Fu64
+    }
+    h ^= std.num.clamp<f32>(g.x * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x165667B19E3779F9u64
+    h ^= std.num.clamp<f32>(g.y * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x85EBCA77C2B2AE63u64
+    h ^= (g.scale * 1000000.0).to_u64() * 0x27D4EB2F165667C5u64
+    h ^= (area_w * 16.0).to_u64() * 0x9E3779B185EBCA87u64
+    h ^= (area_h * 16.0).to_u64() * 0x9E3779B97F4A7C15u64
+    h
+}
+
+fn page_pill(mut v: ui.View<Msg>, s: State, total: u64) {
+    let st = pill_style(mut v)
+    let num_style = v.style(ui.Style {
+        font: ui.Font { tabular_digits: true, ..ui.Font.aligned(13.0, ui.FACE_BOLD, .Center) }
+        color: .Some(COL_INK)
+    })
+    v.row("page_pill", ui.Box {
+        w: .Hug, h: .Fixed(38.0), style: st, align: .Center, gap: 0.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 }
+    }) { mut v =>
+        pill_button(mut v, s, "prev", ICON_CHEVRON_LEFT, s.page_ix > 0u64, Msg.PrevPage)
+        v.row("num_box", ui.Box { w: .Fixed(42.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+            v.text("num", "${s.page_ix + 1u64} / $total", num_style)
+        }
+        pill_button(mut v, s, "next", ICON_CHEVRON_RIGHT, s.page_ix + 1u64 < total, Msg.NextPage)
+        vdivider(mut v, "sep", 18.0)
+        pill_button(mut v, s, "add", ICON_PLUS, true, Msg.AddPage)
+        vdivider(mut v, "sep2", 18.0)
+        let lay_icon = if s.view.page_layout == PAGE_LAYOUT_VERTICAL { ICON_ROWS }
+            else if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL { ICON_COLUMNS }
+            else { ICON_SINGLE_PAGE }
+        pill_button(mut v, s, "layout", lay_icon, true, Msg.CycleLayout)
+    }
+}
+
+fn zoom_pill(mut v: ui.View<Msg>, s: State) {
+    let st = pill_style(mut v)
+    let pct = std.f32.round(s.view.zoom * 100.0).to_u64()
+    let lbl = v.style(ui.Style {
+        font: ui.Font { tabular_digits: true, ..ui.Font.aligned(12.0, ui.FACE_BOLD, .Center) }
+        color: .Some(COL_INK)
+    })
+    v.row("zoom_pill", ui.Box {
+        w: .Hug, h: .Fixed(38.0), style: st, align: .Center, gap: 0.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 }
+    }) { mut v =>
+        pill_button(mut v, s, "zout", ICON_ZOOM_OUT, s.view.zoom > ZOOM_MIN + 0.01, Msg.ZoomOut)
+        v.row("pct_btn", ui.Box { w: .Fixed(42.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+            v.on_click(Msg.ZoomReset)
+            v.text("pct", "$pct%", lbl)
+        }
+        pill_button(mut v, s, "zin", ICON_ZOOM_IN, s.view.zoom < ZOOM_MAX - 0.01, Msg.ZoomIn)
+    }
+}
+
+fn color_dot(mut v: ui.View<Msg>, key: str, color: u32, selected: bool, ix: u64) {
+    let outer = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 13.0
+        border_w: if selected { 1.5 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    let dot = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(color, 1.0))
+        radius: 9.0
+        border_w: 1.0
+        border: .Some(rgba(0x1D1F24, 0.10))
+    })
+    v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: outer, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(Msg.SetColor(ix))
+        v.rect("d", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: dot })
+    }
+}
+
+fn size_chip(mut v: ui.View<Msg>, key: str, ix: u64, selected: bool) {
+    let chip = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 13.0
+    })
+    let dot_size: f32 = 5.5 + ix.to_f32() * 3.2
+    let dot = v.style(ui.Style { bg: .Some(if selected { COL_ACCENT } else { COL_MUTED }), radius: dot_size * 0.5 })
+    v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: chip, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(Msg.SetSize(ix.to_u8()))
+        v.rect("d", ui.Box { w: .Fixed(dot_size), h: .Fixed(dot_size), style: dot })
+    }
+}
+
+fn options_pill(mut v: ui.View<Msg>, s: State) {
+    let st = pill_style(mut v)
+    let hint_st = v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED))
+    v.row("opts", ui.Box {
+        w: .Hug, h: .Fixed(40.0), style: st, align: .Center, gap: 3.0, pad: ui.Insets.xy(8.0, 0.0)
+    }) { mut v =>
+        if s.tool == TOOL_ERASER {
+            v.text("hint", "Drag across ink to erase whole strokes", hint_st)
+        } else {
+            let n = palette_len(s.tool)
+            let cur = palette_index(s.tool, s.current_tool_color())
+            for i in 0..n {
+                color_dot(mut v, "c$i", palette_color(s.tool, i), cur == i, i)
+            }
+            v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
+            vdivider(mut v, "vsep", 20.0)
+            v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
+            for i in 0..3u64 {
+                size_chip(mut v, "s$i", i, s.size_ix.to_u64() == i)
+            }
+        }
+    }
+}
+
+fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 25.0
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.10
+    })
+    let can_undo = s.history.undo.len() > 0u64 && s.input.gesture == GESTURE_NONE
+    let can_redo = s.history.redo.len() > 0u64 && s.input.gesture == GESTURE_NONE
+    v.row("toolbar", ui.Box {
+        w: .Hug, h: .Fixed(50.0), style: st, align: .Center, gap: 1.0, pad: ui.Insets.xy(5.0, 0.0)
+    }) { mut v =>
+        tool_button(mut v, s, "pen", ICON_PEN, if s.tool == TOOL_PEN { .Active } else { .Idle }, Msg.SetTool(TOOL_PEN))
+        tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, Msg.SetTool(TOOL_HIGHLIGHT))
+        tool_button(mut v, s, "er", ICON_ERASER, if s.tool == TOOL_ERASER { .Active } else { .Idle }, Msg.SetTool(TOOL_ERASER))
+        v.spacer("g1", .Fixed(2.0), .Fixed(1.0))
+        vdivider(mut v, "sep1", 22.0)
+        v.spacer("g2", .Fixed(2.0), .Fixed(1.0))
+        tool_button(mut v, s, "undo", ICON_UNDO, if can_undo { .Idle } else { .Disabled }, Msg.Undo)
+        tool_button(mut v, s, "redo", ICON_REDO, if can_redo { .Idle } else { .Disabled }, Msg.Redo)
+        v.spacer("g3", .Fixed(2.0), .Fixed(1.0))
+        vdivider(mut v, "sep2", 22.0)
+        v.spacer("g4", .Fixed(2.0), .Fixed(1.0))
+        tool_button(mut v, s, "export", ICON_SHARE, if s.pdf_active() { .Idle } else { .Disabled }, Msg.ExportPdf)
+    }
+}
+
+fn editor_top_bar(mut v: ui.View<Msg>, s: State, total: u64) {
+    let pad_st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: s.view.safe_top + 9.0, right: 12.0, bottom: 9.0 }
+    })
+    // One row: back, page pill, zoom pill. SpaceBetween with compact 28 pt pill buttons keeps
+    // them from overlapping on narrow phones (down to ~320 dp) instead of centring the page
+    // pill under a right-aligned zoom pill.
+    v.row("topbar", ui.Box {
+        w: .Fill, h: .Fixed(s.view.safe_top + EDITOR_TOP_H), style: pad_st, align: .Center, justify: .SpaceBetween, gap: 6.0
+    }) { mut v =>
+        icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, Msg.Back)
+        page_pill(mut v, s, total)
+        zoom_pill(mut v, s)
+    }
+}
+
+fn editor_bottom_bar(mut v: ui.View<Msg>, s: State) {
+    let pad_st = v.style(ui.Style {
+        pad: ui.Insets { left: 10.0, top: 4.0, right: 10.0, bottom: s.view.safe_bottom + 8.0 }
+    })
+    v.col("bottombar", ui.Box {
+        w: .Fill, h: .Fixed(s.view.safe_bottom + EDITOR_BOTTOM_H), style: pad_st, gap: 6.0,
+        align: .Center, justify: .End
+    }) { mut v =>
+        options_pill(mut v, s)
+        toolbar_pill(mut v, s)
+    }
+}
+
+/// Memo stamp covering everything that changes the static page geometry: content revision,
+/// notebook/page identity, camera, viewport and page size.
+@overflow(wrap)
+fn ink_stamp(s: State, nb: Notebook, pi: u64, g: PageGeom, area_w: f32, area_h: f32, pdf_on: bool) -> u64 {
+    let h = s.content_rev * 0x9E3779B97F4A7C15u64
+    h ^= nb.id * 0xBF58476D1CE4E5B9u64
+    h ^= pi * 0x94D049BB133111EBu64
+    h ^= nb.template.to_u64() * 0x2545F4914F6CDD1Du64
+    h ^= std.num.clamp<f32>(g.x * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x9E3779B97F4A7C15u64
+    h ^= std.num.clamp<f32>(g.y * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0xC2B2AE3D27D4EB4Fu64
+    h ^= (g.scale * 1000000.0).to_u64() * 0x165667B19E3779F9u64
+    h ^= (area_w * 16.0).to_u64() * 0x27D4EB2F165667C5u64
+    h ^= (area_h * 16.0).to_u64() * 0x85EBCA77C2B2AE63u64
+    h ^= (nb.page_w * 16.0).to_u64() * 0x9E3779B185EBCA87u64
+    h ^= (nb.page_h * 16.0).to_u64() * 0xC2B2AE3D27D4EB4Fu64
+    if pdf_on { h ^= 0xCAFEBABEu64 }
+    h
+}
+
+fn pdf_thumb_image(s: State, pi: u64) -> u32 {
+    for i in 0..s.pdf.thumbs.len() {
+        if s.pdf.thumbs[i].page_ix == pi && s.pdf.thumbs[i].image != 0u32 { return s.pdf.thumbs[i].image }
+    }
+    0u32
+}
+
+fn editor_screen(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let area_w = std.num.max<f32>(1.0, vp.w)
+    let area_h = std.num.max<f32>(1.0, vp.h)
+    let g = editor_page_geom(s, area_w, area_h)
+    let total = 1u64
+    let has_page = false
+    let page_ni: u64 = 0u64
+    let page_pi: u64 = 0u64
+    let stamp: u64 = 0u64
+    let pdf_on = s.pdf_active()
+    let continuous = is_continuous_layout(s)
+    let vlo = page_pi
+    let vhi = page_pi
+    if s.page_slot() is .Some((ni, pi)) {
+        has_page = true
+        page_ni = ni
+        page_pi = pi
+        let nb = s.doc.notebooks[ni]
+        total = nb.pages.len()
+        stamp = ink_stamp(s, nb, pi, g, area_w, area_h, pdf_on)
+        let (lo, hi) = visible_page_range(s, area_w, area_h)
+        vlo = lo
+        vhi = hi
+    }
+    let xf = ink_xform(s, g)
+    let drawing_now = s.input.gesture == GESTURE_DRAW && s.input.current.points.len() > 0u64
+    let pcount = s.input.current.points.len()
+    // Long wet strokes are split at a checkpoint: the finalized head is memoized (rebuilt
+    // only every 8 samples) while the short tail is re-tessellated per frame with the
+    // temporary predicted segment. Short strokes are one live mesh.
+    let live_split = drawing_now && pcount >= 12u64
+    let live_cut: u64 = if live_split { ((pcount - 4u64) / 8u64) * 8u64 } else { 0u64 }
+    let live_mesh: Vec<InkTri> = []
+    if drawing_now {
+        if live_split {
+            stroke_tris_half(mut live_mesh, s.input.current, xf, live_cut, false)
+        } else {
+            stroke_tris(mut live_mesh, s.input.current, xf, true)
+        }
+    }
+    let live_has = live_mesh.len() > 0u64
+    let live_upload = if live_has { tris_upload(live_mesh.view_of()) } else { Vec.new<ui.engine.TriInst>() }
+    let head_stamp = if live_split { live_head_stamp(s, live_cut, g, area_w, area_h) } else { 0u64 }
+    let stage_bg = v.style(ui.Style { bg: .Some(COL_DESK), clip_children: true })
+    // During pan/zoom gestures the cached PDF viewport texture is transformed by the UI
+    // (affine: scale k then translate to the new camera) instead of calling PDFium.
+    let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == GESTURE_PAN
+    let k = if transforming && s.pdf.g0_scale > 0.0001 { g.scale / s.pdf.g0_scale } else { 1.0 }
+    let tx = g.x - k * s.pdf.g0_x
+    let ty = g.y - k * s.pdf.g0_y
+    let bx = area_w * 0.5 * (1.0 - k)
+    let by = area_h * 0.5 * (1.0 - k)
+    let px = if transforming { tx - bx } else { 0.0 }
+    let py = if transforming { ty - by } else { 0.0 }
+    v.stack("editor_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(COL_DESK) }) }) { mut v =>
+        v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: stage_bg }) { mut v =>
+            // Paper sheets (or low-res PDF thumbnails for neighbouring pages) for every visible
+            // page in the continuous strip. Each page is memoized separately by index.
+            if has_page {
+                let nb0 = s.doc.notebooks[page_ni]
+                if nb0.pdf_pages == 0u32 {
+                    let pi = vlo
+                    while pi <= vhi {
+                        let pg = if continuous { continuous_page_geom(s, pi, area_w, area_h) } else { g }
+                        let pstamp = ink_stamp(s, nb0, pi, pg, area_w, area_h, false)
+                        if v.begin_memo("paper_$pi", pstamp) is .Some(memo_g) {
+                            let tsegs: Vec<Seg> = []
+                            template_segs(mut tsegs, nb0.template, pg, 1.0, nb0.page_w, nb0.page_h)
+                            let tpl_n = tsegs.len()
+                            let tpl_chunks = std.num.max<u64>(1u64, (tpl_n + MAX_SEG - 1u64) / MAX_SEG)
+                            v.col("paper_page_$pi", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                                for kc in 0..tpl_chunks {
+                                    let from = kc * MAX_SEG
+                                    let to = std.num.min<u64>(from + MAX_SEG, tpl_n)
+                                    v.canvas_static("tpl_$kc", ui.Size { w: area_w, h: area_h }) { mut c =>
+                                        paint_template(mut c, pg, tsegs, from, to, kc == 0u64)
+                                    }
+                                }
+                            }
+                            v.end_memo(move memo_g)
+                        }
+                        pi += 1u64
+                    }
+                } else if continuous {
+                    let pi = vlo
+                    while pi <= vhi {
+                        if pi != page_pi {
+                            let raw = pdf_thumb_image(s, pi)
+                            if raw != 0u32 {
+                                let pg = continuous_page_geom(s, pi, area_w, area_h)
+                                page_box(mut v, "pdf_thumb_$pi", pg, area_w, area_h) { mut v =>
+                                    v.image("img", ui.Size { w: pg.w, h: pg.h }, ui.ImageId { raw })
+                                }
+                            }
+                        }
+                        pi += 1u64
+                    }
+                }
+            }
+            // Full-page low-resolution PDF sheet under the transformed viewport texture:
+            // at gesture start it matches the cached viewport exactly; margins exposed by a
+            // long pan or a zoom-out show this complete sheet instead of blank desk.
+            if pdf_on && transforming && s.pdf.lo_image != 0u32 {
+                page_box(mut v, "pdf_lo", g, area_w, area_h) { mut v =>
+                    v.image("pdf_lo_bg", ui.Size { w: g.w, h: g.h }, ui.ImageId { raw: s.pdf.lo_image })
+                }
+            }
+            if pdf_on {
+                // Full-stage texture scaled about its centre and shifted with non-negative
+                // padding (align End/justify End realizes negative shifts too).
+                let x_align = if px >= 0.0 { ui.Align.Start } else { ui.Align.End }
+                let y_just = if py >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
+                let x_pad = ui.Insets { left: std.num.max<f32>(px, 0.0), top: 0.0, right: std.num.max<f32>(-px, 0.0), bottom: 0.0 }
+                let y_pad = ui.Insets { left: 0.0, top: std.num.max<f32>(py, 0.0), right: 0.0, bottom: std.num.max<f32>(-py, 0.0) }
+                v.col("pdf_x", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h), align: x_align, pad: x_pad }) { mut v =>
+                    v.col("pdf_y", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h), justify: y_just, pad: y_pad }) { mut v =>
+                        let img_st = v.style(ui.Style { scale: k, anchor_x: 0.5, anchor_y: 0.5 })
+                        v.image_styled("pdf_bg", ui.Size { w: area_w, h: area_h }, ui.ImageId { raw: s.pdf.image }, img_st)
+                    }
+                }
+            }
+            if has_page {
+                let nb = s.doc.notebooks[page_ni]
+                let page = nb.pages[page_pi]
+                // Low-res ink previews: neighbours in the continuous strip, and the active
+                // page underneath its crisp tiles during pan/zoom gestures so exposed margins
+                // show ink immediately instead of blank desk.
+                if continuous {
+                    let pi = vlo
+                    while pi <= vhi {
+                        if pi != page_pi && pi < nb.pages.len() {
+                            let prev_rev = nb.pages[pi].rev
+                            let raw = ink_preview_image(s, pi, prev_rev)
+                            if raw != 0u32 {
+                                let pg = continuous_page_geom(s, pi, area_w, area_h)
+                                page_box(mut v, "ink_prev_$pi", pg, area_w, area_h) { mut v =>
+                                    v.image("img", ui.Size { w: pg.w, h: pg.h }, ui.ImageId { raw })
+                                }
+                            }
+                        }
+                        pi += 1u64
+                    }
+                }
+                if transforming {
+                    let araw = ink_preview_image(s, page_pi, page.rev)
+                    if araw != 0u32 {
+                        page_box(mut v, "ink_prev_active", g, area_w, area_h) { mut v =>
+                            v.image("img", ui.Size { w: g.w, h: g.h }, ui.ImageId { raw: araw })
+                        }
+                    }
+                }
+                let tiles_ok = s.ink.tile_active && s.ink.tile_rows > 0u64 && s.ink.tile_cols > 0u64
+                    && s.ink.tile_images.len() == s.ink.tile_rows * s.ink.tile_cols
+                if tiles_ok {
+                    // Dry ink is a grid of cached raster tiles anchored to the page. Blitting
+                    // them costs the same for 10 strokes or 50,000; the camera only moves the
+                    // page-sized clipped container. Tiles keep their bucket during gestures,
+                    // so zoom/pan scales them for free and the host refreshes on settle.
+                    let td = s.ink.tile_page_w * g.scale
+                    let first_x = s.ink.tile_x0.to_f32() * td
+                    let first_y = s.ink.tile_y0.to_f32() * td
+                    page_box(mut v, "ink_page", g, area_w, area_h) { mut v =>
+                        v.col("tile_rows", ui.Box {
+                            w: .Fixed(g.w), h: .Fixed(g.h), justify: .Start,
+                            pad: ui.Insets { left: 0.0, top: first_y, right: 0.0, bottom: 0.0 }
+                        }) { mut v =>
+                            for row in 0..s.ink.tile_rows {
+                                v.row("tile_row_$row", ui.Box {
+                                    w: .Fixed(g.w), h: .Fixed(td),
+                                    pad: ui.Insets { left: first_x, top: 0.0, right: 0.0, bottom: 0.0 }
+                                }) { mut v =>
+                                    for col in 0..s.ink.tile_cols {
+                                        let id = s.ink.tile_images[row * s.ink.tile_cols + col]
+                                        if id != 0u32 {
+                                            v.image("t_$col", ui.Size { w: td, h: td }, ui.ImageId { raw: id })
+                                        } else {
+                                            v.spacer("t_$col", .Fixed(td), .Fixed(td))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Vector fallback (tests without a host tile cache, or if a tile upload
+                    // failed): paper/template plus one memoized highlighters+pen triangle mesh.
+                    if v.begin_memo("page_ink", stamp) is .Some(memo_g) {
+                        let htris = committed_layer_tris(page, true, xf)
+                        let ptris = committed_layer_tris(page, false, xf)
+                        let hn = htris.len()
+                        let pn = ptris.len()
+                        if hn + pn > 0u64 {
+                            let hup = if hn > 0u64 { tris_upload(htris.view_of()) } else { Vec.new<ui.engine.TriInst>() }
+                            let pup = if pn > 0u64 { tris_upload(ptris.view_of()) } else { Vec.new<ui.engine.TriInst>() }
+                            v.col("ink_mesh", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                                if hn > 0u64 { v.tris(hup) }
+                                if pn > 0u64 { v.tris(pup) }
+                            }
+                        }
+                        v.end_memo(move memo_g)
+                    }
+                }
+                // Wet ink: the finalized head (for long strokes) is memoized, and only the
+                // short tail / active stroke is tessellated per frame. Predicted points are
+                // temporary render-only geometry and are never stored in the document.
+                if live_split {
+                    if v.begin_memo("live_head", head_stamp) is .Some(memo_g) {
+                        let htris: Vec<InkTri> = []
+                        stroke_tris_half(mut htris, s.input.current, xf, live_cut, true)
+                        if htris.len() > 0u64 {
+                            let hup = tris_upload(htris.view_of())
+                            v.col("live_head_mesh", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                                v.tris(hup)
+                            }
+                        }
+                        v.end_memo(move memo_g)
+                    }
+                    if live_has {
+                        v.col("live_tail", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                            v.tris(live_upload)
+                        }
+                    }
+                } else if live_has {
+                    v.col("live_ink", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
+                        v.tris(live_upload)
+                    }
+                }
+            }
+        }
+        v.on_input(|move ev| -> ui.Reply<Msg> {
+            let area_w2 = ev.rect.w
+            let area_h2 = ev.rect.h
+            let g2 = editor_page_geom(s, area_w2, area_h2)
+            let (pw2, ph2) = s.page_size()
+            let continuous_now = is_continuous_layout(s)
+            match ev.kind {
+                ui.InputKind.Down { button, clicks: _ } => {
+                    if button != ui.Button.Left { return .Pass }
+                    if s.input.tool_kind == TOOLKIND_FINGER {
+                        return .Send(Msg.Press { mode: GESTURE_PAN, x: ev.x, y: ev.y, p: 0.55, t_ns: ev.time_ns })
+                    }
+                    let eraser = s.tool == TOOL_ERASER || s.input.tool_kind == TOOLKIND_ERASER
+                    let mode = if eraser { GESTURE_ERASE } else { GESTURE_DRAW }
+                    if continuous_now {
+                        // A stylus/eraser touch picks the page under the pointer, so writing on
+                        // any visible page of the vertical/horizontal strip just works.
+                        if page_at_screen(s, ev.x, ev.y, area_w2, area_h2) is .Some((hit, pxp, pyp)) {
+                            let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
+                            let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
+                            if hit != s.page_ix {
+                                return .Send(Msg.PressAt { page: hit, mode, x: cx, y: cy, p: s.input.pressure, t_ns: ev.time_ns })
+                            }
+                            return .Send(Msg.Press { mode, x: cx, y: cy, p: s.input.pressure, t_ns: ev.time_ns })
+                        }
+                        return .Pass
+                    }
+                    let (pxp, pyp) = screen_to_page(g2, ev.x, ev.y)
+                    let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
+                    let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
+                    .Send(Msg.Press { mode, x: cx, y: cy, p: s.input.pressure, t_ns: ev.time_ns })
+                }
+                ui.InputKind.Move => {
+                    if s.input.gesture == GESTURE_PAN {
+                        .Send(Msg.Move { x: ev.x, y: ev.y, p: s.input.pressure, t_ns: ev.time_ns })
+                    } else {
+                        let (pxp, pyp) = screen_to_page(g2, ev.x, ev.y)
+                        let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
+                        let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
+                        .Send(Msg.Move { x: cx, y: cy, p: s.input.pressure, t_ns: ev.time_ns })
+                    }
+                }
+                ui.InputKind.Up { button: _ } => .Send(Msg.ReleaseAt { t_ns: ev.time_ns }),
+                ui.InputKind.Cancel => .Send(Msg.Cancel),
+                _ => .Pass
+            }
+        })
+        v.col("top_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
+            editor_top_bar(mut v, s, total)
+        }
+        v.col("bottom_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
+            editor_bottom_bar(mut v, s)
+        }
+        banner_overlay(mut v, s)
+    }
+}

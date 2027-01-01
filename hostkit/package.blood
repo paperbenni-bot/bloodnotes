@@ -1,0 +1,19 @@
+/// Shared host runtime for Bloodnotes: platform-neutral operations that both the Android
+/// NativeActivity shell and the Linux desktop shell need (lazy page inflate, PDF viewport /
+/// preview rendering, PDF export). Platform I/O stays in the host crates; this package owns
+/// the stateful algorithms around `bn.State`, `bnpdf` and `ui.WindowHost`.
+Package {
+    name: "bnhost"
+    version: "0.7.0"
+    caps: []
+    deps: [
+        Dep { name: "bncore", source: .Path { path: "../core" } },
+        Dep { name: "bnpdf", source: .Path { path: "../pdfkit" }, allow_ffi: true },
+        Dep {
+            name: "ui"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        },
+    ]
+}

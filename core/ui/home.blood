@@ -1,0 +1,299 @@
+/// Library screen, empty state, folder gate and the home "+" create/import menu.
+namespace bn
+
+fn plural(n: u64, move one: str, move many: str) -> str {
+    if n == 1u64 { one } else { many }
+}
+
+fn meta_text(nb: Notebook) -> str {
+    let pages = nb.pages.len()
+    if nb.pdf_pages > 0u32 {
+        "${template_name(nb.template)} · ${pages} ${plural(pages, "page", "pages")} · PDF"
+    } else {
+        "${template_name(nb.template)} · ${pages} ${plural(pages, "page", "pages")}"
+    }
+}
+
+fn cover_art(mut v: ui.View<Msg>, cover_w: f32, cover_h: f32) {
+    v.canvas_static("cover_art", ui.Size { w: cover_w, h: cover_h }) { mut c =>
+        let soft = ui.Color.srgb(255u8, 255u8, 255u8, 0.20)
+        let strong = ui.Color.srgb(255u8, 255u8, 255u8, 0.88)
+        let row1 = cover_h * 0.28
+        let row2 = cover_h * 0.46
+        let row3 = cover_h * 0.64
+        let lx = cover_w * 0.13
+        let rx = cover_w * 0.87
+        c.line(ui.canvas.Pt.new(lx, row1), ui.canvas.Pt.new(rx, row1), ui.canvas.StrokeStyle { width: 1.5, ink: soft })
+        c.line(ui.canvas.Pt.new(lx, row2), ui.canvas.Pt.new(rx * 0.72, row2), ui.canvas.StrokeStyle { width: 1.5, ink: soft })
+        c.line(ui.canvas.Pt.new(lx, row3), ui.canvas.Pt.new(rx * 0.86, row3), ui.canvas.StrokeStyle { width: 1.5, ink: soft })
+        let pen = ui.canvas.StrokeStyle { width: 3.0, ink: strong, caps: ui.CAP_ROUND }
+        c.quad_bezier(ui.canvas.Pt.new(lx, row1 + 4.0), ui.canvas.Pt.new(cover_w * 0.27, cover_h * 0.15), ui.canvas.Pt.new(cover_w * 0.42, row1 + 2.0), pen)
+        c.quad_bezier(ui.canvas.Pt.new(cover_w * 0.42, row1 + 2.0), ui.canvas.Pt.new(cover_w * 0.54, cover_h * 0.36), ui.canvas.Pt.new(cover_w * 0.64, row2 - 4.0), pen)
+    }
+}
+
+fn notebook_card(mut v: ui.View<Msg>, s: State, nb: Notebook, card_w: f32, ix: u64) {
+    let cover_w = card_w - 20.0
+    let cover_h = 128.0
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        hover_bg: .Some(COL_CARD_HOVER)
+        pressed_bg: .Some(COL_HOVER)
+        radius: 18.0
+        pad: ui.Insets.all(10.0)
+        shadow_blur: 16.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.07
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let title_st = v.style(text_style(font(14.5, ui.FACE_BOLD), COL_INK))
+    let meta_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_MUTED))
+    let cover_st = v.style(ui.Style { bg: .Some(rgb(cover_color(ix))), radius: 12.0, clip_children: true })
+    v.col("nb_${nb.id}", ui.Box { w: .Fixed(card_w), h: .Hug, style: card_st, gap: 9.0 }) { mut v =>
+        v.on_click(Msg.OpenNotebook(nb.id))
+        v.stack("cover", ui.Box { w: .Fixed(cover_w), h: .Fixed(cover_h), style: cover_st }) { mut v =>
+            cover_art(mut v, cover_w, cover_h)
+            let chip = v.style(ui.Style { bg: .Some(rgba(0xFFFFFF, 0.22)), radius: 8.0 })
+            v.row("chip", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: chip, align: .Center, justify: .Center }) { mut v =>
+                v.image("i", ui.Size { w: 14.0, h: 14.0 }, s.icon_image(if nb.pdf_pages > 0u32 { ICON_FILE_TEXT } else { ICON_BOOK }, true))
+            }
+        }
+        v.col("meta", ui.Box { w: .Fixed(cover_w), h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("t", nb.title, title_st)
+            v.text("m", meta_text(nb), meta_st)
+        }
+    }
+}
+
+fn empty_library(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 42.0 })
+    let title_st = v.style(text_style(font(20.0, ui.FACE_BOLD), COL_INK))
+    let body_st = v.style(text_style(font(13.5, ui.FACE_REGULAR), COL_MUTED))
+    let btn_st = accent_cta_style(mut v, 24.0)
+    let btn_lbl = v.style(text_style(font(15.0, ui.FACE_BOLD), COL_WHITE))
+    v.col("empty", ui.Box {
+        w: .Fill, h: .Hug, align: .Center, gap: 12.0, pad: ui.Insets { left: 18.0, top: 72.0, right: 18.0, bottom: 0.0 }
+    }) { mut v =>
+        v.row("badge", ui.Box { w: .Fixed(84.0), h: .Fixed(84.0), style: st, align: .Center, justify: .Center }) { mut v =>
+            v.image("i", ui.Size { w: 36.0, h: 36.0 }, s.icon_image(ICON_PEN, false))
+        }
+        v.text("t", "Your first notebook", title_st)
+        v.text_box("b", "Take handwritten notes or mark up a PDF with a stylus. Ink stays vector-sharp at any zoom and everything is saved on this device.", .Fill, .Hug, body_st)
+        v.spacer("gap", .Fixed(1.0), .Fixed(6.0))
+        v.row("cta", ui.Box {
+            w: .Hug, h: .Fixed(48.0), style: btn_st, align: .Center, justify: .Center, gap: 8.0,
+            pad: ui.Insets.xy(22.0, 0.0)
+        }) { mut v =>
+            v.on_click(Msg.OpenPlusMenu)
+            v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(ICON_PLUS, true))
+            v.text("l", "Create or import", btn_lbl)
+        }
+    }
+}
+
+fn library_footer(mut v: ui.View<Msg>, s: State) {
+    let small = v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED))
+    let link = v.style(text_style(font(12.0, ui.FACE_SEMIBOLD), COL_ACCENT))
+    let link_st = v.style(ui.Style { hover_bg: .Some(COL_ACCENT_SOFT), pressed_bg: .Some(COL_ACCENT_SOFT_PRESSED), radius: 12.0 })
+    let label = if s.host.folder_label.len() > 0u64 { s.host.folder_label } else { "notes folder" }
+    v.col("footer", ui.Box {
+        w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 4.0 }
+    }) { mut v =>
+        v.row("footer_top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            v.row("ver", ui.Box { w: .Hug, h: .Fixed(30.0), style: link_st, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(Msg.OpenWebsite)
+                v.text("v", "Bloodnotes ${APP_VERSION}", small)
+            }
+            v.rect("dot", ui.Box { w: .Fixed(3.0), h: .Fixed(3.0), style: v.style(ui.Style { bg: .Some(COL_FAINT), radius: 2.0 }) })
+            v.row("chk", ui.Box { w: .Hug, h: .Fixed(30.0), style: link_st, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(Msg.CheckUpdate)
+                v.text("c", "Check for updates", link)
+            }
+        }
+        v.row("footer_folder", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            v.text("f", "Folder: $label", small)
+            v.row("chg", ui.Box { w: .Hug, h: .Fixed(28.0), style: link_st, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(Msg.ChooseFolder)
+                v.text("ch", "Change", link)
+            }
+        }
+    }
+}
+
+fn folder_gate(mut v: ui.View<Msg>, s: State) {
+    let badge_st = v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 44.0 })
+    let title_st = v.style(text_style(font(21.0, ui.FACE_BOLD), COL_INK))
+    let body_st = v.style(text_style(font(13.5, ui.FACE_REGULAR), COL_MUTED))
+    let btn_st = accent_cta_style(mut v, 25.0)
+    let btn_lbl = v.style(text_style(font(15.0, ui.FACE_BOLD), COL_WHITE))
+    v.col("folder_gate", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 13.0,
+        pad: ui.Insets { left: 30.0, top: 0.0, right: 30.0, bottom: s.view.safe_bottom + 40.0 }
+    }) { mut v =>
+        v.row("badge", ui.Box { w: .Fixed(88.0), h: .Fixed(88.0), style: badge_st, align: .Center, justify: .Center }) { mut v =>
+            v.image("i", ui.Size { w: 38.0, h: 38.0 }, s.icon_image(ICON_BOOK, false))
+        }
+        v.text("t", "Choose a notes folder", title_st)
+        v.text_box("b", "Every notebook becomes a plain .bnote file in a folder you pick on this device. Point it at a Syncthing folder to sync with your desktop. No account, no cloud.", .Fill, .Hug, body_st)
+        v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
+        v.row("cta", ui.Box {
+            w: .Hug, h: .Fixed(50.0), style: btn_st, align: .Center, justify: .Center, gap: 8.0,
+            pad: ui.Insets.xy(24.0, 0.0)
+        }) { mut v =>
+            v.on_click(Msg.ChooseFolder)
+            v.text("l", "Choose folder", btn_lbl)
+        }
+    }
+}
+
+fn menu_item(mut v: ui.View<Msg>, s: State, key: str, icon: u64, title: str, blurb: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(rgba(0xFFFFFF, 0.0))
+        hover_bg: .Some(COL_MENU_HOVER)
+        pressed_bg: .Some(COL_MENU_PRESSED)
+        radius: 14.0
+    })
+    let badge = v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 19.0 })
+    let t_st = v.style(text_style(font(14.5, ui.FACE_BOLD), COL_INK))
+    let b_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_MUTED))
+    v.row(key, ui.Box {
+        w: .Fill, h: .Fixed(58.0), style: st, align: .Center, gap: 11.0, pad: ui.Insets.xy(10.0, 0.0)
+    }) { mut v =>
+        v.on_click(move msg)
+        v.row("ic", ui.Box { w: .Fixed(38.0), h: .Fixed(38.0), style: badge, align: .Center, justify: .Center }) { mut v =>
+            v.image("i", ui.Size { w: 19.0, h: 19.0 }, s.icon_image(icon, false))
+        }
+        v.col("tx", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("t", title, t_st)
+            v.text("b", blurb, b_st)
+        }
+    }
+}
+
+fn embed_choice(mut v: ui.View<Msg>, s: State) {
+    let lbl = v.style(text_style(font(11.0, ui.FACE_BOLD), COL_MUTED))
+    let on_st = v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 11.0, border_w: 1.0, border: .Some(COL_ACCENT) })
+    let off_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 11.0 })
+    let on_tx = v.style(text_style(font(11.5, ui.FACE_BOLD), COL_ACCENT))
+    let off_tx = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_MUTED))
+    v.col("embed_choice", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: ui.Insets { left: 10.0, top: 2.0, right: 10.0, bottom: 6.0 } }) { mut v =>
+        v.text("l", "PDF IMPORT", lbl)
+        v.row("chips", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.row("link_chip", ui.Box { w: .Fill, h: .Fixed(30.0), style: if s.embed_pdf_import { off_st } else { on_st }, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.TogglePdfEmbed)
+                v.text("t", "Link file", if s.embed_pdf_import { off_tx } else { on_tx })
+            }
+            v.row("embed_chip", ui.Box { w: .Fill, h: .Fixed(30.0), style: if s.embed_pdf_import { on_st } else { off_st }, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.TogglePdfEmbed)
+                v.text("t", "Embed in note", if s.embed_pdf_import { on_tx } else { off_tx })
+            }
+        }
+    }
+}
+
+fn plus_menu_overlay(mut v: ui.View<Msg>, s: State) {
+    let scrim = v.style(ui.Style { bg: .Some(rgba(0x1D1F24, 0.22)) })
+    v.stack("plus_scrim", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        let _ = v
+    }
+    v.on_click(Msg.ClosePlusMenu)
+    let menu_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 20.0
+        shadow_blur: 26.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.16
+        pad: ui.Insets.all(7.0)
+    })
+    v.col("plus_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .End, justify: .End,
+        pad: ui.Insets { left: 20.0, top: 0.0, right: 18.0, bottom: s.view.safe_bottom + 92.0 }
+    }) { mut v =>
+        v.col("plus_menu", ui.Box { w: .Fixed(252.0), h: .Hug, style: menu_st, gap: 1.0 }) { mut v =>
+            menu_item(mut v, s, "new_note", ICON_PEN, "Handwritten note", "Blank, ruled, grid or dots", Msg.NewNotebook)
+            menu_item(mut v, s, "import_pdf", ICON_FILE_TEXT, "Import PDF", "Annotate a PDF with your ink", Msg.ImportPdf)
+            embed_choice(mut v, s)
+        }
+    }
+}
+
+fn home_screen(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let eyebrow_font = ui.Font { letter_spacing: 1.3, ..ui.Font.sized(10.5, ui.FACE_SEMIBOLD) }
+    let eyebrow_st = v.style(text_style(eyebrow_font, COL_MUTED))
+    let title_st = v.style(text_style(font(30.0, ui.FACE_BOLD), COL_INK))
+    let sub_st = v.style(text_style(font(13.0, ui.FACE_MEDIUM), COL_MUTED))
+    let count = s.doc.notebooks.len()
+    let pages_total = 0u64
+    for i in 0..count { pages_total += s.doc.notebooks[i].pages.len() }
+    let sub = if count == 0u64 {
+        "Handwritten notes, PDFs and ideas in one quiet place"
+    } else {
+        "$count ${plural(count, "notebook", "notebooks")} · $pages_total ${plural(pages_total, "page", "pages")}"
+    }
+    let card_w = std.num.min<f32>(186.0, (vp.w - 44.0 - 14.0) * 0.5)
+    let fab_st = circle_button_style(mut v, 58.0, true)
+    v.stack("home_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(COL_BG) }) }) { mut v =>
+        v.col("home_col", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !s.host.folder_ready {
+                v.col("gate_head", ui.Box {
+                    w: .Fill, h: .Hug, gap: 3.0,
+                    pad: ui.Insets { left: 22.0, top: s.view.safe_top + 18.0, right: 22.0, bottom: 0.0 }
+                }) { mut v =>
+                    v.text("eyebrow", "BLOODNOTES", eyebrow_st)
+                    v.text("title", "Notebooks", title_st)
+                }
+                folder_gate(mut v, s)
+            } else {
+                v.col("header", ui.Box {
+                    w: .Fill, h: .Hug, gap: 3.0,
+                    pad: ui.Insets { left: 22.0, top: s.view.safe_top + 18.0, right: 22.0, bottom: 12.0 }
+                }) { mut v =>
+                    v.text("eyebrow", "YOUR LIBRARY", eyebrow_st)
+                    v.text("title", "Notebooks", title_st)
+                    v.text("sub", sub, sub_st)
+                }
+                v.scroll("library", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("lib_content", ui.Box {
+                        w: .Fill, h: .Hug, gap: 14.0,
+                        pad: ui.Insets { left: 22.0, top: 6.0, right: 22.0, bottom: 108.0 }
+                    }) { mut v =>
+                        if count == 0u64 {
+                            empty_library(mut v, s)
+                        } else {
+                            let i = 0u64
+                            while i < count {
+                                v.row("row_${i}", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                                    notebook_card(mut v, s, s.doc.notebooks[i], card_w, i)
+                                    if i + 1u64 < count {
+                                        notebook_card(mut v, s, s.doc.notebooks[i + 1u64], card_w, i + 1u64)
+                                    } else {
+                                        v.spacer("pad", .Fixed(card_w), .Fixed(1.0))
+                                    }
+                                }
+                                i += 2u64
+                            }
+                            library_footer(mut v, s)
+                        }
+                    }
+                }
+            }
+        }
+        banner_overlay(mut v, s)
+        if s.host.folder_ready {
+            v.col("fab_wrap", ui.Box {
+                w: .Fill, h: .Fill, align: .End, justify: .End,
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 22.0, bottom: s.view.safe_bottom + 22.0 }
+            }) { mut v =>
+                v.row("fab", ui.Box { w: .Fixed(58.0), h: .Fixed(58.0), style: fab_st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.OpenPlusMenu)
+                    v.image("i", ui.Size { w: 25.0, h: 25.0 }, s.icon_image(if s.plus_menu_open { ICON_X } else { ICON_PLUS }, true))
+                }
+            }
+        }
+        if s.plus_menu_open && s.host.folder_ready {
+            plus_menu_overlay(mut v, s)
+        }
+    }
+}

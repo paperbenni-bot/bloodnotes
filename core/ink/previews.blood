@@ -1,0 +1,129 @@
+/// Low-resolution full-page ink previews for continuous-layout neighbours and as a gesture
+/// fallback underneath the crisp active-page tiles. LRU-bounded and rebuilt per page revision.
+namespace bn
+
+// --- low-res full-page ink previews (continuous layout neighbours / gesture fallback) ----
+
+pub const INK_PREVIEW_MAX_SIDE: f32 = 512.0
+pub const INK_PREVIEW_CACHE: u64 = 10u64
+
+fn release_ink_previews(mut s: State, host: u64) needs { ui.WindowHost } {
+    while s.ink.previews.len() > 0u64 {
+        let t = s.ink.previews.pop() ?? break
+        if t.image != 0u32 { let _ = ui.WindowHost.release_image(host, t.image.to_u64()) }
+    }
+    s.ink.previews.clear()
+    s.ink.previews_nb = 0u64
+    s.ink.previews_file = ""
+    s.ink.previews_tick = 0u64
+}
+
+/// Renders all strokes of one page into a transparent premultiplied low-res bitmap and
+/// uploads it as an RGBA8 image. Used for non-active visible pages in the continuous strip.
+fn build_ink_preview(page: Page, lw: u64, lh: u64, lsc: f32, old_image: u32, host: u64) -> u32 needs { ui.WindowHost } {
+    let px = Vec.filled<f32>(lw * lh * 4u64, 0.0)
+    let xf = Xform { ox: 0.0, oy: 0.0, scale: lsc, feather: 0.7 }
+    let scratch: Vec<InkTri> = []
+    for pass in 0..2u64 {
+        let want_hl = pass == 0u64
+        for i in 0..page.strokes.len() {
+            let st = page.strokes[i]
+            if (st.tool == TOOL_HIGHLIGHT) != want_hl { continue }
+            scratch.clear()
+            stroke_tris(mut scratch, st, xf, false)
+            raster_tris(mut px, lw, lh, scratch.view_of())
+        }
+    }
+    let rgba = tile_rgba8(px.view_of(), lw, lh)
+    ui.WindowHost.image(host, old_image.to_u64(), rgba, lw, lh).to_u32()
+}
+
+/// Evicts the least-recently-used preview that was not touched in the current tick.
+fn evict_oldest_preview(mut s: State, host: u64, tick: u64) needs { ui.WindowHost } {
+    let oldest: u64 = 0u64
+    let oldest_tick = tick
+    let found = false
+    for k in 0..s.ink.previews.len() {
+        if s.ink.previews[k].last_used < oldest_tick {
+            oldest = k
+            oldest_tick = s.ink.previews[k].last_used
+            found = true
+        }
+    }
+    if !found { return }
+    let victim = s.ink.previews.swap_remove(oldest) ?? InkPagePrev {}
+    if victim.image != 0u32 { let _ = ui.WindowHost.release_image(host, victim.image.to_u64()) }
+}
+
+/// Makes sure every visible non-active page has a fresh low-res ink preview (or reuses the
+/// cache), rebuilding a page's preview whenever its content revision changes. The active page
+/// is rendered by crisp tiles, so it is skipped here.
+pub fn prepare_page_previews(mut s: State, host: u64) needs { ui.WindowHost } {
+    if s.screen != SCREEN_EDITOR {
+        if s.ink.previews.len() > 0u64 || s.ink.previews_nb != 0u64 { release_ink_previews(mut s, host) }
+        return
+    }
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let nb = s.doc.notebooks[ni]
+    if s.ink.previews_nb != nb.id || s.ink.previews_file != nb.file {
+        release_ink_previews(mut s, host)
+        s.ink.previews_nb = nb.id
+        s.ink.previews_file = nb.file.clone()
+    }
+    s.ink.previews_tick += 1u64
+    let tick = s.ink.previews_tick
+    let (lo, hi) = visible_page_range(s, s.view.width, s.view.height)
+    let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
+    let lsc = INK_PREVIEW_MAX_SIDE / max_side
+    let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u64()
+    let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u64()
+    let total = nb.pages.len()
+    let p = lo
+    while p <= hi && p < total {
+        let page = s.doc.notebooks[ni].pages[p]
+        // The active page is rendered by crisp tiles; only non-active visible pages need a
+        // low-res ink preview. Skipping the active page keeps cold page opening fast.
+        if p != pi && page.loaded {
+            let found = 0u64
+            let i = 0u64
+            while i < s.ink.previews.len() {
+                if s.ink.previews[i].page_ix == p { found = i + 1u64; break }
+                i += 1u64
+            }
+            if found > 0u64 {
+                let idx = found - 1u64
+                let need = s.ink.previews[idx].rev != page.rev || s.ink.previews[idx].image == 0u32
+                if need {
+                    let old = s.ink.previews[idx].image
+                    let raw = build_ink_preview(page, lw, lh, lsc, old, host)
+                    s.ink.previews[idx].image = raw
+                    if raw != 0u32 {
+                        s.ink.previews[idx].rev = page.rev
+                        s.ink.previews[idx].w = lw.to_u32()
+                        s.ink.previews[idx].h = lh.to_u32()
+                    }
+                }
+                s.ink.previews[idx].last_used = tick
+            } else {
+                // Only build on miss; cap cache with tick-protected LRU.
+                while s.ink.previews.len() >= INK_PREVIEW_CACHE {
+                    evict_oldest_preview(mut s, host, tick)
+                }
+                let raw = build_ink_preview(page, lw, lh, lsc, 0u32, host)
+                if raw != 0u32 {
+                    s.ink.previews.push(InkPagePrev { page_ix: p, rev: page.rev, image: raw, w: lw.to_u32(), h: lh.to_u32(), last_used: tick })
+                }
+            }
+        }
+        p += 1u64
+    }
+}
+
+/// Returns the cached preview image id when it matches `pi` at content revision `rev`.
+pub fn ink_preview_image(s: State, pi: u64, rev: u64) -> u32 {
+    for i in 0..s.ink.previews.len() {
+        let p = s.ink.previews[i]
+        if p.page_ix == pi && p.rev == rev && p.image != 0u32 { return p.image }
+    }
+    0u32
+}

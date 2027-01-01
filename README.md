@@ -3,7 +3,7 @@
 ### [**Website & downloads → paperbenni-bot.github.io/bloodnotes**](https://paperbenni-bot.github.io/bloodnotes/)
 
 Handwritten notes that live in **plain files you own**, for Android and Linux, written in
-[Blood](https://github.com/anomalyco/blood) (0.0.28).
+[Blood](https://github.com/anomalyco/blood) (0.0.30).
 
 Every notebook is one `<slug>-<id>.bnote` ZIP archive inside a folder you pick; every imported
 PDF is a linked ordinary `.pdf` beside it or embedded inside the archive. On Android the folder
@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.6.1, arm64-v8a, Android 9+)** | [bloodnotes-0.6.1.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.6.1.apk) |
-| **Linux bundle (v0.6.1, x86_64)** | [bloodnotes-0.6.1-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.6.1-linux-x86_64.tar.gz) |
+| **Android APK (v0.7.0, arm64-v8a, Android 9+)** | [bloodnotes-0.7.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.7.0.apk) |
+| **Linux bundle (v0.7.0, x86_64)** | [bloodnotes-0.7.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.7.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,30 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.6.1-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.7.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.6.1 — fix Android fling rendering loop.**
+> **Status: v0.7.0 — Blood 0.0.30 upgrade and codebase cleanup for long-term growth.**
+> - **Blood 0.0.30:** toolchain pin, lockfile, CI pins and vendored Android UI headers were
+>   refreshed; migration notes were handled (`zip.Options.validate_paths` is enabled explicitly).
+>   The `.bnote` v2 format and UI behavior are unchanged. See [AGENTS.md](AGENTS.md) for the
+>   architecture map and upgrade/release checklist.
+> - **Cleaner, smaller modules:** `State` is now split into domain structs (`view`, `input`,
+>   `history`, `pdf`, `ink`, `host`, `update`); `core/` is organized into `edit/`, `ink/` and
+>   `ui/` folders instead of two 800–1250-line files; legacy JSON helpers and dead code were
+>   removed.
+> - **Shared host runtime (`hostkit/`):** PDF viewport rendering, low-res gesture sheet,
+>   continuous-page thumbnails and PDF export prep now live in one package used by both Android
+>   and Linux hosts, leaving each platform shell responsible only for storage I/O and its event
+>   loop. `bnpdf` consumes `bn.Page`/`bn.Stroke` directly instead of duplicate export structs.
+> - **PDF export correctness:** exporting a multi-page PDF now inflates lazy pages first, so ink
+>   on pages that were never opened is included in the annotated copy.
+> - **Lint/dead-code clean:** `blood-lint.json` enables the lexicon lints (zero findings) and
+>   `blood lint --dead` reports none. Only the 17 Lucide icons actually used are baked/uploaded,
+>   and palette colours are compile-time constants. 35 pure-Blood host tests pass.
+>
+> **v0.6.1 — fix Android fling rendering loop.**
 > - **Kinetic fling now visibly animates on Android:** frame ticks advanced the pure-Blood
 >   inertia state directly after `route_with`, but the UI scene still looked idle, so
 >   `Surface.frame_with` skipped drawing until the next touch (state advanced, screen froze, then
@@ -58,7 +77,7 @@ binary, so keep the folder together).
 >   then settles on the page nearest the viewport centre and hands off to the crisp render and
 >   the frame-budgeted tile upgrade.
 > - **No Android `VelocityTracker`/`OverScroller` shim needed:** velocity and decay live in
->   `core/update.blood` next to the camera, so desktop and Android share the exact same feel.
+>   `core/edit/fling.blood` next to the camera, so desktop and Android share the exact same feel.
 >   Android steps inertia from its existing `EV_TICK` display link; Linux uses a self-perpetuating
 >   `Cmds.after(8 ms, FlingTick)` timer (and `TileTick` for post-pan preview upgrades). The host
 >   mechanisms are tiny (`fling_host_ticks` flag + tick call).
@@ -97,7 +116,7 @@ binary, so keep the folder together).
 >   pipeline vs **1.54 s** when every pan bakes full tiles synchronously; 35-step continuous
 >   scroll across a 3-page PDF **0.39 s**; cold 10,000-stroke paper page 0.71 s, 88-tile
 >   1600×2560 @ 400% flood page 1.24 s.
-> - 34 pure-Blood host tests (kinetic fling velocity/decay/cancel, continuous geometry/clamp/scroll,
+> - 35 pure-Blood host tests (kinetic fling velocity/decay/cancel, continuous geometry/clamp/scroll,
 >   PDF default layout, PressAt drawing on a non-active page, per-page revisions, plus previous
 >   ink/archive tests).
 >
@@ -186,7 +205,7 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.6.0
+## What works in v0.7.0
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
   state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
@@ -238,7 +257,7 @@ WILL and Android stylus guidance point at the same set of techniques):
    host emits each historical sample in time order with its own pressure before the current one.
    Capture uses a zoom-adaptive screen-space minimum distance and a distance-adaptive pressure
    filter, so zoomed-in strokes keep detail while slow-pen pressure noise is suppressed.
-2. **Model a stroke as a filled ribbon.** `core/ink.blood` fits a centripetal Catmull-Rom
+2. **Model a stroke as a filled ribbon.** `core/ink/ink.blood` fits a centripetal Catmull-Rom
    centreline (neighbour knots clamped to 0.3–4× the segment to avoid f32 cancellation and
    low-tension cusps), adaptively subdivides each segment by midpoint flatness and chord length,
    offsets by a pressure-driven variable radius, adds round caps, and surrounds the opaque core
@@ -249,7 +268,7 @@ WILL and Android stylus guidance point at the same set of techniques):
    an identical boundary normal/cross-section; only the short tail (plus a temporary fading
    kinematic prediction) is re-tessellated per frame. Predicted samples are render-only and never
    stored.
-4. **Dry ink is tiled.** `core/inkcache.blood` rasterizes committed strokes with the same
+4. **Dry ink is tiled.** `core/ink/cache.blood` rasterizes committed strokes with the same
    tessellator (premultiplied linear blend, CPU) into 256×256 transparent page-anchored tiles.
    At rest `tilescale = view_scale × display_density`, so each tile is exactly 256 display pixels
    on screen and the GPU blits it 1:1 (no seams, no blur). Only visible tiles are baked.
@@ -381,32 +400,44 @@ gesture (preview tiles + catch-up) without a touch screen.
 ## How it is built
 
 ```
-core/                 bncore — pure Blood model, ink engine, tile cache, UI, demos, agent
-  model.blood         Page/Stroke/Notebook/Doc, templates, JSON helpers, layout field
-  archive.blood       v2 .bnote ZIP: metadata, lazy per-page compressed entries, embedded PDF
-  ink.blood           Catmull-Rom variable-width ribbon tessellation, caps, AA fringe, live
-                      split head/tail, CPU triangle rasterizer, tile RGBA8 encoder
-  inkcache.blood      page-anchored 256 px dry-ink tiles, incremental append, LRU, visible grid
-  state.blood         State, Msg, versions, runtime flags (PDF/thumbs/previews, ink revisions)
-  update.blood        on(State, Msg, Cmds): drawing, erasing, undo/redo, pages, zoom/pan
-  layout.blood        fit/zoom/pan geometry and pressure→width
-  theme.blood         light paper-first colours and ink alphas
-  draw.blood          all screens: library, templates, editor, tile grid / vector fallback,
-                      memoized live head + live tail, toolbar, PDF background
-  demo.blood          seeded sample notes, stress/flood/live states
+core/                 bncore — pure Blood model, state, ink, UI, demos, agent, tests
+  model.blood         Page/Stroke/Notebook/Doc, templates, palettes, library helpers
+  archive.blood       v2 .bnote ZIP, lazy page inflate helpers, PDF import archive helper
+  state.blood         domain state structs (view/input/history/pdf/ink/host/update) + helpers
+  layout.blood        fit/zoom/pan geometry, continuous layout scroll, limits
+  updater.blood       release tag parsing/comparison
+  edit/
+    update.blood      Msg dispatcher: tools, ink capture/erase, undo/redo, pages, layout
+    fling.blood       timestamped velocity, exponential decay, host tick scheduling
+    gesture.blood     two-finger pan/zoom end/settle helpers
+  ink/
+    ink.blood         Catmull-Rom variable-width ribbon tessellation, caps, AA fringe, live
+                      split head/tail, GPU triangle conversion
+    raster.blood      CPU triangle rasterizer and sRGB RGBA8 tile encoder
+    index.blood       per-page 48 pt spatial stroke index and conservative stroke bbox
+    cache.blood       page-anchored 256 px dry-ink tiles, incremental append, LRU, visible grid
+    previews.blood    low-res full-page ink previews for continuous-layout neighbours
+  ui/
+    draw.blood        top-level screen dispatcher
+    editor.blood      page stage, tile grid / vector fallback, PDF layers, live wet ink, input
+    home.blood        library, empty state, folder gate, "+" menu
+    templates.blood   template geometry and template picker
+    widgets.blood     buttons, pills, banners, positioned page boxes
+    theme.blood       compile-time palette constants and colour helpers
+    icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
-  icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
-  core_tests.blood    34 host tests
-pdfkit/               bnpdf — PDFium bindings (FFI): render viewport → RGBA, export vector ink
-  pdf.blood           FFI declarations, cached doc/page handles, render_loaded, export_doc
-  shim/bn_pdf_shim.c  tiny C shim: in-memory FPDF_SaveAsCopy + Multiply blend helper
-  package.blood       pinned PDFium 8244 archives (linux-x64, android-arm64)
+  demo.blood          seeded sample notes, stress/flood/live states
+  core_tests.blood    35 host tests
+pdfkit/               bnpdf — PDFium FFI: cached doc/page handles, render viewport → RGBA,
+                      export vector ink over original PDF pages (takes bn.Page directly)
+hostkit/              bnhost — shared host runtime: PDF viewport/gesture sheet, continuous
+                      page thumbnails and PDF export prep used by both Android and Linux
 app/                  bn_android — NativeActivity cdylib
-  main.blood          AndroidApp.h exports, folder/PDF load + save, PDF render/export, tiles, updater
-  android/host/       vendored Blood 0.0.28 C23 host + local patches (HOST_PATCH.md)
+  main.blood          AndroidApp.h exports, folder/PDF load + save, updater bridge, event loop
+  android/host/       vendored Blood 0.0.30 C23 host + local patches (HOST_PATCH.md)
   android/java/       UpdateBridge/UpdateReceiver (copied from Set) and StorageBridge/
                       BloodnotesActivity (SAF folder/PDF picker, .bnote/.pdf read/write)
-linux/                bn_linux — desktop window, folder/PDF load + save, PDF/ink render, agent CLI
+linux/                bn_linux — desktop window, folder/PDF load + save, agent CLI, headless
 site/                 VitePress website
 tools/icons/          build-time Lucide → base64 alpha masks (pkg/svg)
 examples/             lecture.typ + lecture.pdf sample used in screenshots and CI
@@ -446,12 +477,12 @@ scripts/              build-linux.sh, build-apk.sh, build-site.sh, linux-clang
 
 ## Build from source
 
-Needs Blood 0.0.28 on `PATH` and Clang 19.
+Needs Blood 0.0.30 on `PATH` and Clang 19.
 
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 34 tests
+blood test                                   # 35 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)
@@ -471,7 +502,7 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 Generating icons (only needed when changing the Lucide set):
 
 ```sh
-cd tools/icons && blood run gen_icons.main > ../../core/icon_masks.blood
+cd tools/icons && blood run gen_icons.main > ../../core/ui/icon_masks.blood
 ```
 
 ## Licence and credits

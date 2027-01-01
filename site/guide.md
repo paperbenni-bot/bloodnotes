@@ -45,8 +45,8 @@
 
 - `notebook.json` — metadata: `id`, `title`, `template` (0 blank, 1 ruled, 2 grid, 3 dots),
   `page_w`/`page_h` (logical page size in points; PDF notebooks use the PDF's first page size so
-  landscape/Letter PDFs aren't stretched), `pages` count, `pdf` name, `pdf_pages`,
-  `pdf_embedded`, timestamps.
+  landscape/Letter PDFs aren't stretched), `pages` count, `layout` (0 single, 1 vertical,
+  2 horizontal, 255 automatic), `pdf` name, `pdf_pages`, `pdf_embedded`, timestamps.
 - `pages/00000.ink`, `pages/00001.ink`, … — one DEFLATE-compressed JSON page payload per page
   (`strokes` → `points`: `x`, `y` page points, `p` pressure 0–1; `tool` 0 pen / 1 highlighter;
   `color` 0xRRGGBB; `size` points). Opening a notebook reads only `notebook.json`; a page is

@@ -2,13 +2,14 @@
 /// / `bn.on`, agent script runner, headless PNG renders and the auto-updater.
 Package {
     name: "bn_linux"
-    version: "0.6.1"
+    version: "0.7.0"
     entry: "bnlinux.main"
     caps: [.Env, .Net, .Clock, .Random, .Scheduler, .Fs, .Process, .Stdio]
     ffi: Ffi {}
     deps: [
         Dep { name: "bncore", source: .Path { path: "../core" } },
         Dep { name: "bnpdf", source: .Path { path: "../pdfkit" }, allow_ffi: true },
+        Dep { name: "bnhost", source: .Path { path: "../hostkit" } },
         Dep {
             name: "ui"
             source: .Blood

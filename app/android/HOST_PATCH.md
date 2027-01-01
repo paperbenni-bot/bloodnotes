@@ -1,7 +1,7 @@
 # Local patches to the vendored Android host
 
 The C23 host under `app/android/host/` (and `app/android/AndroidApp.h`, `app/ui_host_abi*.h`,
-`app/mac/ui_types.h`, `app/ui_icons.h`) is vendored from Blood `pkg/ui` at tag `v0.0.28`
+`app/mac/ui_types.h`, `app/ui_icons.h`) is vendored from Blood `pkg/ui` at tag `v0.0.30`
 (MIT, see `BLOOD-LICENSE`). Everything below is the delta over upstream. Re-apply it when
 updating the vendored host.
 

@@ -176,71 +176,71 @@ pub fn reset_doc_state(mut s: State) {
     s.pen_color = 0x23262D
     s.hl_color = 0xFFE066
     s.size_ix = 1u8
-    s.zoom = 1.0
-    s.pan_x = 0.0
-    s.pan_y = 0.0
-    s.page_layout = PAGE_LAYOUT_SINGLE
-    s.page_layout_auto = true
-    s.pressure = 0.55
-    s.tool_kind = TOOLKIND_UNKNOWN
-    s.gesture = GESTURE_NONE
-    s.fling_active = false
-    s.fling_vx = 0.0
-    s.fling_vy = 0.0
-    s.fling_last_ns = 0u64
-    s.fling_tick_pending = false
-    s.tile_tick_pending = false
-    s.pan_samples.clear()
-    s.current = Stroke {}
-    s.pending_page = Page {}
-    s.pending_valid = false
-    s.undo.clear()
-    s.redo.clear()
-    s.dirty = false
-    s.save_requested = false
-    s.save_id = 0u64
-    s.import_pdf_requested = false
-    s.export_requested = false
+    s.view.zoom = 1.0
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
+    s.view.page_layout = PAGE_LAYOUT_SINGLE
+    s.view.page_layout_auto = true
+    s.input.pressure = 0.55
+    s.input.tool_kind = TOOLKIND_UNKNOWN
+    s.input.gesture = GESTURE_NONE
+    s.input.fling_active = false
+    s.input.fling_vx = 0.0
+    s.input.fling_vy = 0.0
+    s.input.fling_last_ns = 0u64
+    s.input.fling_tick_pending = false
+    s.input.tile_tick_pending = false
+    s.input.pan_samples.clear()
+    s.input.current = Stroke {}
+    s.input.pending_page = Page {}
+    s.input.pending_valid = false
+    s.history.undo.clear()
+    s.history.redo.clear()
+    s.host.dirty = false
+    s.host.save_requested = false
+    s.host.save_id = 0u64
+    s.host.import_pdf_requested = false
+    s.host.export_requested = false
     s.plus_menu_open = false
-    s.pending_embed_import = false
-    s.nb_archive_id = 0u64
-    s.nb_archive.clear()
+    s.host.pending_embed_import = false
+    s.host.nb_archive_id = 0u64
+    s.host.nb_archive.clear()
     s.content_rev += 1u64
-    s.notice = ""
-    s.pdf_sig_id = 0u64
-    s.pdf_sig_page = 0u64
-    s.pdf_sig_zoom = -1.0
-    s.pdf_sig_dpr = 0.0
-    s.pdf_sig_layout = 255u8
-    s.pdf_g0_scale = 0.0
-    s.pdf_g0_x = 0.0
-    s.pdf_g0_y = 0.0
-    s.pdf_doc = 0u64
-    s.pdf_doc_file = ""
-    s.pdf_doc_id = 0u64
-    s.pdf_bytes.clear()
-    s.pdf_page = 0u64
-    s.pdf_page_ix = 0u64
-    s.pdf_lo_image = 0u32
-    s.pdf_lo_id = 0u64
-    s.pdf_lo_page = 0u64
-    s.pdf_thumbs.clear()
-    s.pdf_thumbs_nb = 0u64
-    s.pdf_thumbs_file = ""
-    s.pdf_thumbs_tick = 0u64
-    s.ink_previews.clear()
-    s.ink_previews_nb = 0u64
-    s.ink_previews_file = ""
-    s.ink_previews_tick = 0u64
-    s.zoom_gesture_active = false
-    s.pan_gesture_active = false
-    s.gesture_accum_y = 0.0
-    s.ink_rev += 1u64
-    s.ink_append = 0u8
-    s.ink_append_rev = 0u64
-    s.ink_cache.valid = false
-    s.tile_active = false
-    s.tile_images.clear()
+    s.host.notice = ""
+    s.pdf.sig_id = 0u64
+    s.pdf.sig_page = 0u64
+    s.pdf.sig_zoom = -1.0
+    s.pdf.sig_dpr = 0.0
+    s.pdf.sig_layout = 255u8
+    s.pdf.g0_scale = 0.0
+    s.pdf.g0_x = 0.0
+    s.pdf.g0_y = 0.0
+    s.pdf.doc = 0u64
+    s.pdf.doc_file = ""
+    s.pdf.doc_id = 0u64
+    s.pdf.bytes.clear()
+    s.pdf.page = 0u64
+    s.pdf.page_ix = 0u64
+    s.pdf.lo_image = 0u32
+    s.pdf.lo_id = 0u64
+    s.pdf.lo_page = 0u64
+    s.pdf.thumbs.clear()
+    s.pdf.thumbs_nb = 0u64
+    s.pdf.thumbs_file = ""
+    s.pdf.thumbs_tick = 0u64
+    s.ink.previews.clear()
+    s.ink.previews_nb = 0u64
+    s.ink.previews_file = ""
+    s.ink.previews_tick = 0u64
+    s.input.zoom_gesture_active = false
+    s.input.pan_gesture_active = false
+    s.input.gesture_accum_y = 0.0
+    s.ink.rev += 1u64
+    s.ink.append = 0u8
+    s.ink.append_rev = 0u64
+    s.ink.cache.valid = false
+    s.ink.tile_active = false
+    s.ink.tile_images.clear()
 }
 
 /// Load a named demo state. `home`/`templates` seed sample notebooks; `editor` opens
@@ -248,13 +248,13 @@ pub fn reset_doc_state(mut s: State) {
 pub fn load_demo(mut s: State, name: str) {
     reset_doc_state(mut s)
     if name == "folder" {
-        s.folder_ready = false
-        s.folder_label = ""
+        s.host.folder_ready = false
+        s.host.folder_label = ""
         s.screen = SCREEN_HOME
         return
     }
-    s.folder_ready = true
-    if s.folder_label.len() == 0u64 { s.folder_label = "~/Bloodnotes" }
+    s.host.folder_ready = true
+    if s.host.folder_label.len() == 0u64 { s.host.folder_label = "~/Bloodnotes" }
     if name == "empty" {
         return
     }
@@ -271,24 +271,24 @@ pub fn load_demo(mut s: State, name: str) {
         s.tool = TOOL_ERASER
     } else if name == "zoom" {
         open_notebook(mut s, first)
-        s.zoom = 1.6
-        s.pan_x = 40.0
-        s.pan_y = -60.0
+        s.view.zoom = 1.6
+        s.view.pan_x = 40.0
+        s.view.pan_y = -60.0
     } else if name == "page2" {
         open_notebook(mut s, first)
         fire(mut s, Msg.NextPage)
     } else if name == "update" {
-        s.safe_top = 32.0
-        s.safe_bottom = 16.0
-        s.update_stage = UPDATE_READY
-        s.update_tag = "v0.2.3"
+        s.view.safe_top = 32.0
+        s.view.safe_bottom = 16.0
+        s.update.stage = UPDATE_READY
+        s.update.tag = "v0.2.3"
         s.screen = SCREEN_EDITOR
         fire(mut s, Msg.OpenNotebook(first))
     } else if name == "update_failed" {
-        s.safe_top = 32.0
-        s.safe_bottom = 16.0
-        s.update_stage = UPDATE_FAILED
-        s.update_tag = "v0.2.3"
+        s.view.safe_top = 32.0
+        s.view.safe_bottom = 16.0
+        s.update.stage = UPDATE_FAILED
+        s.update.tag = "v0.2.3"
         s.screen = SCREEN_EDITOR
         fire(mut s, Msg.OpenNotebook(first))
     } else if name == "plus" {
@@ -335,8 +335,8 @@ pub fn load_demo(mut s: State, name: str) {
             let p = 0.28 + 0.62 * u + 0.08 * std.f32.sin(u * 17.0)
             pts.push(Pt { x, y, p: std.num.clamp<f32>(p, 0.05, 0.95) })
         }
-        s.gesture = GESTURE_DRAW
-        s.current = Stroke { tool: TOOL_PEN, color: 0x2F5BFF, size: 5.0, points: move pts }
+        s.input.gesture = GESTURE_DRAW
+        s.input.current = Stroke { tool: TOOL_PEN, color: 0x2F5BFF, size: 5.0, points: move pts }
     } else if name == "grid" {
         if notebook_index(s.doc, 3u64) is .Some(i) {
             let id = s.doc.notebooks[i].id

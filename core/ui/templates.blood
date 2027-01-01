@@ -1,0 +1,178 @@
+/// Page template geometry (ruled lines, grid, dots) and the new-notebook template picker.
+namespace bn
+
+/// One already-transformed stroke primitive ready for a `ui.canvas` batch: a line/capsule
+/// (`kind = 0`) or a quadratic Bézier (`kind = 1`, control point `cx/cy`).
+@derive(Copy)
+struct Seg {
+    x0: f32 = 0.0
+    y0: f32 = 0.0
+    cx: f32 = 0.0
+    cy: f32 = 0.0
+    x1: f32 = 0.0
+    y1: f32 = 0.0
+    w: f32 = 1.0
+    ink: ui.Color = ui.Color.clear()
+    caps: u32 = 0u32
+    kind: u8 = 0u8
+}
+
+const MAX_SEG: u64 = 240u64
+
+fn push_line(mut out: Vec<Seg>, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, ink: ui.Color, caps: u32) {
+    out.push(Seg { x0, y0, cx: x0, cy: y0, x1, y1, w: std.num.max<f32>(0.5, w), ink, caps, kind: 0u8 })
+}
+
+fn template_segs(mut out: Vec<Seg>, template: u8, g: PageGeom, alpha: f32, pw: f32, ph: f32) {
+    let sc = g.scale
+    if template == TEMPLATE_RULED {
+        let ink = ui.Color.from_rgb(0xD9DDE7u32, alpha)
+        let y: f32 = 92.0
+        while y < ph - 54.0 {
+            push_line(mut out, g.x + 44.0 * sc, g.y + y * sc, g.x + (pw - 38.0) * sc, g.y + y * sc, 0.8 * sc, ink, 0u32)
+            y += 34.0
+        }
+    } else if template == TEMPLATE_GRID {
+        let ink = ui.Color.from_rgb(0xDCE0EAu32, alpha)
+        let x: f32 = 36.0
+        while x < pw - 30.0 {
+            push_line(mut out, g.x + x * sc, g.y + 36.0 * sc, g.x + x * sc, g.y + (ph - 36.0) * sc, 0.7 * sc, ink, 0u32)
+            x += 28.0
+        }
+        let y: f32 = 36.0
+        while y < ph - 30.0 {
+            push_line(mut out, g.x + 36.0 * sc, g.y + y * sc, g.x + (pw - 36.0) * sc, g.y + y * sc, 0.7 * sc, ink, 0u32)
+            y += 28.0
+        }
+    } else if template == TEMPLATE_DOTS {
+        let ink = ui.Color.from_rgb(0xAEB5C4u32, alpha)
+        let y: f32 = 38.0
+        while y < ph - 30.0 {
+            let x: f32 = 38.0
+            while x < pw - 30.0 {
+                let px = g.x + x * sc
+                let py = g.y + y * sc
+                push_line(mut out, px, py, px + 0.001, py, std.num.max<f32>(1.15, 2.2 * sc), ink, ui.CAP_ROUND)
+                x += 32.0
+            }
+            y += 32.0
+        }
+    }
+}
+
+fn fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let a = ui.canvas.Pt.new(x, y)
+    let b = ui.canvas.Pt.new(x + w, y)
+    let d = ui.canvas.Pt.new(x + w, y + h)
+    let e = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(a, b, d, ink, 0u32)
+    c.tri_solid(a, d, e, ink, 0u32)
+}
+
+fn paint_template(mut c: ui.canvas.Ctx, g: PageGeom, segs: [Seg], from: u64, to: u64, paper: bool) {
+    if paper {
+        // A soft stacked shadow under the sheet.
+        fill_rect(mut c, g.x - 1.0, g.y + 5.0, g.w + 2.0, g.h + 2.0, rgba(0x1D1F24, 0.045))
+        fill_rect(mut c, g.x - 2.0, g.y + 3.0, g.w + 4.0, g.h + 2.0, rgba(0x1D1F24, 0.055))
+        fill_rect(mut c, g.x, g.y, g.w, g.h, COL_SURFACE)
+    }
+    c.set_clip(ui.Rect.new(g.x, g.y, g.w, g.h))
+    for i in from..to {
+        let sg = segs[i]
+        c.line(ui.canvas.Pt.new(sg.x0, sg.y0), ui.canvas.Pt.new(sg.x1, sg.y1), ui.canvas.StrokeStyle { width: sg.w, ink: sg.ink, caps: sg.caps })
+    }
+}
+
+// --- template picker -------------------------------------------------------
+
+fn template_preview(mut v: ui.View<Msg>, template: u8, pw: f32, ph: f32) {
+    // Clip the preview to the rounded card by drawing only inside a padded box.
+    let g2 = PageGeom { x: 8.0, y: 6.0, w: pw - 16.0, h: ph - 12.0, scale: (pw - 16.0) / PAGE_W }
+    let segs2: Vec<Seg> = []
+    template_segs(mut segs2, template, g2, 0.95, PAGE_W, PAGE_H)
+    let n = segs2.len()
+    let chunks = if n == 0u64 { 1u64 } else { (n + MAX_SEG - 1u64) / MAX_SEG }
+    for k in 0..chunks {
+        let from = k * MAX_SEG
+        let to = std.num.min<u64>(from + MAX_SEG, n)
+        v.canvas_static("preview_$k", ui.Size { w: pw, h: ph }) { mut c =>
+            fill_rect(mut c, 0.0, 0.0, pw, ph, COL_SURFACE)
+            for i in from..to {
+                let sg = segs2[i]
+                c.line(ui.canvas.Pt.new(sg.x0, sg.y0), ui.canvas.Pt.new(sg.x1, sg.y1), ui.canvas.StrokeStyle {
+                    width: sg.w
+                    ink: sg.ink
+                    caps: sg.caps
+                })
+            }
+        }
+    }
+}
+
+fn template_card(mut v: ui.View<Msg>, s: State, t: u8, card_w: f32, ix: u64) {
+    let prev_w = card_w - 24.0
+    let prev_h = 138.0
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        hover_bg: .Some(COL_CARD_HOVER)
+        pressed_bg: .Some(COL_HOVER)
+        radius: 20.0
+        pad: ui.Insets.all(12.0)
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.07
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    let name_st = v.style(text_style(font(15.0, ui.FACE_BOLD), COL_INK))
+    let blurb_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_MUTED))
+    let preview_st = v.style(ui.Style { bg: .Some(COL_SURFACE), radius: 14.0, border_w: 1.0, border: .Some(COL_LINE), clip_children: true })
+    let dot_st = v.style(ui.Style { bg: .Some(rgb(cover_color(ix))), radius: 5.0 })
+    v.col("tpl_${t}", ui.Box { w: .Fixed(card_w), h: .Hug, style: card_st, gap: 10.0 }) { mut v =>
+        v.on_click(Msg.CreateNotebook(t))
+        v.stack("preview", ui.Box { w: .Fixed(prev_w), h: .Fixed(prev_h), style: preview_st }) { mut v =>
+            template_preview(mut v, t, prev_w, prev_h)
+        }
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.row("name_row", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot_st })
+                v.text("n", template_name(t), name_st)
+            }
+            v.text_box("b", template_blurb(t), .Fill, .Hug, blurb_st)
+        }
+    }
+}
+
+fn templates_screen(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let title_st = v.style(text_style(font(25.0, ui.FACE_BOLD), COL_INK))
+    let sub_st = v.style(text_style(font(13.0, ui.FACE_MEDIUM), COL_MUTED))
+    let card_w = std.num.min<f32>(186.0, (vp.w - 44.0 - 14.0) * 0.5)
+    v.stack("tpl_root_stack", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(COL_BG) }) }) { mut v =>
+        v.col("tpl_root", ui.Box {
+            w: .Fill, h: .Fill, gap: 16.0,
+            pad: ui.Insets { left: 22.0, top: s.view.safe_top + 14.0, right: 22.0, bottom: s.view.safe_bottom + 16.0 }
+        }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, Msg.Back)
+                v.col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("t", "New notebook", title_st)
+                    v.text("s", "Choose a page template to start with", sub_st)
+                }
+            }
+            v.scroll("tpl_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("tpl_grid", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                    v.row("r0", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                        template_card(mut v, s, TEMPLATE_BLANK, card_w, 0u64)
+                        template_card(mut v, s, TEMPLATE_RULED, card_w, 1u64)
+                    }
+                    v.row("r1", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { mut v =>
+                        template_card(mut v, s, TEMPLATE_GRID, card_w, 2u64)
+                        template_card(mut v, s, TEMPLATE_DOTS, card_w, 3u64)
+                    }
+                }
+            }
+        }
+        banner_overlay(mut v, s)
+    }
+}

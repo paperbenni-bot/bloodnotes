@@ -64,7 +64,14 @@ features:
 
 ## Status
 
-v__VERSION__ fixes the Android fling render loop (frame ticks now invalidate the scene before
+v__VERSION__ upgrades Bloodnotes to **Blood 0.0.30** and cleans up the internals for long-term
+growth without changing the `.bnote` format or UI behavior: state is grouped by domain, the
+core is split into `edit/`, `ink/` and `ui/` modules, and a shared `hostkit/` runtime now owns
+PDF viewport, thumbnail and export preparation for both Android and Linux. Legacy helpers and
+dead code are gone, lint/dead-code checks are clean, exports include ink from lazy pages that
+were never opened, and only the 17 icons actually used are bundled. 35 host tests pass.
+
+v0.6.1 fixed the Android fling render loop (frame ticks now invalidate the scene before
 presenting, so inertia animates smoothly while active and the render loop goes idle again when
 the fling/preview work ends). Screenshots are served from the separate
 [paperbenni-bot/assets](https://github.com/paperbenni-bot/assets) repo.
@@ -72,10 +79,10 @@ the fling/preview work ends). Screenshots are served from the separate
 v0.6.0 added **pure-Blood kinetic fling (camera inertia)** shared by Android and Linux:
 
 - **Flick to scroll:** releasing after a fast pan hands off to a timestamped velocity tracker
-  in `core/update.blood` (weighted 100 ms secant estimate; holding still before lifting decays
-  to zero). Fling integrates exact exponential decay per frame (`k=4.2/s`, speed clamped
-  110–6000 dp/s, stops below 18 dp/s), clamps at page/strip edges, cancels on any touch, pinch
-  or navigation, and respects `reduce_motion`.
+  in `core/edit/fling.blood` (weighted 100 ms secant estimate; holding still before lifting
+  decays to zero). Fling integrates exact exponential decay per frame (`k=4.2/s`, speed
+  clamped 110–6000 dp/s, stops below 18 dp/s), clamps at page/strip edges, cancels on any
+  touch, pinch or navigation, and respects `reduce_motion`.
 - **Every pan path:** single-finger drags, two-finger pans, zoomed single-page panning and
   continuous vertical/horizontal page scrolling. During a fling the cached PDF/tile transform
   and preview tiles keep frames fluid; when it settles the nearest page becomes active and the

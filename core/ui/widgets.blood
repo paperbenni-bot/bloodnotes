@@ -1,0 +1,215 @@
+/// Shared Bloodnotes UI chrome: buttons, pills, dividers, banners and positioned page boxes.
+namespace bn
+
+// --- shared chrome ---------------------------------------------------------
+
+fn circle_button_style(mut v: ui.View<Msg>, size: f32, accent: bool) -> ui.StyleId {
+    let bg = if accent { COL_ACCENT } else { COL_SURFACE }
+    let hover = if accent { COL_ACCENT_PRESSED } else { COL_HOVER }
+    let pressed = if accent { COL_ACCENT_PRESSED } else { COL_PRESSED }
+    v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        radius: size * 0.5
+        shadow_blur: if accent { 14.0 } else { 8.0 }
+        shadow_dy: if accent { 5.0 } else { 2.0 }
+        shadow_alpha: if accent { 0.22 } else { 0.08 }
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+}
+
+fn icon_circle(mut v: ui.View<Msg>, s: State, key: str, icon: u64, accent: bool, move msg: Msg) {
+    let st = circle_button_style(mut v, 42.0, accent)
+    v.row(key, ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.image("i", ui.Size { w: 19.0, h: 19.0 }, s.icon_image(icon, accent))
+    }
+}
+
+fn pill_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 22.0
+        shadow_blur: 14.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.09
+    })
+}
+
+/// Visual/availability state of a toolbar button: inactive, selected, or greyed out.
+@derive(Copy, Eq, Show)
+priv enum ButtonState {
+    Idle
+    Active
+    Disabled
+}
+
+priv fn flat_icon_button_style(mut v: ui.View<Msg>, state: ButtonState) -> ui.StyleId {
+    let active = state == .Active
+    let bg = if active { COL_ACCENT } else { COL_SURFACE }
+    let hover = if active { COL_ACCENT_PRESSED } else { COL_HOVER }
+    let pressed = if active { COL_ACCENT_PRESSED } else { COL_PRESSED }
+    v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        radius: 18.0
+        opacity: if state == .Disabled { 0.28 } else { 1.0 }
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+}
+
+priv fn tool_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, state: ButtonState, move msg: Msg) {
+    let active = state == .Active
+    let st = flat_icon_button_style(mut v, state)
+    v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(icon, active))
+    }
+}
+
+fn pill_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, enabled: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(rgba(0xFFFFFF, 0.0))
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 10.0
+        opacity: if enabled { 1.0 } else { 0.26 }
+    })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.image("i", ui.Size { w: 17.0, h: 17.0 }, s.icon_image(icon, false))
+    }
+}
+
+fn vdivider(mut v: ui.View<Msg>, key: str, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(COL_LINE) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(h), style: st })
+}
+
+// --- update banner ---------------------------------------------------------
+
+fn small_action(mut v: ui.View<Msg>, label: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(COL_ACCENT)
+        hover_bg: .Some(COL_ACCENT_PRESSED)
+        pressed_bg: .Some(COL_ACCENT_DEEP)
+        radius: 15.0
+    })
+    let lbl = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_WHITE))
+    v.row("act", ui.Box { w: .Hug, h: .Fixed(30.0), pad: ui.Insets.xy(13.0, 0.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("l", label, lbl)
+    }
+}
+
+/// Shared accent call-to-action button style (empty library, folder gate).
+fn accent_cta_style(mut v: ui.View<Msg>, radius: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(COL_ACCENT)
+        hover_bg: .Some(COL_ACCENT_PRESSED)
+        pressed_bg: .Some(COL_ACCENT_DEEP)
+        radius
+        shadow_blur: 16.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.22
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+}
+
+/// Dismiss "X" button shared by the update and notice banners.
+fn banner_close(mut v: ui.View<Msg>, s: State, move msg: Msg) {
+    let xst = v.style(ui.Style { bg: .Some(rgba(0xFFFFFF, 0.0)), hover_bg: .Some(COL_BANNER_CLOSE_HOVER), radius: 14.0 })
+    v.row("close", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: xst, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.image("i", ui.Size { w: 14.0, h: 14.0 }, s.icon_image(ICON_X, false))
+    }
+}
+
+fn update_banner(mut v: ui.View<Msg>, s: State, with_safe: bool) {
+    let text = match s.update.stage {
+        UPDATE_DOWNLOADING => "Downloading update ${s.update.tag}…"
+        UPDATE_READY => "Update ${s.update.tag} is ready to install"
+        UPDATE_FAILED => "Update failed. Tap Retry."
+        UPDATE_CHECKING => "Checking for updates…"
+        UPDATE_UP_TO_DATE => "Bloodnotes ${APP_VERSION} is up to date"
+        _ => ""
+    }
+    let bgc = if s.update.stage == UPDATE_FAILED { COL_DANGER_SOFT } else { COL_ACCENT_SOFT }
+    let st = v.style(ui.Style { bg: .Some(bgc) })
+    let msg_st = v.style(text_style(font(12.5, ui.FACE_SEMIBOLD), COL_INK))
+    let top_pad = if with_safe { s.view.safe_top } else { 0.0 }
+    v.row("update_banner", ui.Box {
+        w: .Fill, h: .Fixed(top_pad + 46.0), style: st, align: .Center, gap: 10.0,
+        pad: ui.Insets { left: 18.0, top: top_pad + 8.0, right: 10.0, bottom: 8.0 }
+    }) { mut v =>
+        v.row("msg_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.text("m", text, msg_st)
+        }
+        if s.update.stage == UPDATE_READY {
+            small_action(mut v, "Install", Msg.InstallUpdate)
+        } else if s.update.stage == UPDATE_FAILED {
+            small_action(mut v, "Retry", Msg.CheckUpdate)
+        }
+        banner_close(mut v, s, Msg.DismissUpdate)
+    }
+}
+
+fn notice_banner(mut v: ui.View<Msg>, s: State, with_safe: bool) {
+    let st = v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT) })
+    let msg_st = v.style(text_style(font(12.5, ui.FACE_SEMIBOLD), COL_INK))
+    let top_pad = if with_safe { s.view.safe_top } else { 0.0 }
+    v.row("notice_banner", ui.Box {
+        w: .Fill, h: .Fixed(top_pad + 48.0), style: st, align: .Center, gap: 10.0,
+        pad: ui.Insets { left: 18.0, top: top_pad + 8.0, right: 10.0, bottom: 8.0 }
+    }) { mut v =>
+        v.row("msg_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.text("m", s.host.notice, msg_st)
+        }
+        banner_close(mut v, s, Msg.DismissNotice)
+    }
+}
+
+/// Top-of-screen overlay for the update banner and the dismissable notice banner. It floats
+/// above the screen instead of taking layout height, so the editor stage and the PDF camera
+/// keep the same geometry whether a banner is showing or not. The first banner reserves the
+/// status-bar/cutout inset; the clock, notch and camera cutout never overlap its text.
+fn banner_overlay(mut v: ui.View<Msg>, s: State) {
+    if s.update.stage == UPDATE_NONE && s.host.notice.len() == 0u64 { return }
+    v.col("banner_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
+        let first = true
+        if s.update.stage != UPDATE_NONE {
+            update_banner(mut v, s, first)
+            first = false
+        }
+        if s.host.notice.len() > 0u64 {
+            notice_banner(mut v, s, first)
+        }
+    }
+}
+
+/// Positions a page-sized clipped child at arbitrary stage coordinates (including negative
+/// offsets) using only non-negative padding and Start/End alignment.
+fn page_box(mut v: ui.View<Msg>, key: str, g: PageGeom, area_w: f32, area_h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let visible = g.x + g.w > 0.0 && g.x < area_w && g.y + g.h > 0.0 && g.y < area_h
+    if !visible { return }
+    let outer_w = if g.x >= 0.0 { area_w } else { std.num.max<f32>(1.0, g.w + g.x) }
+    let outer_h = if g.y >= 0.0 { area_h } else { std.num.max<f32>(1.0, g.h + g.y) }
+    let x_align = if g.x >= 0.0 { ui.Align.Start } else { ui.Align.End }
+    let y_just = if g.y >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
+    let wrap_pad = ui.Insets {
+        left: std.num.max<f32>(g.x, 0.0), top: std.num.max<f32>(g.y, 0.0), right: 0.0, bottom: 0.0
+    }
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.col(key, ui.Box {
+        w: .Fixed(outer_w), h: .Fixed(outer_h), align: x_align, justify: y_just, pad: wrap_pad
+    }) { mut v =>
+        v.stack("clip", ui.Box { w: .Fixed(g.w), h: .Fixed(g.h), style: clip_st }) { mut v =>
+            body(mut v)
+        }
+    }
+}

@@ -25,6 +25,8 @@ pub struct NotebookMeta {
 
 fn zip_options() -> zip.Options {
     zip.Options {
+        // Reject `..`/absolute/backslash/drive/symlink entries from untrusted files.
+        validate_paths: true
         max_entries: 65536u64
         max_archive_bytes: 1024u64 * 1024u64 * 1024u64
         max_entry_bytes: 512u64 * 1024u64 * 1024u64
@@ -124,7 +126,7 @@ fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
     .Some(move nb)
 }
 
-/// Decodes a `.bnote` file: v2 ZIP (lazy pages unless `load_pages`) or legacy v1 JSON.
+/// Decodes a v2 `.bnote` ZIP archive (lazy pages unless `load_pages`).
 pub fn notebook_from_bnote(bytes: [u8], load_pages: bool) -> Option<Notebook> {
     if bytes.len() == 0u64 || !is_archive_bytes(bytes) { return .None }
     let a = open_archive(bytes) ?? return .None
@@ -150,18 +152,6 @@ pub fn page_from_archive(bytes: [u8], ix: u64) -> Option<Page> {
     .Some(Page { strokes: data.strokes, loaded: true })
 }
 
-/// True when the archive holds an embedded PDF.
-pub fn has_embedded_pdf(bytes: [u8]) -> bool {
-    let a = open_archive(bytes) ?? return false
-    match (try zip.Archive.bytes(a, "embedded.pdf", zip_options())) {
-        .Ok { value } => value.len() > 0u64
-        .Err { error } => {
-            let _ = error
-            false
-        }
-    }
-}
-
 pub fn embedded_pdf_from_archive(bytes: [u8]) -> Vec<u8> {
     let a = open_archive(bytes) ?? return []
     archive_bytes(a, "embedded.pdf") ?? []
@@ -184,7 +174,7 @@ fn put_entry(mut a: zip.Archive, path: str, plain: [u8], deflate: bool) -> bool 
 /// Serializes `nb` to a v2 archive. Existing entries not rewritten (unloaded pages, other
 /// embedded content) keep their exact compressed bytes. `embedded_pdf` non-empty replaces
 /// `embedded.pdf`; clearing the notebook's `pdf_embedded` drops it.
-pub fn notebook_to_archive(nb: Notebook, prev_archive: [u8], embedded_pdf: [u8]) -> Option<Vec<u8>> {
+pub fn notebook_to_archive(nb: Notebook, prev_archive: [u8] = [], embedded_pdf: [u8] = []) -> Option<Vec<u8>> {
     let a = if is_archive_bytes(prev_archive) {
         match (try zip.Archive.from_bytes_with(prev_archive, zip_options())) {
             .Ok { value } => value
@@ -216,7 +206,97 @@ pub fn notebook_to_archive(nb: Notebook, prev_archive: [u8], embedded_pdf: [u8])
     .Some(zip.Archive.to_bytes(a))
 }
 
-/// Convenience for tests and callers with all pages loaded: builds a fresh archive.
-pub fn notebook_to_archive_fresh(nb: Notebook) -> Option<Vec<u8>> {
-    notebook_to_archive(nb, [], [])
+
+/// Adds a PDF-backed notebook for `pdf_file` (if not already represented and not an
+/// exported `-annotated.pdf` copy) and returns `(file_name, archive_bytes)` for the host to
+/// write into the notes folder. `embedded` stores `data` inside the archive.
+pub fn import_pdf_notebook(
+    mut doc: Doc,
+    pdf_file: str,
+    data: [u8],
+    page_count: u32,
+    pw: f32,
+    ph: f32,
+    embedded: bool,
+    now_ns: u64,
+) -> Option<(str, Vec<u8>)> {
+    if page_count == 0u32 || pdf_is_export(pdf_file) || pdf_notebook_exists(doc, pdf_file) { return .None }
+    let id = add_pdf_notebook(mut doc, pdf_file, page_count, pw, ph, embedded, now_ns)
+    let .Some(ni) = notebook_index(doc, id) else { return .None }
+    let nbc = doc.notebooks[ni].clone()
+    let embedded_bytes: [u8] = if embedded { data } else { [] }
+    let .Some(archive) = notebook_to_archive(nbc, [], embedded_bytes) else { return .None }
+    .Some((nbc.file.clone(), archive))
+}
+
+// --- lazy page loading into State -------------------------------------------
+
+/// True when an editor-visible page is still a lazy placeholder and the cached archive bytes
+/// in `s.host.nb_archive` do not belong to the open notebook. The host should then load the
+/// archive from its storage before calling `inflate_visible_pages`.
+pub fn visible_page_needs_archive(s: State) -> bool {
+    if s.screen != SCREEN_EDITOR { return false }
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let nb = s.doc.notebooks[ni]
+    if s.host.nb_archive_id == nb.id && s.host.nb_archive.len() > 0u64 { return false }
+    let (lo, hi) = visible_page_range(s, s.view.width, s.view.height)
+    let total = nb.pages.len()
+    let p = lo
+    while p <= hi && p < total {
+        if !nb.pages[p].loaded { return true }
+        p += 1u64
+    }
+    false
+}
+
+/// Inflates every unloaded page in the visible range from `s.host.nb_archive`. Returns true
+/// when at least one page was loaded (state content revision is bumped for memos).
+pub fn inflate_visible_pages(mut s: State) -> bool {
+    if s.screen != SCREEN_EDITOR { return false }
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let (lo, hi) = visible_page_range(s, s.view.width, s.view.height)
+    let total = s.doc.notebooks[ni].pages.len()
+    let any = false
+    let p = lo
+    while p <= hi && p < total {
+        if !s.doc.notebooks[ni].pages[p].loaded {
+            if page_from_archive(s.host.nb_archive.view_of(), p) is .Some(page) {
+                s.doc.notebooks[ni].pages[p] = move page
+                any = true
+            }
+        }
+        p += 1u64
+    }
+    if any { s.content_rev += 1u64 }
+    any
+}
+
+/// True when the open notebook still has lazy placeholder pages anywhere (for example a
+/// multi-page PDF whose later pages have not been viewed yet). Callers that need the whole
+/// notebook (PDF export) should load its archive and call `inflate_all_pages`.
+pub fn has_unloaded_pages(s: State) -> bool {
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let pages = s.doc.notebooks[ni].pages
+    for i in 0..pages.len() {
+        if !pages[i].loaded { return true }
+    }
+    false
+}
+
+/// Inflates every lazy placeholder page of the open notebook from `s.host.nb_archive`.
+/// Returns true when at least one page was loaded.
+pub fn inflate_all_pages(mut s: State) -> bool {
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let total = s.doc.notebooks[ni].pages.len()
+    let any = false
+    for p in 0..total {
+        if !s.doc.notebooks[ni].pages[p].loaded {
+            if page_from_archive(s.host.nb_archive.view_of(), p) is .Some(page) {
+                s.doc.notebooks[ni].pages[p] = move page
+                any = true
+            }
+        }
+    }
+    if any { s.content_rev += 1u64 }
+    any
 }

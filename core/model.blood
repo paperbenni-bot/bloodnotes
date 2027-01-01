@@ -101,16 +101,6 @@ pub fn template_blurb(t: u8) -> str {
     }
 }
 
-pub fn template_color(t: u8) -> u32 {
-    match t {
-        TEMPLATE_BLANK => 0x4C5BF5u32
-        TEMPLATE_RULED => 0x2F9E8F
-        TEMPLATE_GRID => 0xE07A4F
-        TEMPLATE_DOTS => 0x8B6FE8
-        _ => 0x4C5BF5u32
-    }
-}
-
 pub fn palette_len(tool: u8) -> u64 {
     if tool == TOOL_HIGHLIGHT { HL_PALETTE.len() } else { PEN_PALETTE.len() }
 }
@@ -141,6 +131,18 @@ pub fn notebook_index(doc: Doc, id: u64) -> Option<u64> {
         if doc.notebooks[i].id == id { return .Some(i) }
     }
     .None
+}
+
+/// Adds a lazily loaded archive notebook to a library, pinning its real folder file name
+/// and assigning a fresh id when another loaded notebook already uses it (copied file).
+pub fn add_library_notebook(mut doc: Doc, move nb: Notebook, file: str) {
+    nb.file = file.clone()
+    if notebook_index(doc, nb.id) is .Some(_) {
+        nb.id = doc.next_id
+        doc.next_id += 1u64
+    }
+    if nb.id >= doc.next_id { doc.next_id = nb.id + 1u64 }
+    doc.notebooks.push(move nb)
 }
 
 /// Lowercase ASCII slug used for readable, sync-friendly `.bnote` file names.
@@ -206,67 +208,9 @@ pub fn add_page(mut nb: Notebook, after_ix: u64, now_ns: u64) -> u64 {
     at
 }
 
-pub fn delete_page(mut nb: Notebook, ix: u64, now_ns: u64) -> bool {
-    if nb.pages.len() <= 1u64 || ix >= nb.pages.len() { return false }
-    let kept: Vec<Page> = []
-    for i in 0..nb.pages.len() {
-        if i != ix { kept.push(nb.pages[i].clone()) }
-    }
-    nb.pages = move kept
-    nb.updated_ns = now_ns
-    true
-}
-
 /// Encode the whole library as JSON for host persistence.
 pub fn doc_json(doc: Doc) -> str {
     std.json.encode(doc)
-}
-
-/// Decode persisted JSON, keeping only structurally valid notebooks.
-pub fn doc_from_bytes(bytes: [u8]) -> Option<Doc> {
-    if bytes.len() == 0u64 { return .None }
-    let text = std.text.from_utf8_slice(bytes) ?? return .None
-    let raw: Doc = std.json.decode<Doc>(text) ?? return .None
-    let d = Doc {}
-    let max_id = raw.next_id
-    for i in 0..raw.notebooks.len() {
-        let nb = raw.notebooks[i].clone()
-        if nb.id >= max_id { continue }
-        if nb.pages.len() == 0u64 { continue }
-        if nb.template >= TEMPLATE_COUNT.to_u8() { nb.template = TEMPLATE_RULED }
-        if nb.file.len() == 0u64 { nb.file = filename_for(nb.title, nb.id) }
-        let nbid = nb.id
-        d.notebooks.push(move nb)
-        if nbid >= d.next_id { d.next_id = nbid + 1u64 }
-    }
-    if raw.next_id > d.next_id { d.next_id = raw.next_id }
-    d.last_open = raw.last_open
-    .Some(move d)
-}
-
-pub fn page_stroke_count(nb: Notebook) -> u64 {
-    let n = 0u64
-    for i in 0..nb.pages.len() { n += nb.pages[i].strokes.len() }
-    n
-}
-
-/// Encode one notebook as its `.bnote` file (JSON).
-pub fn notebook_json(nb: Notebook) -> str {
-    let out = nb.clone()
-    if out.file.len() == 0u64 { out.file = filename_for(out.title, out.id) }
-    std.json.encode(out)
-}
-
-/// Decode a `.bnote` file, keeping only a structurally valid notebook.
-pub fn notebook_from_bytes(bytes: [u8]) -> Option<Notebook> {
-    if bytes.len() == 0u64 { return .None }
-    let text = std.text.from_utf8_slice(bytes) ?? return .None
-    let nb: Notebook = std.json.decode<Notebook>(text) ?? return .None
-    if nb.id == 0u64 || nb.pages.len() == 0u64 { return .None }
-    if nb.template >= TEMPLATE_COUNT.to_u8() { nb.template = TEMPLATE_RULED }
-    if nb.title.len() == 0u64 { nb.title = "Untitled notebook" }
-    if nb.file.len() == 0u64 { nb.file = filename_for(nb.title, nb.id) }
-    .Some(move nb)
 }
 
 /// One file read from the chosen notes folder (Android sends these as JSON).
@@ -278,48 +222,11 @@ pub struct FolderNote {
     pub pdf: bool = false
 }
 
-/// Build a library from folder entries, overriding each notebook's `file` with the real
-/// folder name and repairing duplicate ids (for example a copied `.bnote` file).
-pub fn doc_from_folder_notes(notes: [FolderNote], last_open: u64) -> Doc {
-    let d = Doc {}
-    for i in 0..notes.len() {
-        let entry = notes[i]
-        if entry.pdf { continue }
-        let .Some(nb0) = notebook_from_bytes(std.bytes.of_str(entry.content)) else { continue }
-        let nb = nb0.clone()
-        nb.file = entry.file.clone()
-        if notebook_index(d, nb.id) is .Some(_) {
-            nb.id = d.next_id
-            d.next_id += 1u64
-        }
-        if nb.id >= d.next_id { d.next_id = nb.id + 1u64 }
-        d.notebooks.push(move nb)
-    }
-    d.last_open = last_open
-    move d
-}
-
 /// Decode the JSON array produced by the Android StorageBridge.
 pub fn decode_folder_entries(text: str) -> Vec<FolderNote> {
     if text.len() == 0u64 { return [] }
     let notes: Vec<FolderNote> = std.json.decode<Vec<FolderNote>>(text) ?? return []
     move notes
-}
-
-/// Parse the JSON array produced by the Android StorageBridge (`.bnote` entries only; the
-/// host adds PDF-backed notebooks from the `.pdf` entries).
-pub fn doc_from_folder_json(text: str, last_open: u64) -> Option<Doc> {
-    if text.len() == 0u64 { return .None }
-    let notes: Vec<FolderNote> = std.json.decode<Vec<FolderNote>>(text) ?? return .None
-    .Some(doc_from_folder_notes(notes.view_of(), last_open))
-}
-
-/// Find the notebook that should be written when a save is requested.
-pub fn notebook_for_save(doc: Doc, id: u64) -> Option<(u64, str, str)> {
-    let .Some(i) = notebook_index(doc, id) else { return .None }
-    let nb = doc.notebooks[i]
-    let file = if nb.file.len() > 0u64 { nb.file.clone() } else { filename_for(nb.title, nb.id) }
-    .Some((i, file, notebook_json(nb)))
 }
 
 /// Title for a notebook created from a PDF file: its stem without `.pdf`.

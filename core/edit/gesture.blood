@@ -1,0 +1,91 @@
+/// Two-finger pan/zoom gestures and settle helpers shared by Android, Linux and the agent.
+namespace bn
+
+/// Two-finger pinch zoom around the canvas centre; keeps the zoomed page under the fingers
+/// by scaling pan with the zoom ratio.
+pub fn gesture_zoom(mut s: State, ratio: f32) {
+    if s.screen != SCREEN_EDITOR || s.input.gesture == GESTURE_DRAW { return }
+    if !std.f32.is_finite(ratio) || ratio <= 0.0 { return }
+    if s.input.fling_active {
+        cancel_fling_only(mut s)
+        s.input.pan_gesture_active = false
+    }
+    s.input.pan_samples.clear()
+    let old = s.view.zoom
+    let z = std.num.clamp<f32>(old * ratio, ZOOM_MIN, ZOOM_MAX)
+    let r = z / old
+    if is_continuous_layout(s) {
+        // Keep the viewport-centre strip point fixed: cross-axis is centred so it scales with
+        // r; main-axis is anchored at PAGE_MARGIN so it gets the centre-offset correction.
+        if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
+            let off = canvas_area_w(s) * 0.5 - PAGE_MARGIN
+            s.view.pan_y *= r
+            s.view.pan_x = s.view.pan_x * r + off * (1.0 - r)
+        } else {
+            let off = canvas_area_h(s) * 0.5 - PAGE_MARGIN
+            s.view.pan_x *= r
+            s.view.pan_y = s.view.pan_y * r + off * (1.0 - r)
+        }
+        s.view.zoom = z
+        clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    } else {
+        s.view.zoom = z
+        s.view.pan_x *= r
+        s.view.pan_y *= r
+        if z <= 1.0 { s.view.pan_x = 0.0; s.view.pan_y = 0.0 }
+    }
+}
+
+/// Called when a two-finger gesture finishes: clamps the pan, optionally starts inertia from
+/// tracked pan deltas, and otherwise clears flags/settles the active page so hosts refresh the
+/// crisp PDF/tile view. `t_ns = 0` means "use the monotonic performance clock".
+pub fn end_gesture_at(mut s: State, t_ns: u64 = 0u64) {
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    if !is_continuous_layout(s) && s.view.zoom <= 1.0 { s.view.pan_x = 0.0; s.view.pan_y = 0.0 }
+    let zoom_was = s.input.zoom_gesture_active
+    s.input.zoom_gesture_active = false
+    s.input.gesture_accum_y = 0.0
+    let started = false
+    if !zoom_was && s.input.pan_gesture_active && s.input.gesture == GESTURE_NONE {
+        started = start_fling_from_samples(mut s, t_ns)
+    }
+    if started { return }
+    s.input.pan_gesture_active = false
+    s.input.fling_active = false
+    s.input.fling_vx = 0.0
+    s.input.fling_vy = 0.0
+    s.input.pan_samples.clear()
+    sync_active_page(mut s)
+}
+
+/// Deterministic settle used by agent/test scripts: cancels inertia and clears all gesture
+/// flags, clamps the camera and refreshes the active page (no fling hand-off).
+pub fn settle_gesture(mut s: State) {
+    cancel_fling_only(mut s)
+    s.input.pan_samples.clear()
+    s.input.pan_gesture_active = false
+    s.input.zoom_gesture_active = false
+    s.input.gesture_accum_y = 0.0
+    if s.input.gesture == GESTURE_PAN { s.input.gesture = GESTURE_NONE }
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    if !is_continuous_layout(s) && s.view.zoom <= 1.0 { s.view.pan_x = 0.0; s.view.pan_y = 0.0 }
+    sync_active_page(mut s)
+}
+
+/// Two-finger drag pans by a screen-point delta (timestamped for fling velocity).
+pub fn gesture_pan_at(mut s: State, dx: f32, dy: f32, t_ns: u64 = 0u64) {
+    if s.screen != SCREEN_EDITOR || s.input.gesture == GESTURE_DRAW { return }
+    if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
+    if s.input.fling_active {
+        cancel_fling_only(mut s)
+        s.input.pan_gesture_active = false
+    }
+    if !s.input.pan_gesture_active {
+        s.input.pan_gesture_active = true
+        s.input.pan_samples.clear()
+    }
+    s.view.pan_x += dx
+    s.view.pan_y += dy
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    pan_record(mut s, t_ns)
+}

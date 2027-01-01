@@ -4,7 +4,7 @@
 namespace bn
 
 pub const ICON_PX: u64 = 64u64
-pub const ICON_COUNT: u64 = 24u64
+pub const ICON_COUNT: u64 = 17u64
 
 pub const ICON_PEN: u64 = 0u64
 pub const ICON_HIGHLIGHTER: u64 = 1u64
@@ -18,23 +18,16 @@ pub const ICON_SHARE: u64 = 8u64
 pub const ICON_X: u64 = 9u64
 pub const ICON_ZOOM_IN: u64 = 10u64
 pub const ICON_ZOOM_OUT: u64 = 11u64
-pub const ICON_GRID: u64 = 12u64
-pub const ICON_BOOK: u64 = 13u64
-pub const ICON_MORE: u64 = 14u64
-pub const ICON_FILE_TEXT: u64 = 15u64
-pub const ICON_DOWNLOAD: u64 = 16u64
-pub const ICON_CHECK: u64 = 17u64
-pub const ICON_TRASH: u64 = 18u64
-pub const ICON_HOME: u64 = 19u64
-pub const ICON_SEARCH: u64 = 20u64
-pub const ICON_ROWS: u64 = 21u64
-pub const ICON_COLUMNS: u64 = 22u64
-pub const ICON_SINGLE_PAGE: u64 = 23u64
+pub const ICON_BOOK: u64 = 12u64
+pub const ICON_FILE_TEXT: u64 = 13u64
+pub const ICON_ROWS: u64 = 14u64
+pub const ICON_COLUMNS: u64 = 15u64
+pub const ICON_SINGLE_PAGE: u64 = 16u64
 
 /// Image handle of icon `index`; `light` selects the white tint used on accent buttons.
 pub fn State.icon_image(s: State, index: u64, light: bool) -> ui.ImageId {
     let slot = if light { index + ICON_COUNT } else { index }
-    let raw = if slot < s.icons.len() { s.icons[slot] } else { 0u32 }
+    let raw = if slot < s.host.icons.len() { s.host.icons[slot] } else { 0u32 }
     ui.ImageId { raw }
 }
 

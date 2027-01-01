@@ -37,10 +37,10 @@ jobs:
           echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" >> "$GITHUB_ENV"
 
-      - name: Install Blood 0.0.28
+      - name: Install Blood 0.0.30
         run: |
-          base="https://github.com/anomalyco/blood/releases/download/v0.0.28"
-          archive="blood-0.0.28-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v0.0.30"
+          archive="blood-0.0.30-linux-x86_64.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/$archive" "$base/$archive"
           curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
           (cd "$RUNNER_TEMP" && grep "  $archive\$" SHA256SUMS.txt > blood.sha256 && sha256sum -c blood.sha256)
@@ -54,6 +54,7 @@ jobs:
           blood pkg fetch
           blood check
           blood lint
+          blood lint --dead
           blood test
 
       - name: Prepare signing key
@@ -117,10 +118,10 @@ jobs:
           sudo cp "$RUNNER_TEMP/wgpu/lib/libwgpu_native.a" /usr/local/lib/
           sudo ldconfig
 
-      - name: Install Blood 0.0.28
+      - name: Install Blood 0.0.30
         run: |
-          base="https://github.com/anomalyco/blood/releases/download/v0.0.28"
-          archive="blood-0.0.28-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v0.0.30"
+          archive="blood-0.0.30-linux-x86_64.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/$archive" "$base/$archive"
           curl -fsSL -o "$RUNNER_TEMP/SHA256SUMS.txt" "$base/SHA256SUMS.txt"
           (cd "$RUNNER_TEMP" && grep "  $archive\$" SHA256SUMS.txt > blood.sha256 && sha256sum -c blood.sha256)

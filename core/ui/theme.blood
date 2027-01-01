@@ -1,0 +1,58 @@
+/// Light, paper-first visual language shared by every Bloodnotes screen.
+///
+/// Palette colours are compile-time constants (sRGB hex converted once at build time), so
+/// building styles costs no colour-space math per frame.
+namespace bn
+
+pub const COL_BG: ui.Color = ui.Color.from_rgb(0xF6F6F8u32, 1.0)
+pub const COL_SURFACE: ui.Color = ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+pub const COL_INK: ui.Color = ui.Color.from_rgb(0x1D1F24u32, 1.0)
+pub const COL_MUTED: ui.Color = ui.Color.from_rgb(0x747987u32, 1.0)
+pub const COL_FAINT: ui.Color = ui.Color.from_rgb(0xA3A7B3u32, 1.0)
+pub const COL_LINE: ui.Color = ui.Color.from_rgb(0xE8E9EEu32, 1.0)
+pub const COL_DESK: ui.Color = ui.Color.from_rgb(0xE9EBF0u32, 1.0)
+pub const COL_ACCENT: ui.Color = ui.Color.from_rgb(0x4C5BF5u32, 1.0)
+pub const COL_ACCENT_SOFT: ui.Color = ui.Color.from_rgb(0xEDEFFFu32, 1.0)
+pub const COL_ACCENT_PRESSED: ui.Color = ui.Color.from_rgb(0x3D4CE0u32, 1.0)
+pub const COL_ACCENT_DEEP: ui.Color = ui.Color.from_rgb(0x3443CCu32, 1.0)
+pub const COL_ACCENT_SOFT_PRESSED: ui.Color = ui.Color.from_rgb(0xE0E3FFu32, 1.0)
+pub const COL_WHITE: ui.Color = ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+pub const COL_DANGER_SOFT: ui.Color = ui.Color.from_rgb(0xFFF0F0u32, 1.0)
+
+/// Shared neutral interaction states (buttons, chips, list rows).
+pub const COL_HOVER: ui.Color = ui.Color.from_rgb(0xF1F2F6u32, 1.0)
+pub const COL_PRESSED: ui.Color = ui.Color.from_rgb(0xE4E7EEu32, 1.0)
+pub const COL_MENU_HOVER: ui.Color = ui.Color.from_rgb(0xF3F4F8u32, 1.0)
+pub const COL_MENU_PRESSED: ui.Color = ui.Color.from_rgb(0xE7E9F1u32, 1.0)
+pub const COL_CARD_HOVER: ui.Color = ui.Color.from_rgb(0xFCFCFEu32, 1.0)
+pub const COL_CHIP_OFF: ui.Color = ui.Color.from_rgb(0xF4F5F8u32, 1.0)
+pub const COL_BANNER_CLOSE_HOVER: ui.Color = ui.Color.from_rgb(0xE8EAF2u32, 1.0)
+
+/// Dynamic colour helpers (ink colours come from document strokes at runtime).
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+pub fn rgba(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+/// Soft notebook-cover palette; index 0 is the accent indigo.
+pub fn cover_color(ix: u64) -> u32 {
+    match ix % 6u64 {
+        0u64 => 0x4C5BF5u32
+        1u64 => 0x2F9E8Fu32
+        2u64 => 0xE07A4Fu32
+        3u64 => 0x8B6FE8u32
+        4u64 => 0xD96B8Au32
+        _ => 0x3B82C4u32
+    }
+}
+
+pub fn font(pt: f32, face: u8) -> ui.Font { ui.Font.sized(pt, face) }
+
+pub fn text_style(f: ui.Font, color: ui.Color) -> ui.Style {
+    ui.Style { font: f, color: .Some(color) }
+}
+
+pub fn ink_color(rgb_hex: u32, tool: u8) -> ui.Color {
+    let r: u8 = ((rgb_hex >> 16u32) & 0xFFu32).to_u8()
+    let g: u8 = ((rgb_hex >> 8u32) & 0xFFu32).to_u8()
+    let b: u8 = (rgb_hex & 0xFFu32).to_u8()
+    if tool == TOOL_HIGHLIGHT { ui.Color.srgb(r, g, b, 0.48) } else { ui.Color.srgb(r, g, b, 1.0) }
+}

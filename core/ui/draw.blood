@@ -1,0 +1,12 @@
+/// Top-level screen dispatcher for `bn.draw`.
+namespace bn
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.screen == SCREEN_HOME {
+        home_screen(mut v, s)
+    } else if s.screen == SCREEN_TEMPLATES {
+        templates_screen(mut v, s)
+    } else {
+        editor_screen(mut v, s)
+    }
+}

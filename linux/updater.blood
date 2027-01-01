@@ -179,33 +179,33 @@ pub fn worker(dir: str, api: str) needs { http.Client, std.sys.Fs, std.tasks.Tas
 /// Refresh `s` from the background worker's status file. Final stages (ready, failed or
 /// up to date) do not poll until a new manual check switches back to checking.
 pub fn poll(mut s: bn.State) needs { std.sys.Env, std.sys.Fs } {
-    if s.update_dismissed { return }
-    if s.update_stage == bn.UPDATE_READY || s.update_stage == bn.UPDATE_FAILED
-        || s.update_stage == bn.UPDATE_UP_TO_DATE {
+    if s.update.dismissed { return }
+    if s.update.stage == bn.UPDATE_READY || s.update.stage == bn.UPDATE_FAILED
+        || s.update.stage == bn.UPDATE_UP_TO_DATE {
         return
     }
     let dir = cache_dir()
     let (stage, tag) = read_status(dir)
     if stage == bn.UPDATE_NONE { return }
     if stage == bn.UPDATE_CHECKING {
-        s.update_stage = bn.UPDATE_CHECKING
-        s.update_tag = ""
+        s.update.stage = bn.UPDATE_CHECKING
+        s.update.tag = ""
         return
     }
     if stage == bn.UPDATE_UP_TO_DATE {
-        s.update_stage = bn.UPDATE_UP_TO_DATE
-        s.update_tag = ""
+        s.update.stage = bn.UPDATE_UP_TO_DATE
+        s.update.tag = ""
         return
     }
     if stage == bn.UPDATE_FAILED && tag.len() == 0u64 {
-        s.update_stage = bn.UPDATE_FAILED
-        s.update_tag = ""
+        s.update.stage = bn.UPDATE_FAILED
+        s.update.tag = ""
         return
     }
     if tag.len() == 0u64 { return }
     if stage == bn.UPDATE_READY && !bn.version_newer(tag, bn.APP_VERSION) { return }
-    s.update_stage = stage
-    s.update_tag = tag
+    s.update.stage = stage
+    s.update.tag = tag
 }
 
 /// Replace the running executable with the downloaded binary (atomic rename, mode 0755).

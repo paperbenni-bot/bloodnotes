@@ -23,7 +23,7 @@ pub const PAGE_LAYOUT_HORIZONTAL: u8 = 2u8
 
 /// True for the continuous vertical / horizontal page-strip layouts.
 pub fn is_continuous_layout(s: State) -> bool {
-    s.page_layout == PAGE_LAYOUT_VERTICAL || s.page_layout == PAGE_LAYOUT_HORIZONTAL
+    s.view.page_layout == PAGE_LAYOUT_VERTICAL || s.view.page_layout == PAGE_LAYOUT_HORIZONTAL
 }
 
 pub fn layout_page_count(s: State) -> u64 {
@@ -36,7 +36,7 @@ pub fn layout_scale(s: State, aw: f32, avail_h: f32) -> f32 {
     let (pw, ph) = s.page_size()
     let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
     let fit_h = std.num.max<f32>(1.0, avail_h - PAGE_MARGIN * 2.0) / ph
-    std.num.min<f32>(fit_w, fit_h) * s.zoom
+    std.num.min<f32>(fit_w, fit_h) * s.view.zoom
 }
 
 /// Geometry of page `pi` inside the full-window editor stage for continuous layouts.
@@ -51,16 +51,16 @@ pub fn continuous_page_geom(s: State, pi: u64, full_w: f32, full_h: f32) -> Page
     let w = pw * scale
     let h = ph * scale
     let gap = PAGE_GAP * scale
-    if s.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
         PageGeom {
-            x: PAGE_MARGIN + s.pan_x + pi.to_f32() * (w + gap)
-            y: top + (avail_h - h) * 0.5 + s.pan_y
+            x: PAGE_MARGIN + s.view.pan_x + pi.to_f32() * (w + gap)
+            y: top + (avail_h - h) * 0.5 + s.view.pan_y
             w, h, scale
         }
     } else {
         PageGeom {
-            x: (aw - w) * 0.5 + s.pan_x
-            y: top + PAGE_MARGIN + s.pan_y + pi.to_f32() * (h + gap)
+            x: (aw - w) * 0.5 + s.view.pan_x
+            y: top + PAGE_MARGIN + s.view.pan_y + pi.to_f32() * (h + gap)
             w, h, scale
         }
     }
@@ -72,12 +72,12 @@ pub fn page_geom(s: State, area_w: f32, area_h: f32) -> PageGeom {
     let (pw, ph) = s.page_size()
     let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
     let fit_h = std.num.max<f32>(1.0, ah - PAGE_MARGIN * 2.0) / ph
-    let scale = std.num.min<f32>(fit_w, fit_h) * s.zoom
+    let scale = std.num.min<f32>(fit_w, fit_h) * s.view.zoom
     let w = pw * scale
     let h = ph * scale
     PageGeom {
-        x: (aw - w) * 0.5 + s.pan_x
-        y: (ah - h) * 0.5 + s.pan_y
+        x: (aw - w) * 0.5 + s.view.pan_x
+        y: (ah - h) * 0.5 + s.view.pan_y
         w
         h
         scale
@@ -93,30 +93,30 @@ pub fn clamp_pan(mut s: State, area_w: f32, area_h: f32) {
     let (pw, ph) = s.page_size()
     let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
     let fit_h = std.num.max<f32>(1.0, ah - PAGE_MARGIN * 2.0) / ph
-    let scale = std.num.min<f32>(fit_w, fit_h) * s.zoom
+    let scale = std.num.min<f32>(fit_w, fit_h) * s.view.zoom
     let w = pw * scale
     let h = ph * scale
-    if s.page_layout == PAGE_LAYOUT_VERTICAL {
+    if s.view.page_layout == PAGE_LAYOUT_VERTICAL {
         let gap = PAGE_GAP * scale
         let n = layout_page_count(s)
         let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
-        s.pan_x = std.num.clamp<f32>(s.pan_x, -lim_x, lim_x)
+        s.view.pan_x = std.num.clamp<f32>(s.view.pan_x, -lim_x, lim_x)
         let content_h = n.to_f32() * h + (n - 1u64).to_f32() * gap
         let y_min = std.num.min<f32>(0.0, (ah - PAGE_MARGIN * 2.0) - content_h)
-        s.pan_y = std.num.clamp<f32>(s.pan_y, y_min, 0.0)
-    } else if s.page_layout == PAGE_LAYOUT_HORIZONTAL {
+        s.view.pan_y = std.num.clamp<f32>(s.view.pan_y, y_min, 0.0)
+    } else if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
         let gap = PAGE_GAP * scale
         let n = layout_page_count(s)
         let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
-        s.pan_y = std.num.clamp<f32>(s.pan_y, -lim_y, lim_y)
+        s.view.pan_y = std.num.clamp<f32>(s.view.pan_y, -lim_y, lim_y)
         let content_w = n.to_f32() * w + (n - 1u64).to_f32() * gap
         let x_min = std.num.min<f32>(0.0, (aw - PAGE_MARGIN * 2.0) - content_w)
-        s.pan_x = std.num.clamp<f32>(s.pan_x, x_min, 0.0)
+        s.view.pan_x = std.num.clamp<f32>(s.view.pan_x, x_min, 0.0)
     } else {
         let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
         let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
-        s.pan_x = std.num.clamp<f32>(s.pan_x, -lim_x, lim_x)
-        s.pan_y = std.num.clamp<f32>(s.pan_y, -lim_y, lim_y)
+        s.view.pan_x = std.num.clamp<f32>(s.view.pan_x, -lim_x, lim_x)
+        s.view.pan_y = std.num.clamp<f32>(s.view.pan_y, -lim_y, lim_y)
     }
 }
 
@@ -129,9 +129,9 @@ pub fn scroll_pan_for_page(s: State, target: u64, area_w: f32, area_h: f32) -> (
     let w = pw * scale
     let h = ph * scale
     let gap = PAGE_GAP * scale
-    if s.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
         (-target.to_f32() * (w + gap), 0.0)
-    } else if s.page_layout == PAGE_LAYOUT_VERTICAL {
+    } else if s.view.page_layout == PAGE_LAYOUT_VERTICAL {
         (0.0, -target.to_f32() * (h + gap))
     } else {
         (0.0, 0.0)
@@ -146,12 +146,12 @@ pub fn scroll_to_page(mut s: State, target: u64) {
     s.page_ix = ix
     if is_continuous_layout(s) {
         let (px, py) = scroll_pan_for_page(s, ix, canvas_area_w(s), canvas_area_h(s))
-        s.pan_x = px
-        s.pan_y = py
+        s.view.pan_x = px
+        s.view.pan_y = py
         clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
     } else {
-        s.pan_x = 0.0
-        s.pan_y = 0.0
+        s.view.pan_x = 0.0
+        s.view.pan_y = 0.0
     }
 }
 
@@ -170,10 +170,10 @@ pub fn visible_page_range(s: State, full_w: f32, full_h: f32) -> (u64, u64) {
     let w = pw * scale
     let h = ph * scale
     let gap = PAGE_GAP * scale
-    if s.page_layout == PAGE_LAYOUT_HORIZONTAL {
+    if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
         let stride = w + gap
         if !(stride > 0.001) { return (active, active) }
-        let base = PAGE_MARGIN + s.pan_x
+        let base = PAGE_MARGIN + s.view.pan_x
         let lo_f = std.f32.floor((0.0 - base) / stride)
         let hi_f = std.f32.floor((fw - base) / stride)
         let lo = if lo_f <= 0.0 { 0u64 } else { std.num.min<u64>(lo_f.to_u64(), n - 1u64) }
@@ -183,7 +183,7 @@ pub fn visible_page_range(s: State, full_w: f32, full_h: f32) -> (u64, u64) {
     } else {
         let stride = h + gap
         if !(stride > 0.001) { return (active, active) }
-        let base = top + PAGE_MARGIN + s.pan_y
+        let base = top + PAGE_MARGIN + s.view.pan_y
         let lo_f = std.f32.floor((0.0 - base) / stride)
         let hi_f = std.f32.floor((fh - base) / stride)
         let lo = if lo_f <= 0.0 { 0u64 } else { std.num.min<u64>(lo_f.to_u64(), n - 1u64) }
@@ -249,7 +249,7 @@ pub fn page_at_screen(s: State, sx: f32, sy: f32, full_w: f32, full_h: f32) -> O
 /// on page change). Does not move the camera.
 pub fn sync_active_page(mut s: State) {
     if s.screen != SCREEN_EDITOR || !is_continuous_layout(s) { return }
-    let target = nearest_page_to_center(s, s.view_w, s.view_h)
+    let target = nearest_page_to_center(s, s.view.width, s.view.height)
     if target != s.page_ix {
         s.page_ix = target
         reset_history(mut s)
@@ -259,10 +259,6 @@ pub fn sync_active_page(mut s: State) {
 pub fn screen_to_page(g: PageGeom, sx: f32, sy: f32) -> (f32, f32) {
     let inv = if g.scale > 0.0001 { 1.0 / g.scale } else { 1.0 }
     ((sx - g.x) * inv, (sy - g.y) * inv)
-}
-
-pub fn page_to_screen(g: PageGeom, px: f32, py: f32) -> (f32, f32) {
-    (g.x + px * g.scale, g.y + py * g.scale)
 }
 
 /// Visual pen diameter at `pressure` (0..1) in page points. Mouse input uses 0.55.
@@ -276,15 +272,15 @@ pub const EDITOR_TOP_H: f32 = 60.0
 pub const EDITOR_BOTTOM_H: f32 = 108.0
 
 pub fn editor_chrome_top(s: State) -> f32 {
-    s.safe_top + EDITOR_TOP_H
+    s.view.safe_top + EDITOR_TOP_H
 }
 
 pub fn editor_chrome_bottom(s: State) -> f32 {
-    s.safe_bottom + EDITOR_BOTTOM_H
+    s.view.safe_bottom + EDITOR_BOTTOM_H
 }
 
 pub fn canvas_area_h(s: State) -> f32 {
-    std.num.max<f32>(120.0, s.view_h - editor_chrome_top(s) - editor_chrome_bottom(s))
+    std.num.max<f32>(120.0, s.view.height - editor_chrome_top(s) - editor_chrome_bottom(s))
 }
 
 /// Page placement inside the full-window editor stage. The paper fits between the floating
@@ -300,5 +296,5 @@ pub fn editor_page_geom(s: State, full_w: f32, full_h: f32) -> PageGeom {
 }
 
 pub fn canvas_area_w(s: State) -> f32 {
-    std.num.max<f32>(1.0, s.view_w)
+    std.num.max<f32>(1.0, s.view.width)
 }

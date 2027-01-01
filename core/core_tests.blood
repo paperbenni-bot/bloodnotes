@@ -3,15 +3,15 @@ namespace bn
 
 fn new_editor() -> State {
     let s = State.new()
-    s.view_w = 411.0
-    s.view_h = 860.0
+    s.view.width = 411.0
+    s.view.height = 860.0
     fire(mut s, Msg.CreateNotebook(TEMPLATE_RULED))
     s
 }
 
 fn draw_line(mut s: State, x0: f32, y0: f32, x1: f32, y1: f32) {
-    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: x0, y: y0, p: 0.4, w: 411.0, h: 666.0 })
-    fire(mut s, Msg.Move { x: x1, y: y1, p: 0.8, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: x0, y: y0, p: 0.4 })
+    fire(mut s, Msg.Move { x: x1, y: y1, p: 0.8 })
     fire(mut s, Msg.Release)
 }
 
@@ -27,8 +27,8 @@ test "creating a notebook opens the editor with one ruled page and saves" {
     assert s.doc.notebooks[0].pages.len() == 1u64
     assert s.doc.notebooks[0].template == TEMPLATE_RULED
     assert s.doc.notebooks[0].title == "Untitled notebook"
-    assert s.save_requested
-    assert s.dirty
+    assert s.host.save_requested
+    assert s.host.dirty
     fire(mut s, Msg.Back)
     assert s.screen == SCREEN_HOME
     assert s.open_id == 0u64
@@ -44,19 +44,19 @@ test "pen capture stores pressure points and undo/redo restores the page" {
     assert p.strokes[0].points[0].p == 0.4
     // pressure is low-pass filtered for smoother width transitions
     assert p.strokes[0].points[1].p > 0.65 && p.strokes[0].points[1].p < 0.78
-    assert s.undo.len() == 1u64
+    assert s.history.undo.len() == 1u64
     fire(mut s, Msg.Undo)
     assert page_of(s).strokes.len() == 0u64
-    assert s.redo.len() == 1u64
+    assert s.history.redo.len() == 1u64
     fire(mut s, Msg.Redo)
     assert page_of(s).strokes.len() == 1u64
-    assert s.undo.len() == 1u64
+    assert s.history.undo.len() == 1u64
 }
 
 test "tiny moves are filtered and a single tap becomes a dot stroke" {
     let s = new_editor()
-    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, w: 411.0, h: 666.0 })
-    fire(mut s, Msg.Move { x: 100.1, y: 100.1, p: 0.5, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5 })
+    fire(mut s, Msg.Move { x: 100.1, y: 100.1, p: 0.5 })
     fire(mut s, Msg.Release)
     let p = page_of(s)
     assert p.strokes.len() == 1u64
@@ -82,14 +82,14 @@ test "eraser removes whole strokes, supports undo, and ignores misses" {
     assert page_of(s).strokes.len() == 2u64
     fire(mut s, Msg.SetTool(TOOL_ERASER))
     // miss: no undo entry, no change
-    fire(mut s, Msg.Press { mode: GESTURE_ERASE, x: 600.0, y: 700.0, p: 0.5, w: 411.0, h: 666.0 })
+    fire(mut s, Msg.Press { mode: GESTURE_ERASE, x: 600.0, y: 700.0, p: 0.5 })
     fire(mut s, Msg.Release)
     assert page_of(s).strokes.len() == 2u64
-    assert s.undo.len() == 2u64
-    fire(mut s, Msg.Press { mode: GESTURE_ERASE, x: 120.0, y: 102.0, p: 0.5, w: 411.0, h: 666.0 })
+    assert s.history.undo.len() == 2u64
+    fire(mut s, Msg.Press { mode: GESTURE_ERASE, x: 120.0, y: 102.0, p: 0.5 })
     fire(mut s, Msg.Release)
     assert page_of(s).strokes.len() == 1u64
-    assert s.undo.len() == 3u64
+    assert s.history.undo.len() == 3u64
     fire(mut s, Msg.Undo)
     assert page_of(s).strokes.len() == 2u64
 }
@@ -109,46 +109,41 @@ test "page navigation and adding pages keep ink per page" {
     fire(mut s, Msg.NextPage)
     assert page_of(s).strokes.len() == 2u64
     // Undo history is per page and starts clean after navigation.
-    assert s.undo.len() == 0u64
+    assert s.history.undo.len() == 0u64
 }
 
 test "zoom clamps and resets pan when back at fit" {
     let s = new_editor()
     fire(mut s, Msg.ZoomIn)
-    assert s.zoom > 1.0
+    assert s.view.zoom > 1.0
     fire(mut s, Msg.ZoomOut)
-    assert s.zoom == 1.0
-    assert s.pan_x == 0.0 && s.pan_y == 0.0
+    assert s.view.zoom == 1.0
+    assert s.view.pan_x == 0.0 && s.view.pan_y == 0.0
     for i in 0..20u64 { fire(mut s, Msg.ZoomIn) }
-    assert s.zoom <= ZOOM_MAX
+    assert s.view.zoom <= ZOOM_MAX
     fire(mut s, Msg.ZoomReset)
-    assert s.zoom == 1.0
+    assert s.view.zoom == 1.0
 }
 
-test "document JSON round-trips notebooks, pages and stroke samples" {
+test "document JSON dump includes notebooks, pages and stroke samples" {
     let s = new_editor()
     draw_line(mut s, 100.0, 100.0, 200.0, 150.0)
     fire(mut s, Msg.AddPage)
     draw_line(mut s, 150.0, 200.0, 250.0, 250.0)
     let json = doc_json(s.doc)
-    assert doc_from_bytes(std.bytes.of_str(json)) is .Some(_)
-    let back = doc_from_bytes(std.bytes.of_str(json)) ?? Doc {}
+    let back: Doc = std.json.decode<Doc>(json) ?? Doc {}
     assert back.notebooks.len() == 1u64
     assert back.notebooks[0].pages.len() == 2u64
     assert back.notebooks[0].pages[0].strokes.len() == 1u64
     assert back.notebooks[0].pages[1].strokes.len() == 1u64
     assert back.notebooks[0].pages[0].strokes[0].points.len() == 2u64
-    let s2 = State.new()
-    assert apply_doc_bytes(mut s2, std.bytes.of_str(json))
-    assert s2.doc.notebooks[0].pages[1].strokes[0].points[0].x == 150.0
+    assert back.notebooks[0].pages[1].strokes[0].points[0].x == 150.0
 }
 
-test "malformed JSON is ignored instead of wiping the document" {
-    let s = new_editor()
-    draw_line(mut s, 100.0, 100.0, 200.0, 150.0)
-    assert !apply_doc_bytes(mut s, std.bytes.of_str("{not json"))
-    assert s.doc.notebooks.len() == 1u64
-    assert s.screen == SCREEN_EDITOR
+test "malformed or non-v2 archive bytes are ignored" {
+    assert !is_archive_bytes(std.bytes.of_str("{not json"))
+    assert notebook_from_bnote(std.bytes.of_str("{not json"), false) is .None
+    assert notebook_from_bnote([], false) is .None
 }
 
 test "demo states seed notebooks and open the right one" {
@@ -169,8 +164,8 @@ test "demo states seed notebooks and open the right one" {
 
 test "agent script creates, draws, erases, undoes and reports state" {
     let s = State.new()
-    s.view_w = 411.0
-    s.view_h = 860.0
+    s.view.width = 411.0
+    s.view.height = 860.0
     run_script(mut s, "demo empty; new dots; title Field notes; tool pen; color 1; stroke 0.2,0.3,0.6 0.5,0.4,0.8 0.7,0.5,0.4; tool eraser; erase 0.2,0.3; undo")
     assert s.screen == SCREEN_EDITOR
     assert s.doc.notebooks[0].title == "Field notes"
@@ -204,9 +199,8 @@ test "sync file names are readable slugs with the notebook id" {
     assert s.doc.notebooks[0].file == "untitled-notebook-1.bnote"
     fire(mut s, Msg.AddPage)
     draw_line(mut s, 100.0, 100.0, 200.0, 100.0)
-    let json = notebook_json(s.doc.notebooks[0])
-    assert notebook_from_bytes(std.bytes.of_str(json)) is .Some(_)
-    let nb = notebook_from_bytes(std.bytes.of_str(json)) ?? Notebook {}
+    let archive = notebook_to_archive(s.doc.notebooks[0].clone()) ?? return
+    let nb = notebook_from_bnote(archive.view_of(), true) ?? Notebook {}
     assert nb.pages.len() == 2u64
     assert nb.pages[0].strokes.len() == 0u64
     assert nb.pages[1].strokes.len() == 1u64
@@ -216,31 +210,28 @@ test "sync file names are readable slugs with the notebook id" {
 test "folder entries build a library, override file names and repair duplicate ids" {
     let s = new_editor()
     draw_line(mut s, 100.0, 100.0, 200.0, 120.0)
-    let json = notebook_json(s.doc.notebooks[0])
-    let entries: [FolderNote; 3] = [
-        FolderNote { file: "alpha.bnote", content: json.clone() },
-        FolderNote { file: "copy.bnote", content: json.clone() },
-        FolderNote { file: "broken.bnote", content: "not json" },
-    ]
-    let d = doc_from_folder_notes(entries, 0u64)
+    let archive = notebook_to_archive(s.doc.notebooks[0].clone()) ?? return
+    let d = Doc {}
+    let a = notebook_from_bnote(archive.view_of(), false) ?? Notebook {}
+    add_library_notebook(mut d, move a, "alpha.bnote")
+    let b = notebook_from_bnote(archive.view_of(), false) ?? Notebook {}
+    add_library_notebook(mut d, move b, "copy.bnote")
     assert d.notebooks.len() == 2u64
     assert d.notebooks[0].file == "alpha.bnote"
     assert d.notebooks[1].file == "copy.bnote"
     assert d.notebooks[1].id != d.notebooks[0].id
     assert d.next_id > d.notebooks[1].id
-    assert doc_from_folder_json("[{\"file\":\"a.bnote\",\"content\":\"{}\"}]", 0u64) is .Some(_)
-    let d2 = doc_from_folder_json("[{\"file\":\"a.bnote\",\"content\":\"{}\"}]", 0u64) ?? Doc {}
-    assert d2.notebooks.len() == 0u64
-    let rendered = notebook_json(d.notebooks[0])
-    assert notebook_from_bytes(std.bytes.of_str(rendered)) is .Some(_)
+    let entries = decode_folder_entries("[{\"file\":\"a.bnote\",\"content\":\"{}\"}]")
+    assert entries.len() == 1u64 && entries[0].file == "a.bnote"
+    assert notebook_from_bnote(std.bytes.of_str("{}"), false) is .None
 }
 
 test "choose folder and refresh folder set host requests" {
     let s = State.new()
     fire(mut s, Msg.ChooseFolder)
-    assert s.folder_requested
+    assert s.host.folder_requested
     fire(mut s, Msg.RefreshFolder)
-    assert s.folder_refresh_requested
+    assert s.host.folder_refresh_requested
 }
 
 test "PDF notebooks come from folder PDFs and export beside their .bnote" {
@@ -259,69 +250,65 @@ test "PDF notebooks come from folder PDFs and export beside their .bnote" {
     assert pdf_notebook_exists(d, "My Paper.pdf")
     assert !pdf_notebook_exists(d, "Other.pdf")
     assert export_filename_for(nb) == "my-paper-1-annotated.pdf"
-    let entries: [FolderNote; 2] = [
-        FolderNote { file: "paper.pdf", pdf: true },
-        FolderNote { file: "notes.bnote", content: "{}" },
-    ]
-    assert doc_from_folder_notes(entries, 0u64).notebooks.len() == 0u64
-    assert decode_folder_entries("[{\"file\":\"a.pdf\",\"pdf\":true},{\"file\":\"a.bnote\",\"content\":\"{}\"}]").len() == 2u64
+    let entries = decode_folder_entries("[{\"file\":\"a.pdf\",\"pdf\":true},{\"file\":\"a.bnote\",\"content\":\"{}\"}]")
+    assert entries.len() == 2u64 && entries[0].pdf && !entries[1].pdf
 }
 
 test "import and export requests are one-shot host flags" {
     let s = new_editor()
     fire(mut s, Msg.ImportPdf)
-    assert s.import_pdf_requested
+    assert s.host.import_pdf_requested
     fire(mut s, Msg.ExportPdf)
-    assert s.export_requested
+    assert s.host.export_requested
     set_notice(mut s, "Exported x.pdf")
-    assert s.notice == "Exported x.pdf"
+    assert s.host.notice == "Exported x.pdf"
     fire(mut s, Msg.DismissNotice)
-    assert s.notice == ""
+    assert s.host.notice == ""
     // save_id follows the open notebook for per-file persistence
     draw_line(mut s, 50.0, 50.0, 90.0, 90.0)
-    assert s.save_id == s.open_id
+    assert s.host.save_id == s.open_id
 }
 
 test "two-finger gestures zoom around the centre and pan within bounds" {
     let s = new_editor()
     fire(mut s, Msg.ZoomIn)
-    let z0 = s.zoom
-    let px0 = s.pan_x
+    let z0 = s.view.zoom
+    let px0 = s.view.pan_x
     gesture_zoom(mut s, 2.0)
-    assert s.zoom == std.num.min<f32>(ZOOM_MAX, z0 * 2.0)
-    assert s.pan_x == px0 * (s.zoom / z0)
+    assert s.view.zoom == std.num.min<f32>(ZOOM_MAX, z0 * 2.0)
+    assert s.view.pan_x == px0 * (s.view.zoom / z0)
     gesture_zoom(mut s, 0.5)
     gesture_zoom(mut s, 0.1)
-    assert s.zoom == ZOOM_MIN
+    assert s.view.zoom == ZOOM_MIN
     // zooming out to fit clears pan
-    s.zoom = 1.0
-    s.pan_x = 0.0
-    s.pan_y = 0.0
+    s.view.zoom = 1.0
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
-    assert s.pan_x == 0.0
+    assert s.view.pan_x == 0.0
     // pan at zoom > 1 moves the paper; clamp keeps it reachable
-    s.zoom = 2.0
-    gesture_pan(mut s, 40.0, -25.0)
-    assert s.pan_x == 40.0 && s.pan_y == -25.0
-    gesture_pan(mut s, 5000.0, 5000.0)
-    assert s.pan_x < 5000.0 && s.pan_x > 0.0
-    assert s.pan_y > 0.0
+    s.view.zoom = 2.0
+    gesture_pan_at(mut s, 40.0, -25.0)
+    assert s.view.pan_x == 40.0 && s.view.pan_y == -25.0
+    gesture_pan_at(mut s, 5000.0, 5000.0)
+    assert s.view.pan_x < 5000.0 && s.view.pan_x > 0.0
+    assert s.view.pan_y > 0.0
     // gesture functions are ignored outside the editor
     fire(mut s, Msg.Back)
-    let z_home = s.zoom
+    let z_home = s.view.zoom
     gesture_zoom(mut s, 2.0)
-    assert s.zoom == z_home
+    assert s.view.zoom == z_home
 }
 
 test "display scale changes invalidate the PDF render signature" {
     let s = new_editor()
-    s.display_scale = 2.0
-    s.pdf_sig_dpr = 2.0
+    s.view.display_scale = 2.0
+    s.pdf.sig_dpr = 2.0
     set_display_scale(mut s, 2.75)
-    assert s.display_scale == 2.75
-    assert s.pdf_sig_dpr == 0.0
+    assert s.view.display_scale == 2.75
+    assert s.pdf.sig_dpr == 0.0
     set_display_scale(mut s, 99.0)
-    assert s.display_scale == 5.0
+    assert s.view.display_scale == 5.0
 }
 
 test "page number and zoom label data stay consistent" {
@@ -330,26 +317,26 @@ test "page number and zoom label data stay consistent" {
     assert s.page_ix == 1u64 && s.doc.notebooks[0].pages.len() == 2u64
     fire(mut s, Msg.PrevPage)
     assert s.page_ix == 0u64
-    assert s.zoom == 1.0
+    assert s.view.zoom == 1.0
 }
 
 test "gesture end clamps pan and clears gesture flags for PDF refresh" {
     let s = new_editor()
-    s.zoom = 2.0
-    s.pdf_sig_zoom = 2.0
-    s.zoom_gesture_active = true
-    gesture_pan(mut s, 5000.0, 5000.0)
-    end_gesture(mut s)
-    assert !s.zoom_gesture_active
-    assert !s.pan_gesture_active
-    assert s.gesture_accum_y == 0.0
-    assert s.pan_x > 0.0 && s.pan_x < 5000.0
+    s.view.zoom = 2.0
+    s.pdf.sig_zoom = 2.0
+    s.input.zoom_gesture_active = true
+    gesture_pan_at(mut s, 5000.0, 5000.0)
+    end_gesture_at(mut s)
+    assert !s.input.zoom_gesture_active
+    assert !s.input.pan_gesture_active
+    assert s.input.gesture_accum_y == 0.0
+    assert s.view.pan_x > 0.0 && s.view.pan_x < 5000.0
     // zooming out to fit clears pan at gesture end
-    s.zoom = 0.8
-    s.pan_x = 50.0
-    s.pan_y = -30.0
-    end_gesture(mut s)
-    assert s.pan_x == 0.0 && s.pan_y == 0.0
+    s.view.zoom = 0.8
+    s.view.pan_x = 50.0
+    s.view.pan_y = -30.0
+    end_gesture_at(mut s)
+    assert s.view.pan_x == 0.0 && s.view.pan_y == 0.0
 }
 
 test "v2 archive keeps pages independent, lazy-loads metadata, and embeds PDFs" {
@@ -360,7 +347,7 @@ test "v2 archive keeps pages independent, lazy-loads metadata, and embeds PDFs" 
     draw_line(mut s, 20.0, 80.0, 90.0, 140.0)
     let nb = s.doc.notebooks[0].clone()
     nb.title = "Archive test"
-    let archive = notebook_to_archive_fresh(nb) ?? return
+    let archive = notebook_to_archive(nb) ?? return
     assert is_archive_bytes(archive.view_of())
     assert page_entry_name(7u64) == "pages/00007.ink"
     // metadata-only load leaves placeholders; the two pages inflate on demand
@@ -393,6 +380,40 @@ test "v2 archive keeps pages independent, lazy-loads metadata, and embeds PDFs" 
     assert back.len() == 8u64 && back[0u64] == 37u8
     let meta3 = notebook_from_bnote(archive3.view_of(), false) ?? Notebook {}
     assert meta3.pdf_embedded && meta3.page_w == 612.0 && meta3.page_h == 792.0
+}
+
+test "lazy archive pages inflate on demand, and all pages inflate for export" {
+    let origin = new_editor()
+    draw_line(mut origin, 100.0, 100.0, 200.0, 120.0)
+    fire(mut origin, Msg.AddPage)
+    draw_line(mut origin, 50.0, 60.0, 150.0, 160.0)
+    fire(mut origin, Msg.AddPage)
+    draw_line(mut origin, 20.0, 80.0, 90.0, 140.0)
+    let archive = notebook_to_archive(origin.doc.notebooks[0].clone()) ?? return
+    let lazy = notebook_from_bnote(archive.view_of(), false) ?? return
+    assert !lazy.pages[0].loaded && !lazy.pages[1].loaded && !lazy.pages[2].loaded
+    // loading a library leaves lazy placeholders; the visible page needs the archive
+    let s = State.new()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    s.doc.notebooks.push(move lazy)
+    s.open_id = s.doc.notebooks[0].id
+    s.screen = SCREEN_EDITOR
+    assert visible_page_needs_archive(s)
+    s.host.nb_archive = archive.clone()
+    s.host.nb_archive_id = s.open_id
+    assert !visible_page_needs_archive(s)
+    // single-page layout: only the visible page inflates
+    assert inflate_visible_pages(mut s)
+    assert s.doc.notebooks[0].pages[0].loaded
+    assert !s.doc.notebooks[0].pages[1].loaded
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 1u64
+    // export needs every page loaded, including pages never visited
+    assert has_unloaded_pages(s)
+    assert inflate_all_pages(mut s)
+    assert !has_unloaded_pages(s)
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 1u64
+    assert s.doc.notebooks[0].pages[2].strokes.len() == 1u64
 }
 
 test "ribbon tessellation: highlighter core alpha, straight line, disc, and prediction" {
@@ -497,28 +518,28 @@ test "tile rasterizer composites premultiplied triangles and encodes sRGB RGBA8"
 
 test "ink cache metadata tracks appended strokes, structural edits and bboxes" {
     let s = new_editor()
-    let rev0 = s.ink_rev
+    let rev0 = s.ink.rev
     draw_line(mut s, 100.0, 100.0, 200.0, 140.0)
-    assert s.ink_rev == rev0 + 1u64
-    assert s.ink_append == 1u8
-    assert s.ink_append_rev == s.ink_rev
+    assert s.ink.rev == rev0 + 1u64
+    assert s.ink.append == 1u8
+    assert s.ink.append_rev == s.ink.rev
     let bb = stroke_page_bbox(page_of(s).strokes[0])
     assert bb.x0 < 98.0 && bb.x1 > 202.0 && bb.y0 < 98.0 && bb.y1 > 142.0
     fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
     draw_line(mut s, 80.0, 200.0, 300.0, 200.0)
-    assert s.ink_append == 2u8
+    assert s.ink.append == 2u8
     fire(mut s, Msg.Undo)
-    assert s.ink_append == 0u8
-    let r = s.ink_rev
+    assert s.ink.append == 0u8
+    let r = s.ink.rev
     invalidate_ink_cache(mut s)
-    assert s.ink_rev == r + 1u64 && !s.tile_active && !s.ink_cache.valid
+    assert s.ink.rev == r + 1u64 && !s.ink.tile_active && !s.ink.cache.valid
 }
 
 test "continuous vertical and horizontal layouts place, clamp and scroll pages" {
     let s = new_editor()
     fire(mut s, Msg.AddPage)
     fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
-    assert s.page_layout == PAGE_LAYOUT_VERTICAL && !s.page_layout_auto
+    assert s.view.page_layout == PAGE_LAYOUT_VERTICAL && !s.view.page_layout_auto
     assert is_continuous_layout(s)
     scroll_to_page(mut s, 0u64)
     let top = editor_chrome_top(s)
@@ -528,13 +549,13 @@ test "continuous vertical and horizontal layouts place, clamp and scroll pages" 
     assert g1.y > g0.y + g0.h
     assert std.f32.abs(g1.x - g0.x) < 0.01
     // Scrolling down is clamped to the last page bottom; zoom survives navigation.
-    s.zoom = 2.0
+    s.view.zoom = 2.0
     clamp_pan(mut s, 411.0, canvas_area_h(s))
-    gesture_pan(mut s, 0.0, -100000.0)
+    gesture_pan_at(mut s, 0.0, -100000.0)
     let gl = continuous_page_geom(s, 1u64, 411.0, 860.0)
     assert gl.y + gl.h <= top + canvas_area_h(s) - PAGE_MARGIN + 0.5
     fire(mut s, Msg.PrevPage)
-    assert s.page_ix == 0u64 && s.zoom == 2.0
+    assert s.page_ix == 0u64 && s.view.zoom == 2.0
     // Horizontal: pages advance left to right and Prev/Next scroll along x.
     fire(mut s, Msg.SetLayout(PAGE_LAYOUT_HORIZONTAL))
     let h0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
@@ -542,10 +563,10 @@ test "continuous vertical and horizontal layouts place, clamp and scroll pages" 
     assert std.f32.abs(h0.x - PAGE_MARGIN) < 0.01
     assert h1.x > h0.x + h0.w && std.f32.abs(h1.y - h0.y) < 0.01
     fire(mut s, Msg.NextPage)
-    assert s.page_ix == 1u64 && s.zoom == 2.0
+    assert s.page_ix == 1u64 && s.view.zoom == 2.0
     // Cycling returns to single-page layout and centers again.
     fire(mut s, Msg.SetLayout(PAGE_LAYOUT_SINGLE))
-    assert !is_continuous_layout(s) && s.pan_x == 0.0 && s.pan_y == 0.0
+    assert !is_continuous_layout(s) && s.view.pan_x == 0.0 && s.view.pan_y == 0.0
     let gs = editor_page_geom(s, 411.0, 860.0)
     assert gs.w > 0.0 && std.f32.abs(gs.x - (411.0 - gs.w) * 0.5) < 0.01
 }
@@ -554,13 +575,13 @@ test "PDF notebooks open as a continuous vertical stack by default" {
     let s = State.new()
     let id = add_pdf_notebook(mut s.doc, "paper.pdf", 3u32, 612.0, 792.0, false, 100u64)
     open_notebook(mut s, id)
-    assert s.page_layout == PAGE_LAYOUT_VERTICAL && s.page_layout_auto
+    assert s.view.page_layout == PAGE_LAYOUT_VERTICAL && s.view.page_layout_auto
     // An explicit choice disables the automatic PDF default for later notebooks.
     fire(mut s, Msg.SetLayout(PAGE_LAYOUT_HORIZONTAL))
-    assert s.page_layout == PAGE_LAYOUT_HORIZONTAL && !s.page_layout_auto
+    assert s.view.page_layout == PAGE_LAYOUT_HORIZONTAL && !s.view.page_layout_auto
     fire(mut s, Msg.SetLayout(PAGE_LAYOUT_VERTICAL))
     open_notebook(mut s, id)
-    assert s.page_layout == PAGE_LAYOUT_VERTICAL
+    assert s.view.page_layout == PAGE_LAYOUT_VERTICAL
 }
 
 test "continuous scroll settles on the page nearest the viewport centre and PressAt draws there" {
@@ -570,9 +591,9 @@ test "continuous scroll settles on the page nearest the viewport centre and Pres
     // Scroll so page 2 sits around the viewport centre, then release a pan gesture.
     let g0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
     let stride = g0.h + PAGE_GAP * g0.scale
-    s.pan_y = -stride * 0.65
-    s.pan_gesture_active = true
-    s.gesture = GESTURE_PAN
+    s.view.pan_y = -stride * 0.65
+    s.input.pan_gesture_active = true
+    s.input.gesture = GESTURE_PAN
     fire(mut s, Msg.Release)
     assert s.page_ix == 1u64
     // Drawing on a visible non-active page via PressAt targets that page directly.
@@ -581,8 +602,8 @@ test "continuous scroll settles on the page nearest the viewport centre and Pres
     let before0 = page_of(s).strokes.len()
     let p1 = s.doc.notebooks[0].pages[1]
     assert p1.strokes.len() == 0u64
-    fire(mut s, Msg.PressAt { page: 1u64, mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, w: 411.0, h: 692.0 })
-    fire(mut s, Msg.Move { x: 160.0, y: 140.0, p: 0.7, w: 411.0, h: 692.0 })
+    fire(mut s, Msg.PressAt { page: 1u64, mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5 })
+    fire(mut s, Msg.Move { x: 160.0, y: 140.0, p: 0.7 })
     fire(mut s, Msg.Release)
     assert s.page_ix == 1u64
     let after1 = s.doc.notebooks[0].pages[1]
@@ -606,82 +627,82 @@ test "page content revisions advance on edits and undo/redo for preview caches" 
 
 test "pure-Blood fling starts from a fast pan, decays, and stops at the edge" {
     let s = new_editor()
-    s.zoom = 2.0
-    s.pan_x = 0.0
-    s.pan_y = 0.0
+    s.view.zoom = 2.0
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
     // fast flick left/up over 20 ms
-    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 1_000_000_000u64 })
-    fire(mut s, Msg.Move { x: 220.0, y: 290.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 1_010_000_000u64 })
-    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 1_020_000_000u64 })
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 220.0, y: 290.0, p: 0.55, t_ns: 1_010_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, t_ns: 1_020_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 1_020_000_000u64 })
-    assert s.gesture == GESTURE_NONE
-    assert s.fling_active
-    assert s.pan_gesture_active
-    assert s.fling_vx < -500.0 && s.fling_vy < -500.0
-    let x_after_release = s.pan_x
-    let y_after_release = s.pan_y
+    assert s.input.gesture == GESTURE_NONE
+    assert s.input.fling_active
+    assert s.input.pan_gesture_active
+    assert s.input.fling_vx < -500.0 && s.input.fling_vy < -500.0
+    let x_after_release = s.view.pan_x
+    let y_after_release = s.view.pan_y
     // integrate 16 ms frames; inertia moves further in the flick direction, then decays
     let t = 1_020_000_000u64
     let guard = 0u64
-    while s.fling_active && guard < 500u64 {
+    while s.input.fling_active && guard < 500u64 {
         t += 16_000_000u64
         fling_tick(mut s, t)
     }
-    assert !s.fling_active && !s.pan_gesture_active
-    assert s.pan_x < x_after_release && s.pan_y < y_after_release
+    assert !s.input.fling_active && !s.input.pan_gesture_active
+    assert s.view.pan_x < x_after_release && s.view.pan_y < y_after_release
     // camera never leaves its clamped range
-    let vx0 = s.fling_vx
-    assert vx0 == 0.0 && s.pan_samples.len() == 0u64
+    let vx0 = s.input.fling_vx
+    assert vx0 == 0.0 && s.input.pan_samples.len() == 0u64
 }
 
 test "a hold before lifting and slow drags do not fling; reduce_motion disables inertia" {
     let s = new_editor()
-    s.zoom = 2.0
-    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 2_000_000_000u64 })
-    fire(mut s, Msg.Move { x: 200.0, y: 300.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 2_010_000_000u64 })
+    s.view.zoom = 2.0
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 300.0, p: 0.55, t_ns: 2_010_000_000u64 })
     // hold still for 180 ms before release -> release sample kills the velocity
     fire(mut s, Msg.ReleaseAt { t_ns: 2_190_000_000u64 })
-    assert !s.fling_active && !s.pan_gesture_active
+    assert !s.input.fling_active && !s.input.pan_gesture_active
     // slow drag (< threshold) does not fling
-    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 300.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 3_000_000_000u64 })
-    fire(mut s, Msg.Move { x: 199.0, y: 300.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 3_100_000_000u64 })
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 300.0, p: 0.55, t_ns: 3_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 199.0, y: 300.0, p: 0.55, t_ns: 3_100_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 3_100_000_000u64 })
-    assert !s.fling_active
+    assert !s.input.fling_active
     // accessibility reduce_motion wins over a fast flick
-    s.reduce_motion = true
-    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 4_000_000_000u64 })
-    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 4_020_000_000u64 })
+    s.view.reduce_motion = true
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, t_ns: 4_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, t_ns: 4_020_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 4_020_000_000u64 })
-    assert !s.fling_active
+    assert !s.input.fling_active
 }
 
 test "touching during a fling cancels inertia; two-finger pan hands off to fling" {
     let s = new_editor()
-    s.zoom = 2.0
-    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 5_000_000_000u64 })
-    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 5_020_000_000u64 })
+    s.view.zoom = 2.0
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 250.0, y: 320.0, p: 0.55, t_ns: 5_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, t_ns: 5_020_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 5_020_000_000u64 })
-    assert s.fling_active
+    assert s.input.fling_active
     // new stylus touch stops inertia and clears the pan-active flag
-    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, w: 411.0, h: 692.0, t_ns: 5_030_000_000u64 })
-    assert !s.fling_active && !s.pan_gesture_active
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5, t_ns: 5_030_000_000u64 })
+    assert !s.input.fling_active && !s.input.pan_gesture_active
     fire(mut s, Msg.Cancel)
     // two-finger gesture pan: tracked deltas hand off to fling on end_gesture_at
-    s.pan_x = 0.0
-    s.pan_y = 0.0
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
     gesture_pan_at(mut s, -15.0, -20.0, 6_000_000_000u64)
     gesture_pan_at(mut s, -25.0, -30.0, 6_020_000_000u64)
-    assert s.pan_gesture_active && !s.fling_active
+    assert s.input.pan_gesture_active && !s.input.fling_active
     end_gesture_at(mut s, 6_020_000_000u64)
-    assert s.fling_active && s.pan_gesture_active
-    assert s.fling_vx < 0.0 && s.fling_vy < 0.0
+    assert s.input.fling_active && s.input.pan_gesture_active
+    assert s.input.fling_vx < 0.0 && s.input.fling_vy < 0.0
     let t = 6_020_000_000u64
     let guard = 0u64
-    while s.fling_active && guard < 500u64 {
+    while s.input.fling_active && guard < 500u64 {
         t += 16_000_000u64
         fling_tick(mut s, t)
     }
-    assert !s.fling_active && !s.pan_gesture_active
+    assert !s.input.fling_active && !s.input.pan_gesture_active
 }
 
 test "continuous fling scrolls across pages and hosts choose timer vs frame ticks" {
@@ -691,29 +712,29 @@ test "continuous fling scrolls across pages and hosts choose timer vs frame tick
     scroll_to_page(mut s, 0u64)
     assert s.page_ix == 0u64
     // Linux/timer host: release schedules a Cmds.after(FlingTick)
-    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 330.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 7_000_000_000u64 })
-    fire(mut s, Msg.Move { x: 200.0, y: 250.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 7_010_000_000u64 })
-    fire(mut s, Msg.Move { x: 200.0, y: 150.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 7_020_000_000u64 })
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 330.0, p: 0.55, t_ns: 7_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 250.0, p: 0.55, t_ns: 7_010_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 150.0, p: 0.55, t_ns: 7_020_000_000u64 })
     let cmds = on(mut s, Msg.ReleaseAt { t_ns: 7_020_000_000u64 }, ui.Cmds.new<Msg>())
-    assert s.fling_active && s.pan_gesture_active
-    assert ui.Cmds.len(cmds) == 1u64 && s.fling_tick_pending
-    let y0 = s.pan_y
+    assert s.input.fling_active && s.input.pan_gesture_active
+    assert ui.Cmds.len(cmds) == 1u64 && s.input.fling_tick_pending
+    let y0 = s.view.pan_y
     let t = 7_020_000_000u64
     let guard = 0u64
-    while s.fling_active && guard < 600u64 {
+    while s.input.fling_active && guard < 600u64 {
         t += 16_000_000u64
         fling_tick(mut s, t)
     }
-    assert !s.fling_active && !s.pan_gesture_active
-    assert s.pan_y < y0
+    assert !s.input.fling_active && !s.input.pan_gesture_active
+    assert s.view.pan_y < y0
     assert s.page_ix == 1u64
     // Android/frame-tick host: no timer is scheduled; EV_TICK calls fling_tick/tick function.
-    s.fling_host_ticks = true
+    s.input.fling_host_ticks = true
     scroll_to_page(mut s, 0u64)
-    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 330.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 8_000_000_000u64 })
-    fire(mut s, Msg.Move { x: 200.0, y: 230.0, p: 0.55, w: 411.0, h: 692.0, t_ns: 8_020_000_000u64 })
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 200.0, y: 330.0, p: 0.55, t_ns: 8_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 230.0, p: 0.55, t_ns: 8_020_000_000u64 })
     let cmds2 = on(mut s, Msg.ReleaseAt { t_ns: 8_020_000_000u64 }, ui.Cmds.new<Msg>())
-    assert s.fling_active && ui.Cmds.len(cmds2) == 0u64 && !s.fling_tick_pending
+    assert s.input.fling_active && ui.Cmds.len(cmds2) == 0u64 && !s.input.fling_tick_pending
     fling_tick(mut s, 8_050_000_000u64)
-    assert s.fling_active
+    assert s.input.fling_active
 }

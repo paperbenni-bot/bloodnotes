@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.6.1"
+pub const APP_VERSION: str = "0.7.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -30,7 +30,6 @@ pub const GESTURE_PAN: u8 = 3u8
 /// Host-reported pointer tool kinds (`MotionEvent.TOOL_TYPE_*`; 0 = unknown/mouse).
 pub const TOOLKIND_UNKNOWN: u8 = 0u8
 pub const TOOLKIND_FINGER: u8 = 1u8
-pub const TOOLKIND_STYLUS: u8 = 2u8
 pub const TOOLKIND_ERASER: u8 = 4u8
 
 @derive(Copy, Show)
@@ -50,8 +49,8 @@ pub enum Msg {
     PrevPage
     NextPage
     AddPage
-    Press { mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32, t_ns: u64 = 0u64 }
-    Move { x: f32, y: f32, p: f32, w: f32, h: f32, t_ns: u64 = 0u64 }
+    Press { mode: u8, x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
+    Move { x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
     Release
     ReleaseAt { t_ns: u64 = 0u64 }
     FlingTick
@@ -72,7 +71,7 @@ pub enum Msg {
     TogglePdfEmbed
     CycleLayout
     SetLayout(u8)
-    PressAt { page: u64, mode: u8, x: f32, y: f32, p: f32, w: f32, h: f32, t_ns: u64 = 0u64 }
+    PressAt { page: u64, mode: u8, x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
 }
 
 /// Full-page low-res PDF preview for a visible non-active page in continuous layout.
@@ -104,17 +103,9 @@ pub struct InkPagePrev {
     pub last_used: u64 = 0u64
 }
 
-pub struct State {
-    // --- persisted document -------------------------------------------------
-    pub doc: Doc = Doc {}
-    // --- navigation / tools -------------------------------------------------
-    pub screen: u64 = SCREEN_HOME
-    pub open_id: u64 = 0u64
-    pub page_ix: u64 = 0u64
-    pub tool: u8 = TOOL_PEN
-    pub pen_color: u32 = 0x23262D
-    pub hl_color: u32 = 0xFFE066
-    pub size_ix: u8 = 1u8
+/// Camera, viewport and safe-area geometry of the current screen.
+@derive(Copy)
+pub struct ViewState {
     pub zoom: f32 = 1.0
     pub pan_x: f32 = 0.0
     pub pan_y: f32 = 0.0
@@ -123,7 +114,19 @@ pub struct State {
     /// While true, opening a PDF picks vertical continuous automatically; an explicit layout
     /// choice by the user turns this off for subsequent notebooks.
     pub page_layout_auto: bool = true
-    // --- live pointer / gesture state (runtime only) -------------------------
+    pub width: f32 = 411.0
+    pub height: f32 = 860.0
+    /// Device pixels per logical UI point from the host (Android display density, Linux UI scale).
+    pub display_scale: f32 = 1.0
+    pub safe_top: f32 = 0.0
+    pub safe_bottom: f32 = 0.0
+    pub safe_left: f32 = 0.0
+    pub safe_right: f32 = 0.0
+    pub reduce_motion: bool = false
+}
+
+/// Live pointer, pan/zoom gesture and kinetic-fling state (runtime only).
+pub struct InputState {
     pub pressure: f32 = 0.55
     pub tool_kind: u8 = 0u8
     pub gesture: u8 = GESTURE_NONE
@@ -132,6 +135,12 @@ pub struct State {
     pub pending_valid: bool = false
     pub pan_last_x: f32 = 0.0
     pub pan_last_y: f32 = 0.0
+    /// Two-finger gesture state: zoom gestures transform the cached texture; pan gestures
+    /// re-render at reduced resolution and refresh at full resolution on release.
+    pub zoom_gesture_active: bool = false
+    pub pan_gesture_active: bool = false
+    /// Accumulated vertical two-finger scroll at fit zoom (turns pages past the threshold).
+    pub gesture_accum_y: f32 = 0.0
     // --- pure-Blood kinetic fling (camera inertia) ---------------------------
     /// Recent camera positions while a pan gesture is active (up to 16 samples).
     pub pan_samples: Vec<PanSample> = []
@@ -145,14 +154,86 @@ pub struct State {
     pub fling_host_ticks: bool = false
     /// True while a Linux Cmds.after(TileTick) catch-up timer is armed.
     pub tile_tick_pending: bool = false
-    /// Accumulated vertical two-finger scroll at fit zoom (turns pages past the threshold).
-    pub gesture_accum_y: f32 = 0.0
+}
+
+/// Per-page undo/redo snapshots for the open page (cleared on navigation).
+pub struct HistoryState {
     pub undo: Vec<Page> = []
     pub redo: Vec<Page> = []
-    // --- host / persistence flags -------------------------------------------
+}
+
+/// Uploaded PDF textures, PDFium handles and continuous-layout page previews.
+pub struct PdfState {
+    /// Uploaded viewport texture and the camera it was rendered for.
+    pub image: u32 = 0u32
+    pub sig_id: u64 = 0u64
+    pub sig_page: u64 = 0u64
+    pub sig_zoom: f32 = -1.0
+    pub sig_pan_x: f32 = 0.0
+    pub sig_pan_y: f32 = 0.0
+    pub sig_aw: f32 = 0.0
+    pub sig_ah: f32 = 0.0
+    pub sig_dpr: f32 = 0.0
+    pub sig_layout: u8 = 255u8
+    /// Camera geometry the cached PDF texture was rendered for (for live zoom transforms).
+    pub g0_scale: f32 = 0.0
+    pub g0_x: f32 = 0.0
+    pub g0_y: f32 = 0.0
+    /// Host-managed cached PDFium handles for the open PDF notebook/page.
+    pub doc: u64 = 0u64
+    pub doc_file: str = ""
+    pub doc_id: u64 = 0u64
+    /// PDFium keeps pointers into the load buffer; keep the bytes alive while `doc` is.
+    pub bytes: Vec<u8> = []
+    pub page: u64 = 0u64
+    pub page_ix: u64 = 0u64
+    /// Low-resolution full-page texture used underneath the transformed viewport texture
+    /// during pan/zoom gestures, so margins exposed by a long gesture are never blank.
+    pub lo_image: u32 = 0u32
+    pub lo_id: u64 = 0u64
+    pub lo_page: u64 = 0u64
+    /// Cached previews of visible non-active PDF pages in continuous layout.
+    pub thumbs: Vec<PdfThumb> = []
+    pub thumbs_nb: u64 = 0u64
+    pub thumbs_file: str = ""
+    pub thumbs_tick: u64 = 0u64
+}
+
+/// Dry-ink runtime: revisions, incremental append metadata, tile grid and ink previews.
+pub struct InkState {
+    /// Bumped on every stroke/page-content edit so tile caches and memos invalidate.
+    pub rev: u64 = 0u64
+    /// 1 = last change appended a pen stroke, 2 = appended a highlighter, 0 = structural.
+    pub append: u8 = 0u8
+    pub append_rev: u64 = 0u64
+    pub append_x0: f32 = 0.0
+    pub append_y0: f32 = 0.0
+    pub append_x1: f32 = 0.0
+    pub append_y1: f32 = 0.0
+    /// Dry-ink tile cache (rasterized committed strokes) and the visible tile grid.
+    pub cache: InkCache = InkCache {}
+    pub tile_active: bool = false
+    pub tile_images: Vec<u32> = []
+    pub tile_x0: u64 = 0u64
+    pub tile_y0: u64 = 0u64
+    pub tile_cols: u64 = 0u64
+    pub tile_rows: u64 = 0u64
+    pub tile_page_w: f32 = 100.0
+    /// True while preview tiles are still being upgraded to full resolution (hosts keep
+    /// scheduling frames until this clears).
+    pub tile_pending: bool = false
+    /// Per-page low-res ink previews for continuous layout (LRU bounded).
+    pub previews: Vec<InkPagePrev> = []
+    pub previews_nb: u64 = 0u64
+    pub previews_file: str = ""
+    pub previews_tick: u64 = 0u64
+}
+
+/// Persistence, folder and one-shot host-request flags plus platform runtime paths.
+pub struct HostState {
     /// The document changed and should be written by the host after this event.
     pub dirty: bool = false
-    /// Set by `on` when the host should persist `doc_json` now.
+    /// Set by `on` when the host should persist the open notebook now.
     pub save_requested: bool = false
     /// Notebook id whose `.bnote` file should be written on the next save.
     pub save_id: u64 = 0u64
@@ -164,13 +245,8 @@ pub struct State {
     pub folder_requested: bool = false
     /// UI asked the host to re-read the notes folder.
     pub folder_refresh_requested: bool = false
-    /// Home "+" popup and whether the next PDF import should embed the PDF in the note.
-    pub plus_menu_open: bool = false
-    pub embed_pdf_import: bool = false
     /// Host-only flag: import the PDF picked by the system picker as embedded.
     pub pending_embed_import: bool = false
-    /// Runtime bump on any page/notebook edit; used as a memo key for static ink.
-    pub content_rev: u64 = 0u64
     /// Cached archive bytes of the open notebook (host managed, lazy page loading).
     pub nb_archive_id: u64 = 0u64
     pub nb_archive: Vec<u8> = []
@@ -179,92 +255,50 @@ pub struct State {
     /// Message shown in a dismissable banner at the top (export result, errors).
     pub notice: str = ""
     pub icons: Vec<u32> = []
-    pub view_w: f32 = 411.0
-    pub view_h: f32 = 860.0
-    /// Uploaded PDF viewport texture and the camera it was rendered for.
     pub window_host: u64 = 0u64
-    pub pdf_image: u32 = 0u32
-    pub pdf_sig_id: u64 = 0u64
-    pub pdf_sig_page: u64 = 0u64
-    pub pdf_sig_zoom: f32 = -1.0
-    pub pdf_sig_pan_x: f32 = 0.0
-    pub pdf_sig_pan_y: f32 = 0.0
-    pub pdf_sig_aw: f32 = 0.0
-    pub pdf_sig_ah: f32 = 0.0
-    pub pdf_sig_dpr: f32 = 0.0
-    pub pdf_sig_layout: u8 = 255u8
-    /// Camera geometry the cached PDF texture was rendered for (for live zoom transforms).
-    pub pdf_g0_scale: f32 = 0.0
-    pub pdf_g0_x: f32 = 0.0
-    pub pdf_g0_y: f32 = 0.0
-    /// Host-managed cached PDFium handles for the open PDF notebook/page.
-    pub pdf_doc: u64 = 0u64
-    pub pdf_doc_file: str = ""
-    pub pdf_doc_id: u64 = 0u64
-    /// PDFium keeps pointers into the load buffer; keep the bytes alive while `pdf_doc` is.
-    pub pdf_bytes: Vec<u8> = []
-    pub pdf_page: u64 = 0u64
-    pub pdf_page_ix: u64 = 0u64
-    /// Low-resolution full-page texture used underneath the transformed viewport texture
-    /// during pan/zoom gestures, so margins exposed by a long gesture are never blank.
-    pub pdf_lo_image: u32 = 0u32
-    pub pdf_lo_id: u64 = 0u64
-    pub pdf_lo_page: u64 = 0u64
-    /// Cached previews of visible non-active PDF pages in continuous layout.
-    pub pdf_thumbs: Vec<PdfThumb> = []
-    pub pdf_thumbs_nb: u64 = 0u64
-    pub pdf_thumbs_file: str = ""
-    pub pdf_thumbs_tick: u64 = 0u64
-    /// Per-page low-res ink previews for continuous layout (LRU 8).
-    pub ink_previews: Vec<InkPagePrev> = []
-    pub ink_previews_nb: u64 = 0u64
-    pub ink_previews_file: str = ""
-    pub ink_previews_tick: u64 = 0u64
-    /// Two-finger gesture state: zoom gestures transform the cached texture; pan gestures
-    /// re-render at reduced resolution and refresh at full resolution on release.
-    pub zoom_gesture_active: bool = false
-    pub pan_gesture_active: bool = false
-    /// Device pixels per logical UI point from the host (Android display density, Linux UI scale).
-    pub display_scale: f32 = 1.0
-    pub safe_top: f32 = 0.0
-    pub safe_bottom: f32 = 0.0
-    pub safe_left: f32 = 0.0
-    pub safe_right: f32 = 0.0
-    pub reduce_motion: bool = false
-    // --- updater -------------------------------------------------------------
-    pub update_stage: u64 = UPDATE_NONE
-    pub update_dismissed: bool = false
-    pub update_tag: str = ""
-    pub update_check_requested: bool = false
-    pub update_install_requested: bool = false
-    pub restart_requested: bool = false
     /// Linux-only runtime paths set by the host entry point.
     pub notes_path: str = ""
     pub updater_dir: str = ""
     pub updater_api: str = ""
     pub open_url_requested: bool = false
-    // --- ink engine runtime (not persisted) ---------------------------------
-    /// Bumped on every stroke/page-content edit so tile caches and memos invalidate.
-    pub ink_rev: u64 = 0u64
-    /// 1 = last change appended a pen stroke, 2 = appended a highlighter, 0 = structural.
-    pub ink_append: u8 = 0u8
-    pub ink_append_rev: u64 = 0u64
-    pub ink_append_x0: f32 = 0.0
-    pub ink_append_y0: f32 = 0.0
-    pub ink_append_x1: f32 = 0.0
-    pub ink_append_y1: f32 = 0.0
-    /// Dry-ink tile cache (rasterized committed strokes) and the visible tile grid.
-    pub ink_cache: InkCache = InkCache {}
-    pub tile_active: bool = false
-    pub tile_images: Vec<u32> = []
-    pub tile_x0: u64 = 0u64
-    pub tile_y0: u64 = 0u64
-    pub tile_cols: u64 = 0u64
-    pub tile_rows: u64 = 0u64
-    pub tile_page_w: f32 = 100.0
-    /// True while preview tiles are still being upgraded to full resolution (hosts keep
-    /// scheduling frames until this clears).
-    pub tile_pending: bool = false
+}
+
+/// Updater banner state and one-shot installer requests.
+pub struct UpdateState {
+    pub stage: u64 = UPDATE_NONE
+    pub dismissed: bool = false
+    pub tag: str = ""
+    pub check_requested: bool = false
+    pub install_requested: bool = false
+    pub restart_requested: bool = false
+}
+
+/// Complete application state, grouped by domain so call sites read as sentences
+/// (`s.view.zoom`, `s.input.gesture`, `s.pdf.image`, `s.ink.cache`, `s.host.notice`).
+pub struct State {
+    // --- document and navigation --------------------------------------------
+    pub doc: Doc = Doc {}
+    /// Runtime bump on any page/notebook edit; used as a memo key for static ink.
+    pub content_rev: u64 = 0u64
+    pub screen: u64 = SCREEN_HOME
+    pub open_id: u64 = 0u64
+    pub page_ix: u64 = 0u64
+    // --- active tool --------------------------------------------------------
+    pub tool: u8 = TOOL_PEN
+    pub pen_color: u32 = 0x23262D
+    pub hl_color: u32 = 0xFFE066
+    pub size_ix: u8 = 1u8
+    // --- home "+" menu and PDF import options -------------------------------
+    pub plus_menu_open: bool = false
+    pub embed_pdf_import: bool = false
+    // --- domain state -------------------------------------------------------
+    pub view: ViewState = ViewState {}
+    pub input: InputState = InputState {}
+    pub history: HistoryState = HistoryState {}
+    pub pdf: PdfState = PdfState {}
+    pub ink: InkState = InkState {}
+    pub host: HostState = HostState {}
+    pub update: UpdateState = UpdateState {}
 }
 
 pub fn State.new() -> State {
@@ -311,47 +345,51 @@ pub fn State.page_slot(s: State) -> Option<(u64, u64)> {
     .Some((ni, pi))
 }
 
-pub fn apply_doc_bytes(mut s: State, bytes: [u8]) -> bool {
-    let .Some(doc) = doc_from_bytes(bytes) else { return false }
-    s.doc = move doc
-    s.screen = SCREEN_HOME
-    s.open_id = 0u64
-    s.page_ix = 0u64
-    s.undo.clear()
-    s.redo.clear()
-    s.gesture = GESTURE_NONE
-    s.pending_valid = false
-    s.dirty = false
-    s.save_requested = false
-    s.save_id = 0u64
-    s.nb_archive_id = 0u64
-    s.nb_archive.clear()
-    s.content_rev += 1u64
-    true
+pub fn reset_view(mut s: State) {
+    s.view.zoom = 1.0
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
 }
 
-pub fn reset_view(mut s: State) {
-    s.zoom = 1.0
-    s.pan_x = 0.0
-    s.pan_y = 0.0
+/// Resets navigation, persistence flags and runtime caches after the host replaced `doc`
+/// with a freshly scanned library (folder load / refresh).
+pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
+    s.doc = move doc
+    s.open_id = 0u64
+    s.page_ix = 0u64
+    s.screen = SCREEN_HOME
+    s.host.folder_ready = true
+    s.host.folder_label = "${folder_label}"
+    s.host.save_requested = false
+    s.host.save_id = 0u64
+    s.host.dirty = false
+    s.host.nb_archive_id = 0u64
+    s.host.nb_archive.clear()
+    s.host.pending_embed_import = false
+    reset_view(mut s)
+    reset_history(mut s)
+    invalidate_ink_cache(mut s)
+    s.pdf.sig_zoom = -1.0
+    s.pdf.sig_dpr = 0.0
+    s.pdf.sig_layout = 255u8
 }
 
 /// Host reports the device scale used to render physical-pixel-exact PDF views.
 pub fn set_display_scale(mut s: State, scale: f32) {
     let sc = std.num.clamp<f32>(scale, 0.5, 5.0)
-    if sc != s.display_scale {
-        s.display_scale = sc
-        s.pdf_sig_dpr = 0.0
+    if sc != s.view.display_scale {
+        s.view.display_scale = sc
+        s.pdf.sig_dpr = 0.0
     }
 }
 
 /// Sets the dismissable notice banner text (export results, errors).
 pub fn set_notice(mut s: State, text: str) {
-    s.notice = "${text}"
+    s.host.notice = "${text}"
 }
 
 /// Hosts call this when the platform delivered a new stylus pressure/tool sample.
 pub fn set_pointer_sample(mut s: State, pressure: f32, tool_kind: u8) {
-    s.pressure = std.num.clamp<f32>(pressure, 0.0, 1.0)
-    s.tool_kind = tool_kind
+    s.input.pressure = std.num.clamp<f32>(pressure, 0.0, 1.0)
+    s.input.tool_kind = tool_kind
 }

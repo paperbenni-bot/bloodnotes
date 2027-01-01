@@ -1,0 +1,164 @@
+/// Pure-Blood kinetic fling (camera inertia): timestamped pan sample ring, weighted
+/// release-velocity estimate, exact exponential decay and host tick scheduling.
+namespace bn
+
+// --- pure-Blood kinetic fling (camera inertia) ------------------------------
+
+const FLING_WINDOW_NS: u64 = 100_000_000u64
+const FLING_MIN_SPEED: f32 = 110.0
+const FLING_MAX_SPEED: f32 = 6000.0
+const FLING_DECAY: f32 = 4.2
+const FLING_STOP_SPEED: f32 = 18.0
+const FLING_MAX_GAP_NS: u64 = 120_000_000u64
+const FLING_MIN_SPAN_NS: u64 = 5_000_000u64
+const PAN_SAMPLE_CAP: u64 = 16u64
+
+/// Captures the current camera position with a timestamp while panning. Timestamps are
+/// host event times; 0 falls back to the monotonic performance clock (tests/untimestamped callers).
+fn pan_record(mut s: State, t_ns: u64) {
+    if s.screen != SCREEN_EDITOR { return }
+    let t = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
+    let n = s.input.pan_samples.len()
+    if n > 0u64 {
+        let last = s.input.pan_samples[n - 1u64]
+        if t < last.t_ns { return }
+        if t == last.t_ns {
+            s.input.pan_samples[n - 1u64] = PanSample { t_ns: t, x: s.view.pan_x, y: s.view.pan_y }
+            return
+        }
+    }
+    s.input.pan_samples.push(PanSample { t_ns: t, x: s.view.pan_x, y: s.view.pan_y })
+    if s.input.pan_samples.len() > PAN_SAMPLE_CAP {
+        s.input.pan_samples = s.input.pan_samples.slice(1u64, s.input.pan_samples.len())
+    }
+}
+
+/// Stops any active fling without touching `pan_gesture_active` (callers manage gesture
+/// flags depending on whether a new touch/pinch is taking over).
+fn cancel_fling_only(mut s: State) {
+    s.input.fling_active = false
+    s.input.fling_vx = 0.0
+    s.input.fling_vy = 0.0
+}
+
+/// A new touch always kills inertia and its recorded samples.
+fn stop_fling_for_touch(mut s: State) {
+    if s.input.fling_active {
+        s.input.fling_active = false
+        s.input.fling_vx = 0.0
+        s.input.fling_vy = 0.0
+        s.input.pan_gesture_active = false
+    }
+    s.input.pan_samples.clear()
+}
+
+/// Finishes an inertia run: clears the active-pan flags and lets continuous layouts settle on
+/// the page nearest the viewport centre (hosts then refresh the crisp PDF/tiles).
+fn finish_fling(mut s: State) {
+    s.input.fling_active = false
+    s.input.fling_vx = 0.0
+    s.input.fling_vy = 0.0
+    s.input.pan_gesture_active = false
+    s.input.pan_samples.clear()
+    sync_active_page(mut s)
+}
+
+/// Estimates release velocity from the recent camera-position samples (weighted secant
+/// estimate over the last 100 ms, newest samples weighted highest) and starts a fling when
+/// it exceeds the threshold. Adds a final release-position sample so holding still before
+/// lifting naturally decays the velocity to zero. Returns true when a fling started.
+pub fn start_fling_from_samples(mut s: State, t_release: u64) -> bool {
+    if s.screen != SCREEN_EDITOR || s.view.reduce_motion {
+        s.input.pan_samples.clear()
+        return false
+    }
+    let now = if t_release > 0u64 { t_release } else { std.perf.now_ns() }
+    pan_record(mut s, now)
+    let n = s.input.pan_samples.len()
+    if n < 2u64 { return false }
+    let last = s.input.pan_samples[n - 1u64]
+    let den: f32 = 0.0
+    let nx: f32 = 0.0
+    let ny: f32 = 0.0
+    let oldest_t: u64 = last.t_ns
+    let i = n - 1u64
+    while i > 0u64 {
+        i -= 1u64
+        let smp = s.input.pan_samples[i]
+        if last.t_ns <= smp.t_ns { continue }
+        let age = last.t_ns - smp.t_ns
+        if age > FLING_WINDOW_NS { break }
+        let w = 1.0 - age.to_f32() / FLING_WINDOW_NS.to_f32()
+        if w <= 0.001 { continue }
+        let dt_s = age.to_f32() / 1_000_000_000.0
+        nx += w * (last.x - smp.x)
+        ny += w * (last.y - smp.y)
+        den += w * dt_s
+        oldest_t = smp.t_ns
+    }
+    if den <= 0.0001 || last.t_ns - oldest_t < FLING_MIN_SPAN_NS { return false }
+    let vx = std.num.clamp<f32>(nx / den, -FLING_MAX_SPEED, FLING_MAX_SPEED)
+    let vy = std.num.clamp<f32>(ny / den, -FLING_MAX_SPEED, FLING_MAX_SPEED)
+    let speed = std.f32.sqrt(vx * vx + vy * vy)
+    if speed < FLING_MIN_SPEED { return false }
+    s.input.fling_active = true
+    s.input.fling_vx = vx
+    s.input.fling_vy = vy
+    s.input.fling_last_ns = last.t_ns
+    s.input.pan_gesture_active = true
+    s.input.zoom_gesture_active = false
+    true
+}
+
+/// One inertia integration step: exact exponential decay over `dt`, clamped to the current
+/// layout bounds (hitting an edge zeroes that axis). Called once per frame by the host tick
+/// (Android) or by the self-perpetuating Cmds.after timer (Linux/tests).
+pub fn fling_tick(mut s: State, now_ns: u64) {
+    s.input.fling_tick_pending = false
+    if !s.input.fling_active { return }
+    if s.screen != SCREEN_EDITOR {
+        s.input.fling_active = false
+        s.input.fling_vx = 0.0
+        s.input.fling_vy = 0.0
+        s.input.pan_gesture_active = false
+        return
+    }
+    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
+    if now <= s.input.fling_last_ns {
+        s.input.fling_last_ns = now
+        return
+    }
+    let gap = now - s.input.fling_last_ns
+    if gap > FLING_MAX_GAP_NS {
+        finish_fling(mut s)
+        return
+    }
+    let dt = gap.to_f32() / 1_000_000_000.0
+    s.input.fling_last_ns = now
+    let f = std.f32.exp(-FLING_DECAY * dt)
+    let k = 1.0 - f
+    let sx = s.input.fling_vx * k / FLING_DECAY
+    let sy = s.input.fling_vy * k / FLING_DECAY
+    let want_x = s.view.pan_x + sx
+    let want_y = s.view.pan_y + sy
+    s.view.pan_x = want_x
+    s.view.pan_y = want_y
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    if std.f32.abs(s.view.pan_x - want_x) > 0.01 { s.input.fling_vx = 0.0 }
+    if std.f32.abs(s.view.pan_y - want_y) > 0.01 { s.input.fling_vy = 0.0 }
+    s.input.fling_vx *= f
+    s.input.fling_vy *= f
+    let speed = std.f32.sqrt(s.input.fling_vx * s.input.fling_vx + s.input.fling_vy * s.input.fling_vy)
+    if speed < FLING_STOP_SPEED || (s.input.fling_vx == 0.0 && s.input.fling_vy == 0.0) {
+        finish_fling(mut s)
+    }
+}
+
+/// Schedules the next self-perpetuating fling timer for hosts that do not drive inertia from
+/// their own frame callback (Linux). Android sets `fling_host_ticks` and steps EV_TICK instead.
+fn schedule_fling_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.input.fling_active && !s.input.fling_host_ticks && !s.input.fling_tick_pending {
+        s.input.fling_tick_pending = true
+        cmds.after(std.time.millis(8), Msg.FlingTick)
+    }
+}
