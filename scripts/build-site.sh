@@ -20,7 +20,8 @@ npm --prefix site run build
 rm -rf dist/site
 mkdir -p dist/site
 cp -R site/.vitepress/dist/. dist/site/
-cp -R screenshots/. dist/site/screenshots/
+# Screenshots are served from https://github.com/paperbenni-bot/assets (bloodnotes/), not copied
+# from this repo.
 
 # Bake the version into every page (download links, labels) so the built site never contains
 # the placeholder and always links to the versioned release files.

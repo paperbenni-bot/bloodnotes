@@ -144,33 +144,35 @@ binary, so keep the folder together).
 ## Screenshots
 
 <p align="center">
-  <img src="screenshots/home.png" width="30%" alt="Library screen with three sample notebooks, version link and update check">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/home.png" width="30%" alt="Library screen with three sample notebooks, version link and update check">
   &nbsp;
-  <img src="screenshots/editor.png" width="30%" alt="Editor: ruled page with variable-width ribbon ink and highlighter, color and size options, toolbar">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/editor.png" width="30%" alt="Editor: ruled page with variable-width ribbon ink and highlighter, color and size options, toolbar">
   &nbsp;
-  <img src="screenshots/zoom.png" width="30%" alt="Zoomed page with vector ink staying sharp">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/zoom.png" width="30%" alt="Zoomed page with vector ink staying sharp">
 </p>
 <p align="center">
-  <img src="screenshots/pdf.png" width="30%" alt="Annotated PDF: highlighter and pen ink over a lecture PDF, exported banner">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pdf.png" width="30%" alt="Annotated PDF: highlighter and pen ink over a lecture PDF, exported banner">
   &nbsp;
-  <img src="screenshots/plus.png" width="30%" alt="Plus menu: Handwritten note, Import PDF, Link file / Embed in note">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/plus.png" width="30%" alt="Plus menu: Handwritten note, Import PDF, Link file / Embed in note">
   &nbsp;
-  <img src="screenshots/stress.png" width="30%" alt="Stress demo: 2,500 strokes rendered through the tiled ink cache">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/stress.png" width="30%" alt="Stress demo: 2,500 strokes rendered through the tiled ink cache">
 </p>
 <p align="center">
-  <img src="screenshots/live.png" width="30%" alt="Live wet stroke with split head/tail and fading predicted tail">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/live.png" width="30%" alt="Live wet stroke with split head/tail and fading predicted tail">
   &nbsp;
-  <img src="screenshots/pages.png" width="30%" alt="Continuous PDF pages stacked vertically with neighbour previews and active-page ink">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pages.png" width="30%" alt="Continuous PDF pages stacked vertically with neighbour previews and active-page ink">
   &nbsp;
-  <img src="screenshots/templates.png" width="23%" alt="Template picker: Blank, Ruled, Grid, Dots">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/templates.png" width="23%" alt="Template picker: Blank, Ruled, Grid, Dots">
   &nbsp;
-  <img src="screenshots/folder.png" width="23%" alt="First-run folder chooser explaining plain .bnote files and Syncthing">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/folder.png" width="23%" alt="First-run folder chooser explaining plain .bnote files and Syncthing">
   &nbsp;
-  <img src="screenshots/highlight.png" width="23%" alt="Highlighter selected with its own palette and sizes">
+  <img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/highlight.png" width="23%" alt="Highlighter selected with its own palette and sizes">
 </p>
 
 These are offscreen renders from the Linux build of the same `bn.draw`/`bn.on` UI that ships in
-the APK (`--demo <state> --headless-render out.png --frames 2`).
+the APK. They live in the separate [paperbenni-bot/assets](https://github.com/paperbenni-bot/assets)
+repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
+refreshed only for major visual releases, not for every app release.
 
 ## What works in v0.6.0
 
@@ -447,9 +449,11 @@ blood test                                   # 34 tests
 # libpdfium.so for android-arm64)
 ANDROID_HOME=... ANDROID_NDK_HOME=... ./scripts/build-apk.sh   # -> build/bloodnotes.apk
 
-# screenshots (needs Vulkan; lavapipe works headless)
+# screenshots (needs Vulkan; lavapipe works headless). Screenshots are NOT stored here: render
+# to a temp folder and copy into a paperbenni-bot/assets checkout under bloodnotes/ only when
+# intentionally refreshing visuals for a major release.
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
-  LD_LIBRARY_PATH=build ./build/bloodnotes-linux --demo editor --headless-render editor.png --frames 2
+  LD_LIBRARY_PATH=build ./build/bloodnotes-linux --demo editor --headless-render /tmp/editor.png --frames 2
 ```
 
 Generating icons (only needed when changing the Lucide set):

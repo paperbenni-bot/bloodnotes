@@ -41,17 +41,17 @@ features:
 ## Screenshots
 
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:18px;margin-top:18px">
-  <figure style="margin:0"><img src="/screenshots/home.png" alt="Library" style="border-radius:18px"><figcaption>Library — three seeded notebooks</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/plus.png" alt="Plus menu" style="border-radius:18px"><figcaption>Plus menu — new note or import PDF, linked or embedded</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/pdf.png" alt="Annotated PDF" style="border-radius:18px"><figcaption>PDF notebook — highlighter + pen ink, exported as vector PDF</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/editor.png" alt="Editor" style="border-radius:18px"><figcaption>Editor — pressure ink, highlighter, options pill, toolbar</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/zoom.png" alt="Zoomed ink" style="border-radius:18px"><figcaption>160% zoom — strokes stay sharp</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/templates.png" alt="Templates" style="border-radius:18px"><figcaption>Template picker</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/highlight.png" alt="Highlighter" style="border-radius:18px"><figcaption>Highlighter palette</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/pages.png" alt="Continuous PDF pages" style="border-radius:18px"><figcaption>Continuous vertical PDF pages — neighbour annotations via low-res preview, active page crisp</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/stress.png" alt="Stress demo" style="border-radius:18px"><figcaption>2,500 strokes on one page through the tiled ink cache</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/live.png" alt="Live wet stroke" style="border-radius:18px"><figcaption>Wet stroke: memoized head + live tail + fading predicted tip</figcaption></figure>
-  <figure style="margin:0"><img src="/screenshots/folder.png" alt="Folder chooser" style="border-radius:18px"><figcaption>First-run folder chooser for Syncthing users</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/home.png" alt="Library" style="border-radius:18px"><figcaption>Library — three seeded notebooks</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/plus.png" alt="Plus menu" style="border-radius:18px"><figcaption>Plus menu — new note or import PDF, linked or embedded</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pdf.png" alt="Annotated PDF" style="border-radius:18px"><figcaption>PDF notebook — highlighter + pen ink, exported as vector PDF</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/editor.png" alt="Editor" style="border-radius:18px"><figcaption>Editor — pressure ink, highlighter, options pill, toolbar</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/zoom.png" alt="Zoomed ink" style="border-radius:18px"><figcaption>160% zoom — strokes stay sharp</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/templates.png" alt="Templates" style="border-radius:18px"><figcaption>Template picker</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/highlight.png" alt="Highlighter" style="border-radius:18px"><figcaption>Highlighter palette</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/pages.png" alt="Continuous PDF pages" style="border-radius:18px"><figcaption>Continuous vertical PDF pages — neighbour annotations via low-res preview, active page crisp</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/stress.png" alt="Stress demo" style="border-radius:18px"><figcaption>2,500 strokes on one page through the tiled ink cache</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/live.png" alt="Live wet stroke" style="border-radius:18px"><figcaption>Wet stroke: memoized head + live tail + fading predicted tip</figcaption></figure>
+  <figure style="margin:0"><img src="https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/folder.png" alt="Folder chooser" style="border-radius:18px"><figcaption>First-run folder chooser for Syncthing users</figcaption></figure>
 </div>
 
 ## Download

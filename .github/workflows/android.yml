@@ -232,7 +232,7 @@ jobs:
           python3 -m json.tool dist/site/version.json >/dev/null
           test -s dist/site/index.html
           test -s dist/site/guide.html
-          test -f dist/site/screenshots/editor.png
+          grep -q 'paperbenni-bot/assets/main/bloodnotes/editor.png' dist/site/index.html
           test -f dist/site/logo.svg
           grep -Eq 'bloodnotes-[0-9]+\.[0-9]+\.[0-9]+\.apk' dist/site/index.html
           ! grep -q '__VERSION__' dist/site/index.html
