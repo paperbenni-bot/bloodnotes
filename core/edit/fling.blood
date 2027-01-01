@@ -1,20 +1,157 @@
-/// Pure-Blood kinetic fling (camera inertia): timestamped pan sample ring, weighted
-/// release-velocity estimate, exact exponential decay and host tick scheduling.
+/// Pure-Blood kinetic fling matching Android's native `OverScroller` feel:
+/// - release velocity from Android's default LSQ2 velocity tracker (unweighted quadratic fit
+///   over the last 100 ms, 20-sample ring, 40 ms stop detection, 50 dp/s minimum, 8000 dp/s max);
+/// - position along Android's `SplineOverScroller` cubic deceleration spline with
+///   `ViewConfiguration.getScrollFriction()` (0.015), `INFLEXION` 0.35 and
+///   `DECELERATION_RATE = ln(0.78)/ln(0.9)`, computed in density-independent dp;
+/// - per-axis layout-edge clamping with Android's `adjustDuration` (SPLINE_TIME) so hitting an
+///   edge still decelerates along the spline instead of stopping abruptly.
 namespace bn
 
-// --- pure-Blood kinetic fling (camera inertia) ------------------------------
+// --- Android OverScroller / ViewConfiguration constants ----------------------
 
+/// `ViewConfiguration.getScrollFriction()` (AOSP SCROLL_FRICTION).
+const FLING_FRICTION: f32 = 0.015
+/// `GRAVITY_EARTH * 39.37 * 160 * 0.84` at density 1 (dp coordinates cancel density).
+const FLING_PHYSICAL_COEFF: f32 = 51890.2017
+/// `ln(0.78) / ln(0.9)` from `SplineOverScroller.DECELERATION_RATE`.
+const FLING_DECELERATION_RATE: f32 = 2.3582018
+const FLING_DECEL_MINUS_ONE: f32 = 1.3582018
+/// `SplineOverScroller.INFLEXION`.
+const FLING_INFLEXION: f32 = 0.35
+/// `ViewConfiguration.getScaledMinimumFlingVelocity()` / `getScaledMaximumFlingVelocity()`
+/// in dp/s.
+const FLING_MIN_SPEED: f32 = 50.0
+const FLING_MAX_SPEED: f32 = 8000.0
+/// Android `VelocityTracker` LSQ2 history and pointer-stop parameters.
 const FLING_WINDOW_NS: u64 = 100_000_000u64
-const FLING_MIN_SPEED: f32 = 110.0
-const FLING_MAX_SPEED: f32 = 6000.0
-const FLING_DECAY: f32 = 4.2
-const FLING_STOP_SPEED: f32 = 18.0
-const FLING_MAX_GAP_NS: u64 = 120_000_000u64
-const FLING_MIN_SPAN_NS: u64 = 5_000_000u64
-const PAN_SAMPLE_CAP: u64 = 16u64
+const FLING_STOP_GAP_NS: u64 = 40_000_000u64
+const PAN_SAMPLE_CAP: u64 = 20u64
 
-/// Captures the current camera position with a timestamp while panning. Timestamps are
-/// host event times; 0 falls back to the monotonic performance clock (tests/untimestamped callers).
+// SPLINE_POSITION[i]: distance fraction at time fraction i/100; SPLINE_TIME[i]: time fraction
+// at distance fraction i/100. Generated from AOSP SplineOverScroller's static initializer.
+const FLING_SPLINE_POSITION: [f32; 101] = [
+    0.000022888, 0.028561000, 0.057051960, 0.085389175, 0.113495566,
+    0.141298816, 0.168771565, 0.195810929, 0.222396493, 0.248438403,
+    0.274002433, 0.298967659, 0.323332310, 0.347095549, 0.370224863,
+    0.392724782, 0.414569765, 0.435828805, 0.456419200, 0.476410240,
+    0.495756060, 0.514549315, 0.532720506, 0.550284624, 0.567327380,
+    0.583810806, 0.599747837, 0.615194023, 0.630116463, 0.644548416,
+    0.658519804, 0.672039747, 0.685099781, 0.697728097, 0.709950566,
+    0.721774936, 0.733178318, 0.744230747, 0.754908621, 0.765247047,
+    0.775225043, 0.784876764, 0.794205666, 0.803229868, 0.811942816,
+    0.820371330, 0.828518748, 0.836379409, 0.843976915, 0.851322889,
+    0.858411133, 0.865253508, 0.871852756, 0.878233433, 0.884389341,
+    0.890315711, 0.896046698, 0.901557565, 0.906873822, 0.911995351,
+    0.916932404, 0.921674907, 0.926242232, 0.930633307, 0.934847832,
+    0.938900828, 0.942790508, 0.946522176, 0.950094402, 0.953517735,
+    0.956789851, 0.959924340, 0.962912798, 0.965762258, 0.968481898,
+    0.971067607, 0.973523200, 0.975851476, 0.978059888, 0.980148554,
+    0.982114971, 0.983967781, 0.985708535, 0.987334788, 0.988854706,
+    0.990268946, 0.991577089, 0.992784083, 0.993891418, 0.994898736,
+    0.995811462, 0.996627450, 0.997352123, 0.997984886, 0.998528481,
+    0.998984396, 0.999353766, 0.999638736, 0.999840379, 0.999960303,
+    1.000000000,
+]
+const FLING_SPLINE_TIME: [f32; 101] = [
+    0.000002003, 0.003500889, 0.007003152, 0.010507310, 0.014013892,
+    0.017523412, 0.021044178, 0.024568852, 0.028097967, 0.031639703,
+    0.035194509, 0.038755141, 0.042337287, 0.045926210, 0.049529929,
+    0.053156346, 0.056798369, 0.060456429, 0.064138338, 0.067844465,
+    0.071567826, 0.075316183, 0.079097174, 0.082903832, 0.086736560,
+    0.090595692, 0.094488837, 0.098416269, 0.102385499, 0.106382474,
+    0.110421881, 0.114496790, 0.118614636, 0.122782849, 0.126987353,
+    0.131242707, 0.135549098, 0.139899641, 0.144308686, 0.148776442,
+    0.153295934, 0.157881513, 0.162519082, 0.167229906, 0.172007054,
+    0.176850468, 0.181767300, 0.186757445, 0.191834882, 0.196992502,
+    0.202230111, 0.207554549, 0.212972492, 0.218490690, 0.224108696,
+    0.229833022, 0.235656083, 0.241598278, 0.247658759, 0.253836751,
+    0.260147065, 0.266598403, 0.273177832, 0.279911578, 0.286811560,
+    0.293848276, 0.301074952, 0.308475107, 0.316060275, 0.323839813,
+    0.331824511, 0.340037555, 0.348487377, 0.357182205, 0.366129518,
+    0.375349224, 0.384886563, 0.394731909, 0.404901057, 0.415447056,
+    0.426381171, 0.437737942, 0.449557155, 0.461860597, 0.474729151,
+    0.488177419, 0.502310872, 0.517149925, 0.532821655, 0.549455285,
+    0.567129791, 0.586069465, 0.606443107, 0.628535807, 0.652774096,
+    0.679739356, 0.710244179, 0.745800734, 0.789245486, 0.848082006,
+    1.000000000,
+]
+
+/// `SplineOverScroller.getSplineFlingDistance(velocity)` in dp for dp/s velocity.
+pub fn fling_spline_distance(velocity: f32) -> f32 {
+    let av = std.f32.abs(velocity)
+    if !(av > 0.0) || !std.f32.is_finite(av) { return 0.0 }
+    let l = std.f32.ln(FLING_INFLEXION * av / (FLING_FRICTION * FLING_PHYSICAL_COEFF))
+    FLING_FRICTION * FLING_PHYSICAL_COEFF * std.f32.exp(FLING_DECELERATION_RATE / FLING_DECEL_MINUS_ONE * l)
+}
+
+/// `SplineOverScroller.getSplineFlingDuration(velocity)` in milliseconds for dp/s velocity.
+pub fn fling_spline_duration_ms(velocity: f32) -> f32 {
+    let av = std.f32.abs(velocity)
+    if !(av > 0.0) || !std.f32.is_finite(av) { return 0.0 }
+    let l = std.f32.ln(FLING_INFLEXION * av / (FLING_FRICTION * FLING_PHYSICAL_COEFF))
+    1000.0 * std.f32.exp(l / FLING_DECEL_MINUS_ONE)
+}
+
+/// Spline sample at `elapsed_ns` of `dur_ns`: `(distance_fraction, velocity_coefficient)` where
+/// the second value is d(distance_fraction)/d(time_fraction).
+fn fling_spline_sample(elapsed_ns: u64, dur_ns: u64) -> (f32, f32) {
+    if dur_ns == 0u64 || elapsed_ns >= dur_ns { return (1.0, 0.0) }
+    let t = elapsed_ns.to_f32() / dur_ns.to_f32()
+    let index = (100.0 * t).to_u64()
+    if index >= 100u64 { return (1.0, 0.0) }
+    let t_inf = index.to_f32() / 100.0
+    let t_sup = (index + 1u64).to_f32() / 100.0
+    let d_inf = FLING_SPLINE_POSITION[index]
+    let d_sup = FLING_SPLINE_POSITION[index + 1u64]
+    let velocity_coef = (d_sup - d_inf) / (t_sup - t_inf)
+    let distance_coef = d_inf + (t - t_inf) * velocity_coef
+    (distance_coef, velocity_coef)
+}
+
+@derive(Copy)
+struct FlingAxis {
+    dist: f32 = 0.0
+    dur_ns: u64 = 0u64
+}
+
+/// Plans one axis of a fling: total signed distance and duration, clamped to `[lo, hi]`.
+/// Mirrors `SplineOverScroller.fling` + `adjustDuration` for bounded scroll containers.
+fn plan_fling_axis(start: f32, velocity: f32, lo: f32, hi: f32) -> FlingAxis {
+    let av = std.f32.abs(velocity)
+    if !(av > 0.0001) || !std.f32.is_finite(velocity) { return FlingAxis {} }
+    let dist_mag = fling_spline_distance(velocity)
+    let dur_ms = fling_spline_duration_ms(velocity)
+    if !(dist_mag > 0.0) || !(dur_ms > 0.0) { return FlingAxis {} }
+    let sign = if velocity < 0.0 { -1.0 } else { 1.0 }
+    let old_final = start + sign * dist_mag
+    let new_final = std.num.clamp<f32>(old_final, lo, hi)
+    let old_dist = old_final - start
+    let new_dist = new_final - start
+    let adjusted_ms = dur_ms
+    if new_final != old_final && std.f32.abs(old_dist) > 0.0001 {
+        let x = std.num.clamp<f32>(std.f32.abs(new_dist / old_dist), 0.0, 1.0)
+        let index = (100.0 * x).to_u64()
+        if index < 100u64 {
+            let x_inf = index.to_f32() / 100.0
+            let x_sup = (index + 1u64).to_f32() / 100.0
+            let t_inf = FLING_SPLINE_TIME[index]
+            let t_sup = FLING_SPLINE_TIME[index + 1u64]
+            let time_coef = t_inf + (x - x_inf) / (x_sup - x_inf) * (t_sup - t_inf)
+            adjusted_ms = dur_ms * time_coef
+        }
+    }
+    if !(adjusted_ms > 0.0) || std.f32.abs(new_dist) < 0.0001 { return FlingAxis {} }
+    FlingAxis { dist: new_dist, dur_ns: (adjusted_ms * 1_000_000.0).to_u64() }
+}
+
+// --- Android VelocityTracker LSQ2 velocity estimation ------------------------
+
+/// Captures the current camera position with a timestamp while panning. Mirrors Android's
+/// accumulating LSQ2 tracker: duplicate timestamps replace the last sample, a gap over 40 ms
+/// clears history (pointer stopped / hold still), samples older than 100 ms are dropped and at
+/// most 20 samples are retained. Timestamps are host event times; 0 falls back to the monotonic
+/// performance clock (tests/untimestamped callers).
 fn pan_record(mut s: State, t_ns: u64) {
     if s.screen != SCREEN_EDITOR { return }
     let t = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
@@ -22,31 +159,95 @@ fn pan_record(mut s: State, t_ns: u64) {
     if n > 0u64 {
         let last = s.input.pan_samples[n - 1u64]
         if t < last.t_ns { return }
-        if t == last.t_ns {
+        if t - last.t_ns > FLING_STOP_GAP_NS {
+            s.input.pan_samples.clear()
+        } else if t == last.t_ns {
             s.input.pan_samples[n - 1u64] = PanSample { t_ns: t, x: s.view.pan_x, y: s.view.pan_y }
             return
         }
     }
     s.input.pan_samples.push(PanSample { t_ns: t, x: s.view.pan_x, y: s.view.pan_y })
-    if s.input.pan_samples.len() > PAN_SAMPLE_CAP {
+    while s.input.pan_samples.len() > PAN_SAMPLE_CAP {
         s.input.pan_samples = s.input.pan_samples.slice(1u64, s.input.pan_samples.len())
+    }
+    if s.input.pan_samples.len() > 1u64 {
+        let newest = s.input.pan_samples[s.input.pan_samples.len() - 1u64].t_ns
+        while s.input.pan_samples.len() > 1u64 && newest - s.input.pan_samples[0u64].t_ns > FLING_WINDOW_NS {
+            s.input.pan_samples = s.input.pan_samples.slice(1u64, s.input.pan_samples.len())
+        }
     }
 }
 
+fn pan_position(smp: PanSample, use_x: bool) -> f32 {
+    if use_x { smp.x } else { smp.y }
+}
+
+/// Android `LeastSquaresVelocityTrackerStrategy.solveUnweightedLeastSquaresDeg2` (or the linear
+/// fit for two samples): derivative of the fitted position polynomial at the newest sample.
+fn estimate_velocity_axis(samples: [PanSample], use_x: bool) -> Option<f32> {
+    let count = samples.len()
+    if count < 2u64 { return .None }
+    let newest = samples[count - 1u64]
+    if count == 2u64 {
+        let dt_ns = newest.t_ns - samples[0u64].t_ns
+        if dt_ns <= 0u64 { return .None }
+        let dy = pan_position(newest, use_x) - pan_position(samples[0u64], use_x)
+        return .Some(dy / (dt_ns.to_f32() / 1_000_000_000.0))
+    }
+    let sxi: f32 = 0.0
+    let sxiyi: f32 = 0.0
+    let syi: f32 = 0.0
+    let sxi2: f32 = 0.0
+    let sxi3: f32 = 0.0
+    let sxi2yi: f32 = 0.0
+    let sxi4: f32 = 0.0
+    for i in 0..count {
+        let smp = samples[i]
+        let age = newest.t_ns - smp.t_ns
+        let xi = -age.to_f32() * 1.0e-9
+        let yi = pan_position(smp, use_x)
+        let xi2 = xi * xi
+        let xi3 = xi2 * xi
+        let xi4 = xi3 * xi
+        sxi += xi
+        sxi2 += xi2
+        sxiyi += xi * yi
+        sxi2yi += xi2 * yi
+        syi += yi
+        sxi3 += xi3
+        sxi4 += xi4
+    }
+    let cf = count.to_f32()
+    let sxx = sxi2 - sxi * sxi / cf
+    let sxy = sxiyi - sxi * syi / cf
+    let sxx2 = sxi3 - sxi * sxi2 / cf
+    let sx2y = sxi2yi - sxi2 * syi / cf
+    let sx2x2 = sxi4 - sxi2 * sxi2 / cf
+    let denominator = sxx * sx2x2 - sxx2 * sxx2
+    if denominator == 0.0 || !std.f32.is_finite(denominator) { return .None }
+    let v = (sxy * sx2x2 - sx2y * sxx2) / denominator
+    if !std.f32.is_finite(v) { return .None }
+    .Some(v)
+}
+
+// --- Fling lifecycle ---------------------------------------------------------
+
 /// Stops any active fling without touching `pan_gesture_active` (callers manage gesture
 /// flags depending on whether a new touch/pinch is taking over).
-fn cancel_fling_only(mut s: State) {
+fn clear_fling_motion(mut s: State) {
     s.input.fling_active = false
     s.input.fling_vx = 0.0
     s.input.fling_vy = 0.0
+    s.input.fling_dist_x = 0.0
+    s.input.fling_dist_y = 0.0
+    s.input.fling_dur_x_ns = 0u64
+    s.input.fling_dur_y_ns = 0u64
 }
 
 /// A new touch always kills inertia and its recorded samples.
 fn stop_fling_for_touch(mut s: State) {
     if s.input.fling_active {
-        s.input.fling_active = false
-        s.input.fling_vx = 0.0
-        s.input.fling_vy = 0.0
+        clear_fling_motion(mut s)
         s.input.pan_gesture_active = false
     }
     s.input.pan_samples.clear()
@@ -55,18 +256,16 @@ fn stop_fling_for_touch(mut s: State) {
 /// Finishes an inertia run: clears the active-pan flags and lets continuous layouts settle on
 /// the page nearest the viewport centre (hosts then refresh the crisp PDF/tiles).
 fn finish_fling(mut s: State) {
-    s.input.fling_active = false
-    s.input.fling_vx = 0.0
-    s.input.fling_vy = 0.0
+    clear_fling_motion(mut s)
     s.input.pan_gesture_active = false
     s.input.pan_samples.clear()
     sync_active_page(mut s)
 }
 
-/// Estimates release velocity from the recent camera-position samples (weighted secant
-/// estimate over the last 100 ms, newest samples weighted highest) and starts a fling when
-/// it exceeds the threshold. Adds a final release-position sample so holding still before
-/// lifting naturally decays the velocity to zero. Returns true when a fling started.
+/// Estimates release velocity with Android's LSQ2 tracker and starts a SplineOverScroller-style
+/// fling when it exceeds the native 50 dp/s minimum. Adds a final release-position sample so
+/// holding still before lifting (40 ms stop gap) cancels the fling exactly like Android.
+/// Returns true when a fling actually moves.
 pub fn start_fling_from_samples(mut s: State, t_release: u64) -> bool {
     if s.screen != SCREEN_EDITOR || s.view.reduce_motion {
         s.input.pan_samples.clear()
@@ -76,80 +275,84 @@ pub fn start_fling_from_samples(mut s: State, t_release: u64) -> bool {
     pan_record(mut s, now)
     let n = s.input.pan_samples.len()
     if n < 2u64 { return false }
-    let last = s.input.pan_samples[n - 1u64]
-    let den: f32 = 0.0
-    let nx: f32 = 0.0
-    let ny: f32 = 0.0
-    let oldest_t: u64 = last.t_ns
-    let i = n - 1u64
-    while i > 0u64 {
-        i -= 1u64
-        let smp = s.input.pan_samples[i]
-        if last.t_ns <= smp.t_ns { continue }
-        let age = last.t_ns - smp.t_ns
-        if age > FLING_WINDOW_NS { break }
-        let w = 1.0 - age.to_f32() / FLING_WINDOW_NS.to_f32()
-        if w <= 0.001 { continue }
-        let dt_s = age.to_f32() / 1_000_000_000.0
-        nx += w * (last.x - smp.x)
-        ny += w * (last.y - smp.y)
-        den += w * dt_s
-        oldest_t = smp.t_ns
-    }
-    if den <= 0.0001 || last.t_ns - oldest_t < FLING_MIN_SPAN_NS { return false }
-    let vx = std.num.clamp<f32>(nx / den, -FLING_MAX_SPEED, FLING_MAX_SPEED)
-    let vy = std.num.clamp<f32>(ny / den, -FLING_MAX_SPEED, FLING_MAX_SPEED)
+    let .Some(raw_vx) = estimate_velocity_axis(s.input.pan_samples.view_of(), true) else { return false }
+    let .Some(raw_vy) = estimate_velocity_axis(s.input.pan_samples.view_of(), false) else { return false }
+    let vx = std.num.clamp<f32>(raw_vx, -FLING_MAX_SPEED, FLING_MAX_SPEED)
+    let vy = std.num.clamp<f32>(raw_vy, -FLING_MAX_SPEED, FLING_MAX_SPEED)
     let speed = std.f32.sqrt(vx * vx + vy * vy)
     if speed < FLING_MIN_SPEED { return false }
+    let (x_min, x_max, y_min, y_max) = pan_bounds(s, canvas_area_w(s), canvas_area_h(s))
+    let ax = plan_fling_axis(s.view.pan_x, vx, x_min, x_max)
+    let ay = plan_fling_axis(s.view.pan_y, vy, y_min, y_max)
+    if ax.dur_ns == 0u64 && ay.dur_ns == 0u64 { return false }
     s.input.fling_active = true
-    s.input.fling_vx = vx
-    s.input.fling_vy = vy
-    s.input.fling_last_ns = last.t_ns
+    s.input.fling_start_ns = s.input.pan_samples[n - 1u64].t_ns
+    s.input.fling_start_x = s.view.pan_x
+    s.input.fling_start_y = s.view.pan_y
+    s.input.fling_dist_x = ax.dist
+    s.input.fling_dist_y = ay.dist
+    s.input.fling_dur_x_ns = ax.dur_ns
+    s.input.fling_dur_y_ns = ay.dur_ns
+    s.input.fling_vx = if ax.dur_ns > 0u64 { vx } else { 0.0 }
+    s.input.fling_vy = if ay.dur_ns > 0u64 { vy } else { 0.0 }
     s.input.pan_gesture_active = true
     s.input.zoom_gesture_active = false
     true
 }
 
-/// One inertia integration step: exact exponential decay over `dt`, clamped to the current
-/// layout bounds (hitting an edge zeroes that axis). Called once per frame by the host tick
-/// (Android) or by the self-perpetuating Cmds.after timer (Linux/tests).
+/// One frame of the fling spline. Position is evaluated from the release start position and
+/// absolute elapsed time, so dropped/delayed frames do not change the fling trajectory.
+/// Clamped axes stop at the layout edge; when both axes finish the camera settles on the
+/// nearest page. Called by Android's EV_TICK, Linux's Cmds.after timer, and tests.
 pub fn fling_tick(mut s: State, now_ns: u64) {
     s.input.fling_tick_pending = false
     if !s.input.fling_active { return }
     if s.screen != SCREEN_EDITOR {
-        s.input.fling_active = false
-        s.input.fling_vx = 0.0
-        s.input.fling_vy = 0.0
+        clear_fling_motion(mut s)
         s.input.pan_gesture_active = false
         return
     }
     let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
-    if now <= s.input.fling_last_ns {
-        s.input.fling_last_ns = now
-        return
+    if now <= s.input.fling_start_ns { return }
+    let elapsed = now - s.input.fling_start_ns
+    let want_x = s.view.pan_x
+    let want_y = s.view.pan_y
+    if s.input.fling_dur_x_ns > 0u64 {
+        let (df, vf) = fling_spline_sample(elapsed, s.input.fling_dur_x_ns)
+        if elapsed >= s.input.fling_dur_x_ns {
+            want_x = s.input.fling_start_x + s.input.fling_dist_x
+            s.input.fling_dur_x_ns = 0u64
+            s.input.fling_vx = 0.0
+        } else {
+            want_x = s.input.fling_start_x + df * s.input.fling_dist_x
+            let dur_s = s.input.fling_dur_x_ns.to_f32() / 1_000_000_000.0
+            s.input.fling_vx = vf * s.input.fling_dist_x / dur_s
+        }
     }
-    let gap = now - s.input.fling_last_ns
-    if gap > FLING_MAX_GAP_NS {
-        finish_fling(mut s)
-        return
+    if s.input.fling_dur_y_ns > 0u64 {
+        let (df, vf) = fling_spline_sample(elapsed, s.input.fling_dur_y_ns)
+        if elapsed >= s.input.fling_dur_y_ns {
+            want_y = s.input.fling_start_y + s.input.fling_dist_y
+            s.input.fling_dur_y_ns = 0u64
+            s.input.fling_vy = 0.0
+        } else {
+            want_y = s.input.fling_start_y + df * s.input.fling_dist_y
+            let dur_s = s.input.fling_dur_y_ns.to_f32() / 1_000_000_000.0
+            s.input.fling_vy = vf * s.input.fling_dist_y / dur_s
+        }
     }
-    let dt = gap.to_f32() / 1_000_000_000.0
-    s.input.fling_last_ns = now
-    let f = std.f32.exp(-FLING_DECAY * dt)
-    let k = 1.0 - f
-    let sx = s.input.fling_vx * k / FLING_DECAY
-    let sy = s.input.fling_vy * k / FLING_DECAY
-    let want_x = s.view.pan_x + sx
-    let want_y = s.view.pan_y + sy
     s.view.pan_x = want_x
     s.view.pan_y = want_y
     clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
-    if std.f32.abs(s.view.pan_x - want_x) > 0.01 { s.input.fling_vx = 0.0 }
-    if std.f32.abs(s.view.pan_y - want_y) > 0.01 { s.input.fling_vy = 0.0 }
-    s.input.fling_vx *= f
-    s.input.fling_vy *= f
-    let speed = std.f32.sqrt(s.input.fling_vx * s.input.fling_vx + s.input.fling_vy * s.input.fling_vy)
-    if speed < FLING_STOP_SPEED || (s.input.fling_vx == 0.0 && s.input.fling_vy == 0.0) {
+    if std.f32.abs(s.view.pan_x - want_x) > 0.01 {
+        s.input.fling_dur_x_ns = 0u64
+        s.input.fling_vx = 0.0
+    }
+    if std.f32.abs(s.view.pan_y - want_y) > 0.01 {
+        s.input.fling_dur_y_ns = 0u64
+        s.input.fling_vy = 0.0
+    }
+    if s.input.fling_dur_x_ns == 0u64 && s.input.fling_dur_y_ns == 0u64 {
         finish_fling(mut s)
     }
 }

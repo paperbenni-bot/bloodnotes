@@ -33,8 +33,11 @@
    non-active visible pages from cached 800 px PDF thumbnails and 512 px ink previews (LRU
    bounded) so pages remain readable while scrolling; the active page gets the crisp viewport
    texture and full-resolution tiles.
-   Tap the share icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the
-   original text and links are kept and every stroke is added as real PDF paths.
+   Adding a page with **+** in a PDF notebook appends a ruled paper page after the PDF pages
+   (PDF pages keep their exact PDF page indices); write on it like any paper page. Tap the share
+   icon in the toolbar to export `<name>-annotated.pdf` into the same folder: the original text
+   and links are kept, every stroke is added as real PDF paths, and added paper pages become new
+   PDF pages with their ink.
 5. **Sync.** On Linux point `--folder` (or `~/Bloodnotes` through a symlink) at the same
    Syncthing folder you picked on Android. Opening the library on Android reloads the folder from
    disk, so changes synced from your desktop appear there.
@@ -81,12 +84,17 @@ notebooks.
   crisp. The per-page spatial index persists across zoom changes and is updated incrementally by
   new strokes; opaque pen-core triangles overwrite pixels directly; Android runs tile
   preparation once per frame instead of once per historical pointer sample.
-- **Kinetic fling.** Recent camera positions are timestamped while panning; on release a
-  weighted secant estimate over the last 100 ms gives velocity (a final release-position sample
-  makes holding still decay to zero). Exact exponential decay (`k = 4.2/s`, 110–6000 dp/s clamp,
-  stops below 18 dp/s) integrates per frame, zeroes an axis when it hits a page/strip edge, and
-  respects `reduce_motion`. It runs in pure Blood on both platforms, cancels on touch/pinch/
-  navigation, and settles on the nearest page for continuous layouts.
+- **Kinetic fling.** A pure-Blood implementation matching Android's native scrolling: release
+  velocity comes from Android's LSQ2 velocity tracker (unweighted quadratic fit over a 100 ms
+  horizon, 20 samples, 40 ms stop-gap clearing, 50 dp/s minimum, 8000 dp/s maximum) and position
+  follows `SplineOverScroller`'s cubic deceleration spline (`friction 0.015`, `INFLEXION 0.35`,
+  `DECELERATION_RATE = ln(0.78)/ln(0.9)`) with `SPLINE_TIME` edge-duration clamping. It respects
+  `reduce_motion`, cancels on touch/pinch/navigation, and settles on the nearest page for
+  continuous layouts.
+- **Background PDF rendering.** PDFium viewport renders, full-page low-res gesture sheets and
+  continuous-page PDF thumbnails run on a dedicated worker thread in the `bnpdf` C shim (all
+  PDFium calls share a global mutex); the UI thread only submits requests, polls results and
+  uploads finished textures.
 - **Input on Android.** The patched host forwards every historical (coalesced) stylus sample in
   time order with its pressure. Capture distance adapts to zoom and pressure gets a
   distance-adaptive low-pass filter.
@@ -102,9 +110,9 @@ notebooks.
 - **Limits:** in-app highlighter compositing is translucent source-over (no multiply blend mode
   in `pkg/ui`; PDF export uses Multiply), tessellation runs on CPU into one GPU batch,
   preview/non-active pages are intentionally lower resolution until they settle/become active,
-  the full tile cache is per open page, fling currently uses a fixed exponential friction rather
-  than per-device tuning, and a pinch-zoom-out in single-page layout can show un-cached ink
-  margins until settle (PDFs show the low-res full-page sheet underneath).
+  the full tile cache is per open page, ink preview/tile rasterization still runs on the UI
+  thread (budgeted), and a pinch-zoom-out in single-page layout can show un-cached ink margins
+  until settle (PDFs show the low-res full-page sheet underneath).
 
 ## Agent control (Linux)
 

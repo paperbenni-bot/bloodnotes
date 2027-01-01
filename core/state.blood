@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.7.0"
+pub const APP_VERSION: str = "0.8.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 
 pub const SCREEN_HOME: u64 = 0u64
@@ -145,9 +145,17 @@ pub struct InputState {
     /// Recent camera positions while a pan gesture is active (up to 16 samples).
     pub pan_samples: Vec<PanSample> = []
     pub fling_active: bool = false
+    /// Current fling velocity in logical points per second (updated along the spline).
     pub fling_vx: f32 = 0.0
     pub fling_vy: f32 = 0.0
-    pub fling_last_ns: u64 = 0u64
+    pub fling_start_ns: u64 = 0u64
+    pub fling_start_x: f32 = 0.0
+    pub fling_start_y: f32 = 0.0
+    pub fling_dist_x: f32 = 0.0
+    pub fling_dist_y: f32 = 0.0
+    /// Per-axis spline durations; 0 marks an axis that is at rest or hit its layout edge.
+    pub fling_dur_x_ns: u64 = 0u64
+    pub fling_dur_y_ns: u64 = 0u64
     /// True while a Cmds.after(FlingTick) timer is armed; prevents duplicate tick chains.
     pub fling_tick_pending: bool = false
     /// Android drives fling directly from EV_TICK (one per frame); Linux uses Cmds.after timers.
@@ -162,41 +170,58 @@ pub struct HistoryState {
     pub redo: Vec<Page> = []
 }
 
-/// Uploaded PDF textures, PDFium handles and continuous-layout page previews.
+/// Camera/identity signature of a rendered PDF viewport texture.
+@derive(Copy)
+pub struct PdfCamera {
+    pub id: u64 = 0u64
+    pub page: u64 = 0u64
+    pub zoom: f32 = -1.0
+    pub pan_x: f32 = 0.0
+    pub pan_y: f32 = 0.0
+    pub aw: f32 = 0.0
+    pub ah: f32 = 0.0
+    pub dpr: f32 = 0.0
+    pub layout: u8 = 255u8
+}
+
+/// One in-flight background PDF thumbnail request.
+@derive(Copy)
+pub struct PdfThumbPending {
+    pub page_ix: u64 = 0u64
+    pub req: u64 = 0u64
+}
+
+/// Uploaded PDF textures, background render requests and continuous-layout page previews.
 pub struct PdfState {
     /// Uploaded viewport texture and the camera it was rendered for.
     pub image: u32 = 0u32
-    pub sig_id: u64 = 0u64
-    pub sig_page: u64 = 0u64
-    pub sig_zoom: f32 = -1.0
-    pub sig_pan_x: f32 = 0.0
-    pub sig_pan_y: f32 = 0.0
-    pub sig_aw: f32 = 0.0
-    pub sig_ah: f32 = 0.0
-    pub sig_dpr: f32 = 0.0
-    pub sig_layout: u8 = 255u8
+    pub sig: PdfCamera = PdfCamera {}
     /// Camera geometry the cached PDF texture was rendered for (for live zoom transforms).
     pub g0_scale: f32 = 0.0
     pub g0_x: f32 = 0.0
     pub g0_y: f32 = 0.0
-    /// Host-managed cached PDFium handles for the open PDF notebook/page.
-    pub doc: u64 = 0u64
+    /// Background PDF worker document generation (0 = none) and the notebook/PDF it belongs to.
+    pub worker_gen: u64 = 0u64
     pub doc_file: str = ""
     pub doc_id: u64 = 0u64
-    /// PDFium keeps pointers into the load buffer; keep the bytes alive while `doc` is.
-    pub bytes: Vec<u8> = []
-    pub page: u64 = 0u64
-    pub page_ix: u64 = 0u64
+    /// In-flight background viewport render request and the camera it targets.
+    pub view_req: u64 = 0u64
+    pub view_cam: PdfCamera = PdfCamera {}
     /// Low-resolution full-page texture used underneath the transformed viewport texture
     /// during pan/zoom gestures, so margins exposed by a long gesture are never blank.
     pub lo_image: u32 = 0u32
     pub lo_id: u64 = 0u64
     pub lo_page: u64 = 0u64
+    pub lo_req: u64 = 0u64
+    pub lo_req_id: u64 = 0u64
+    pub lo_req_page: u64 = 0u64
     /// Cached previews of visible non-active PDF pages in continuous layout.
     pub thumbs: Vec<PdfThumb> = []
     pub thumbs_nb: u64 = 0u64
     pub thumbs_file: str = ""
     pub thumbs_tick: u64 = 0u64
+    /// In-flight background PDF thumbnail requests.
+    pub thumb_reqs: Vec<PdfThumbPending> = []
 }
 
 /// Dry-ink runtime: revisions, incremental append metadata, tile grid and ink previews.
@@ -336,6 +361,13 @@ pub fn State.pdf_active(s: State) -> bool {
     nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64
 }
 
+/// True when the open notebook's active page is backed by a PDF page (added paper pages in a
+/// PDF notebook are not).
+pub fn State.pdf_page_active(s: State) -> bool {
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    page_has_pdf(s.doc.notebooks[ni], pi)
+}
+
 /// `(notebook index, page index)` for the open notebook with a valid page.
 pub fn State.page_slot(s: State) -> Option<(u64, u64)> {
     let .Some(ni) = s.open_index() else { return .None }
@@ -369,9 +401,19 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     reset_view(mut s)
     reset_history(mut s)
     invalidate_ink_cache(mut s)
-    s.pdf.sig_zoom = -1.0
-    s.pdf.sig_dpr = 0.0
-    s.pdf.sig_layout = 255u8
+    s.pdf.sig = PdfCamera {}
+    s.pdf.g0_scale = 0.0
+    s.pdf.g0_x = 0.0
+    s.pdf.g0_y = 0.0
+    s.pdf.worker_gen = 0u64
+    s.pdf.doc_file = ""
+    s.pdf.doc_id = 0u64
+    s.pdf.view_req = 0u64
+    s.pdf.view_cam = PdfCamera {}
+    s.pdf.lo_req = 0u64
+    s.pdf.lo_req_id = 0u64
+    s.pdf.lo_req_page = 0u64
+    s.pdf.thumb_reqs.clear()
 }
 
 /// Host reports the device scale used to render physical-pixel-exact PDF views.
@@ -379,7 +421,7 @@ pub fn set_display_scale(mut s: State, scale: f32) {
     let sc = std.num.clamp<f32>(scale, 0.5, 5.0)
     if sc != s.view.display_scale {
         s.view.display_scale = sc
-        s.pdf.sig_dpr = 0.0
+        s.pdf.sig.dpr = 0.0
     }
 }
 

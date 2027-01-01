@@ -254,6 +254,44 @@ test "PDF notebooks come from folder PDFs and export beside their .bnote" {
     assert entries.len() == 2u64 && entries[0].pdf && !entries[1].pdf
 }
 
+test "PDF notebooks append ruled paper pages without disturbing PDF page mapping" {
+    let s = State.new()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    let id = add_pdf_notebook(mut s.doc, "paper.pdf", 2u32, 612.0, 792.0, false, 100u64)
+    open_notebook(mut s, id)
+    assert s.view.page_layout == PAGE_LAYOUT_VERTICAL
+    assert s.pdf_page_active()
+    // Adding a page while viewing PDF page 0 appends after all PDF pages, not in the middle.
+    fire(mut s, Msg.AddPage)
+    let nb = s.doc.notebooks[0]
+    assert nb.pages.len() == 3u64
+    assert nb.pdf_pages == 2u32
+    assert page_has_pdf(nb, 0u64) && page_has_pdf(nb, 1u64) && !page_has_pdf(nb, 2u64)
+    assert nb.pages[2u64].template == TEMPLATE_RULED
+    assert page_template(nb, nb.pages[2u64]) == TEMPLATE_RULED
+    assert s.page_ix == 2u64
+    assert !s.pdf_page_active()
+    // Ink on the added paper page is stored and saved in that page's archive entry.
+    fire(mut s, Msg.Press { mode: GESTURE_DRAW, x: 100.0, y: 100.0, p: 0.5 })
+    fire(mut s, Msg.Move { x: 180.0, y: 140.0, p: 0.7 })
+    fire(mut s, Msg.Release)
+    let archive = notebook_to_archive(s.doc.notebooks[0].clone()) ?? return
+    assert archive.len() > 0u64
+    let meta = notebook_from_bnote(archive.view_of(), false) ?? return
+    assert meta.pages.len() == 3u64 && meta.pdf_pages == 2u32
+    assert !meta.pages[2u64].loaded
+    assert meta.pages[2u64].template == TEMPLATE_RULED
+    let p2 = page_from_archive(archive.view_of(), 2u64) ?? return
+    assert p2.loaded && p2.template == TEMPLATE_RULED && p2.strokes.len() == 1u64
+    // Paper notebooks still insert after the current page and inherit the notebook template.
+    let s2 = new_editor()
+    fire(mut s2, Msg.AddPage)
+    let nb2 = s2.doc.notebooks[0]
+    assert nb2.pages[1u64].template == PAGE_TEMPLATE_INHERIT
+    assert page_template(nb2, nb2.pages[1u64]) == TEMPLATE_RULED
+}
+
 test "import and export requests are one-shot host flags" {
     let s = new_editor()
     fire(mut s, Msg.ImportPdf)
@@ -303,10 +341,10 @@ test "two-finger gestures zoom around the centre and pan within bounds" {
 test "display scale changes invalidate the PDF render signature" {
     let s = new_editor()
     s.view.display_scale = 2.0
-    s.pdf.sig_dpr = 2.0
+    s.pdf.sig.dpr = 2.0
     set_display_scale(mut s, 2.75)
     assert s.view.display_scale == 2.75
-    assert s.pdf.sig_dpr == 0.0
+    assert s.pdf.sig.dpr == 0.0
     set_display_scale(mut s, 99.0)
     assert s.view.display_scale == 5.0
 }
@@ -323,7 +361,7 @@ test "page number and zoom label data stay consistent" {
 test "gesture end clamps pan and clears gesture flags for PDF refresh" {
     let s = new_editor()
     s.view.zoom = 2.0
-    s.pdf.sig_zoom = 2.0
+    s.pdf.sig.zoom = 2.0
     s.input.zoom_gesture_active = true
     gesture_pan_at(mut s, 5000.0, 5000.0)
     end_gesture_at(mut s)
@@ -653,6 +691,50 @@ test "pure-Blood fling starts from a fast pan, decays, and stops at the edge" {
     // camera never leaves its clamped range
     let vx0 = s.input.fling_vx
     assert vx0 == 0.0 && s.input.pan_samples.len() == 0u64
+}
+
+test "fling uses Android OverScroller spline distances and durations" {
+    // Values from AOSP SplineOverScroller: friction 0.015, physicalCoeff 51890.2,
+    // deceleration ln(0.78)/ln(0.9), inflexion 0.35, dp coordinates.
+    let d1k = fling_spline_distance(1000.0)
+    assert d1k > 190.0 && d1k < 198.0
+    let d3k = fling_spline_distance(3000.0)
+    assert d3k > 1280.0 && d3k < 1340.0
+    let dmax = fling_spline_distance(8000.0)
+    assert dmax > 7000.0 && dmax < 7350.0
+    let t1k = fling_spline_duration_ms(1000.0)
+    assert t1k > 545.0 && t1k < 565.0
+    let tmax = fling_spline_duration_ms(8000.0)
+    assert tmax > 2500.0 && tmax < 2640.0
+}
+
+test "release velocity matches Android LSQ2 and clamps at 8000 dp/s" {
+    let s = new_editor()
+    s.view.zoom = 8.0
+    fire(mut s, Msg.Press { mode: GESTURE_PAN, x: 300.0, y: 500.0, p: 0.55, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 275.0, y: 500.0, p: 0.55, t_ns: 1_010_000_000u64 })
+    fire(mut s, Msg.Move { x: 250.0, y: 500.0, p: 0.55, t_ns: 1_020_000_000u64 })
+    fire(mut s, Msg.Move { x: 225.0, y: 500.0, p: 0.55, t_ns: 1_030_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_030_000_000u64 })
+    assert s.input.fling_active
+    assert s.input.fling_vx < -2400.0 && s.input.fling_vx > -2600.0
+    // Reset and flick at 10,000 dp/s: VelocityTracker clamps to max fling velocity 8000 dp/s.
+    let s2 = new_editor()
+    s2.view.zoom = 8.0
+    fire(mut s2, Msg.Press { mode: GESTURE_PAN, x: 400.0, y: 500.0, p: 0.55, t_ns: 2_000_000_000u64 })
+    fire(mut s2, Msg.Move { x: 300.0, y: 500.0, p: 0.55, t_ns: 2_010_000_000u64 })
+    fire(mut s2, Msg.Move { x: 200.0, y: 500.0, p: 0.55, t_ns: 2_020_000_000u64 })
+    fire(mut s2, Msg.Move { x: 100.0, y: 500.0, p: 0.55, t_ns: 2_030_000_000u64 })
+    fire(mut s2, Msg.ReleaseAt { t_ns: 2_030_000_000u64 })
+    assert s2.input.fling_active
+    assert s2.input.fling_vx < -7900.0 && s2.input.fling_vx >= -8000.0
+    // A 40 ms pointer stop clears velocity history, matching Android's tracker.
+    let s3 = new_editor()
+    s3.view.zoom = 8.0
+    fire(mut s3, Msg.Press { mode: GESTURE_PAN, x: 300.0, y: 500.0, p: 0.55, t_ns: 3_000_000_000u64 })
+    fire(mut s3, Msg.Move { x: 200.0, y: 500.0, p: 0.55, t_ns: 3_010_000_000u64 })
+    fire(mut s3, Msg.ReleaseAt { t_ns: 3_051_000_000u64 })
+    assert !s3.input.fling_active
 }
 
 test "a hold before lifting and slow drags do not fling; reduce_motion disables inertia" {

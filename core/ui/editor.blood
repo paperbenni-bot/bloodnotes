@@ -212,7 +212,8 @@ fn ink_stamp(s: State, nb: Notebook, pi: u64, g: PageGeom, area_w: f32, area_h: 
     let h = s.content_rev * 0x9E3779B97F4A7C15u64
     h ^= nb.id * 0xBF58476D1CE4E5B9u64
     h ^= pi * 0x94D049BB133111EBu64
-    h ^= nb.template.to_u64() * 0x2545F4914F6CDD1Du64
+    let tpl = if pi < nb.pages.len() { page_template(nb, nb.pages[pi]) } else { nb.template }
+    h ^= tpl.to_u64() * 0x2545F4914F6CDD1Du64
     h ^= std.num.clamp<f32>(g.x * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x9E3779B97F4A7C15u64
     h ^= std.num.clamp<f32>(g.y * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0xC2B2AE3D27D4EB4Fu64
     h ^= (g.scale * 1000000.0).to_u64() * 0x165667B19E3779F9u64
@@ -241,7 +242,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
     let page_ni: u64 = 0u64
     let page_pi: u64 = 0u64
     let stamp: u64 = 0u64
-    let pdf_on = s.pdf_active()
+    let pdf_on = s.pdf_page_active()
     let continuous = is_continuous_layout(s)
     let vlo = page_pi
     let vhi = page_pi
@@ -292,14 +293,18 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             // page in the continuous strip. Each page is memoized separately by index.
             if has_page {
                 let nb0 = s.doc.notebooks[page_ni]
-                if nb0.pdf_pages == 0u32 {
-                    let pi = vlo
-                    while pi <= vhi {
-                        let pg = if continuous { continuous_page_geom(s, pi, area_w, area_h) } else { g }
+                let total_pages = nb0.pages.len()
+                let pi = vlo
+                while pi <= vhi {
+                    let pg = if continuous { continuous_page_geom(s, pi, area_w, area_h) } else { g }
+                    if !page_has_pdf(nb0, pi) {
+                        // Paper page: every page of a paper notebook, plus ruled paper pages
+                        // appended after the PDF pages of a PDF notebook.
+                        let tpl = if pi < total_pages { page_template(nb0, nb0.pages[pi]) } else { nb0.template }
                         let pstamp = ink_stamp(s, nb0, pi, pg, area_w, area_h, false)
                         if v.begin_memo("paper_$pi", pstamp) is .Some(memo_g) {
                             let tsegs: Vec<Seg> = []
-                            template_segs(mut tsegs, nb0.template, pg, 1.0, nb0.page_w, nb0.page_h)
+                            template_segs(mut tsegs, tpl, pg, 1.0, nb0.page_w, nb0.page_h)
                             let tpl_n = tsegs.len()
                             let tpl_chunks = std.num.max<u64>(1u64, (tpl_n + MAX_SEG - 1u64) / MAX_SEG)
                             v.col("paper_page_$pi", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
@@ -313,22 +318,15 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                             }
                             v.end_memo(move memo_g)
                         }
-                        pi += 1u64
-                    }
-                } else if continuous {
-                    let pi = vlo
-                    while pi <= vhi {
-                        if pi != page_pi {
-                            let raw = pdf_thumb_image(s, pi)
-                            if raw != 0u32 {
-                                let pg = continuous_page_geom(s, pi, area_w, area_h)
-                                page_box(mut v, "pdf_thumb_$pi", pg, area_w, area_h) { mut v =>
-                                    v.image("img", ui.Size { w: pg.w, h: pg.h }, ui.ImageId { raw })
-                                }
+                    } else if continuous && pi != page_pi {
+                        let raw = pdf_thumb_image(s, pi)
+                        if raw != 0u32 {
+                            page_box(mut v, "pdf_thumb_$pi", pg, area_w, area_h) { mut v =>
+                                v.image("img", ui.Size { w: pg.w, h: pg.h }, ui.ImageId { raw })
                             }
                         }
-                        pi += 1u64
                     }
+                    pi += 1u64
                 }
             }
             // Full-page low-resolution PDF sheet under the transformed viewport texture:

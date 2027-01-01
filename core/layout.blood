@@ -84,10 +84,11 @@ pub fn page_geom(s: State, area_w: f32, area_h: f32) -> PageGeom {
     }
 }
 
-/// Clamps pan for the current zoom/layout so the paper can be explored edge to edge (or the
-/// whole page strip scrolled from first page top to last page bottom) without getting lost.
-/// `area_w` is the full viewport width; `area_h` is the available height between editor bars.
-pub fn clamp_pan(mut s: State, area_w: f32, area_h: f32) {
+/// Allowed pan range `(min_x, max_x, min_y, max_y)` for the current zoom/layout so the paper
+/// can be explored edge to edge (or the whole page strip scrolled from first page top to last
+/// page bottom) without getting lost. `area_w` is the full viewport width; `area_h` is the
+/// available height between editor bars.
+pub fn pan_bounds(s: State, area_w: f32, area_h: f32) -> (f32, f32, f32, f32) {
     let aw = std.num.max<f32>(1.0, area_w)
     let ah = std.num.max<f32>(1.0, area_h)
     let (pw, ph) = s.page_size()
@@ -100,24 +101,28 @@ pub fn clamp_pan(mut s: State, area_w: f32, area_h: f32) {
         let gap = PAGE_GAP * scale
         let n = layout_page_count(s)
         let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
-        s.view.pan_x = std.num.clamp<f32>(s.view.pan_x, -lim_x, lim_x)
         let content_h = n.to_f32() * h + (n - 1u64).to_f32() * gap
         let y_min = std.num.min<f32>(0.0, (ah - PAGE_MARGIN * 2.0) - content_h)
-        s.view.pan_y = std.num.clamp<f32>(s.view.pan_y, y_min, 0.0)
+        (-lim_x, lim_x, y_min, 0.0)
     } else if s.view.page_layout == PAGE_LAYOUT_HORIZONTAL {
         let gap = PAGE_GAP * scale
         let n = layout_page_count(s)
         let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
-        s.view.pan_y = std.num.clamp<f32>(s.view.pan_y, -lim_y, lim_y)
         let content_w = n.to_f32() * w + (n - 1u64).to_f32() * gap
         let x_min = std.num.min<f32>(0.0, (aw - PAGE_MARGIN * 2.0) - content_w)
-        s.view.pan_x = std.num.clamp<f32>(s.view.pan_x, x_min, 0.0)
+        (x_min, 0.0, -lim_y, lim_y)
     } else {
         let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
         let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
-        s.view.pan_x = std.num.clamp<f32>(s.view.pan_x, -lim_x, lim_x)
-        s.view.pan_y = std.num.clamp<f32>(s.view.pan_y, -lim_y, lim_y)
+        (-lim_x, lim_x, -lim_y, lim_y)
     }
+}
+
+/// Clamps pan into `pan_bounds` for the current camera/layout.
+pub fn clamp_pan(mut s: State, area_w: f32, area_h: f32) {
+    let (x_min, x_max, y_min, y_max) = pan_bounds(s, area_w, area_h)
+    s.view.pan_x = std.num.clamp<f32>(s.view.pan_x, x_min, x_max)
+    s.view.pan_y = std.num.clamp<f32>(s.view.pan_y, y_min, y_max)
 }
 
 /// Scroll position that puts page `target` at the top/left margin in a continuous layout.

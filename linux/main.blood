@@ -115,6 +115,7 @@ fn load_folder(mut s: bn.State, dir: str, embed_new: bool) needs { std.sys.Fs, b
         }
     }
     d.last_open = last
+    bnhost.cancel_pdf_work(mut s)
     bn.reset_after_folder_load(mut s, move d, dir)
 }
 
@@ -137,14 +138,16 @@ fn save_notebook(mut s: bn.State, dir: str) -> bool needs { std.sys.Fs } {
     ok
 }
 
-/// Loads the open PDF's bytes when needed and lets the shared runtime render the viewport
-/// (skipped while a pan/zoom gesture is active; full resolution renders when it settles).
+/// Loads the open PDF's bytes when needed and lets the shared runtime submit/poll background
+/// PDF rendering (PDFium rasterization never runs on the UI thread).
 fn prepare_pdf_view(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost, std.sys.Fs } {
     if bnhost.needs_pdf_doc(s) {
         let data = pdf_bytes_for(s, s.host.notes_path)
-        let _ = bnhost.open_pdf_doc(mut s, host, move data)
+        if data.len() > 0u64 {
+            let _ = bnhost.open_pdf_doc(mut s, host, data.view_of())
+        }
     }
-    bnhost.render_pdf_if_needed(mut s, host)
+    let _ = bnhost.render_pdf_if_needed(mut s, host)
 }
 
 /// Exports the open notebook's PDF with all ink as vector paths into the notes folder.
@@ -273,12 +276,14 @@ fn linux_on(
         }
     }
     prepare_pdf_view(mut s, s.host.window_host)
-    bnhost.prepare_pdf_thumbs(mut s, s.host.window_host)
+    let _ = bnhost.prepare_pdf_thumbs(mut s, s.host.window_host)
     bn.prepare_page_previews(mut s, s.host.window_host)
     bn.prepare_ink_cache(mut s, s.host.window_host)
-    // Linux has no per-frame app callback: while preview tiles are upgrading after a pan or
-    // fling, a lightweight self-perpetuating timer keeps producing frames within the budget.
-    if s.ink.tile_pending && !s.input.fling_active && !s.input.pan_gesture_active && !s.input.zoom_gesture_active && !s.input.tile_tick_pending {
+    // Linux has no per-frame app callback: while preview tiles are upgrading or background
+    // PDF requests are in flight after a pan/fling, a lightweight self-perpetuating timer
+    // keeps producing frames within the budget.
+    if (s.ink.tile_pending || bnhost.pdf_wants_frame(s)) && !s.input.fling_active
+        && !s.input.pan_gesture_active && !s.input.zoom_gesture_active && !s.input.tile_tick_pending {
         s.input.tile_tick_pending = true
         out.after(std.time.millis(8), bn.Msg.TileTick)
     }
@@ -453,7 +458,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 }
             } else {
                 prepare_pdf_view(mut state, host)
-                bnhost.prepare_pdf_thumbs(mut state, host)
+                let _ = bnhost.prepare_pdf_thumbs(mut state, host)
+                bnhost.wait_pdf_ready(mut state, host)
                 bn.prepare_page_previews(mut state, host)
                 bn.prepare_ink_cache(mut state, host)
                 if exec_live.len() > 0u64 {
@@ -465,7 +471,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                         if cmd.len() > 0u64 {
                             bn.run_script(mut state, cmd)
                             prepare_pdf_view(mut state, host)
-                            bnhost.prepare_pdf_thumbs(mut state, host)
+                            let _ = bnhost.prepare_pdf_thumbs(mut state, host)
+                            bnhost.wait_pdf_ready(mut state, host)
                             bn.prepare_page_previews(mut state, host)
                             bn.prepare_ink_cache(mut state, host)
                         }
@@ -492,8 +499,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
         }
     }
     provide { bnpdf.Pdfium } {
-        bnpdf.close_page(state.pdf.page)
-        bnpdf.close_document(state.pdf.doc)
+        bnhost.shutdown_pdf_worker()
     }
     if state.update.restart_requested && exe_path.len() > 0u64 {
         let _ = bnupd.spawn_self(exe_path)

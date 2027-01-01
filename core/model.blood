@@ -10,6 +10,8 @@ pub const TEMPLATE_RULED: u8 = 1u8
 pub const TEMPLATE_GRID: u8 = 2u8
 pub const TEMPLATE_DOTS: u8 = 3u8
 pub const TEMPLATE_COUNT: u64 = 4u64
+/// Page template override meaning "use the notebook's template".
+pub const PAGE_TEMPLATE_INHERIT: u8 = 255u8
 
 pub const TOOL_PEN: u8 = 0u8
 pub const TOOL_HIGHLIGHT: u8 = 1u8
@@ -43,12 +45,17 @@ pub struct Page {
     pub loaded: bool = true
     /// Runtime-only content revision for low-res page-preview caches (never serialized).
     pub rev: u64 = 0u64
+    /// Paper template override for pages without a PDF (`PAGE_TEMPLATE_INHERIT` uses
+    /// `Notebook.template`). PDF-backed pages are always the first `Notebook.pdf_pages`
+    /// pages and draw their PDF page instead of a paper template.
+    pub template: u8 = PAGE_TEMPLATE_INHERIT
 }
 
 /// Page payload stored as its own compressed archive entry.
 @derive(std.Json)
 pub struct PageData {
     pub strokes: Vec<Stroke> = []
+    pub template: u8 = PAGE_TEMPLATE_INHERIT
 }
 
 /// A notebook can be paper-only or backed by an imported PDF (`pdf_pages > 0`); its pages
@@ -145,6 +152,17 @@ pub fn add_library_notebook(mut doc: Doc, move nb: Notebook, file: str) {
     doc.notebooks.push(move nb)
 }
 
+/// True when page `pi` of `nb` is backed by a page of the imported PDF. PDF pages are
+/// always the leading `pdf_pages` pages; paper pages added later follow them with a template.
+pub fn page_has_pdf(nb: Notebook, pi: u64) -> bool {
+    nb.pdf_pages > 0u32 && nb.pdf.len() > 0u64 && pi < nb.pdf_pages.to_u64()
+}
+
+/// Effective paper template for a page: its explicit override or the notebook template.
+pub fn page_template(nb: Notebook, page: Page) -> u8 {
+    if page.template < TEMPLATE_COUNT.to_u8() { page.template } else { nb.template }
+}
+
 /// Lowercase ASCII slug used for readable, sync-friendly `.bnote` file names.
 pub fn slugify(title: str) -> str {
     let out = std.bytes.Bytes.with_capacity(title.len())
@@ -193,9 +211,14 @@ pub fn add_notebook(mut doc: Doc, template: u8, now_ns: u64) -> u64 {
     id
 }
 
+/// Adds a page to `nb` and returns its index. Paper notebooks insert the new page after
+/// `after_ix`; PDF notebooks always append a ruled paper page after all PDF pages so the
+/// leading `pdf_pages` pages keep matching their PDF page indices.
 pub fn add_page(mut nb: Notebook, after_ix: u64, now_ns: u64) -> u64 {
-    let at = std.num.min<u64>(after_ix + 1u64, nb.pages.len())
-    nb.pages.push(Page {})
+    let is_pdf = nb.pdf_pages > 0u32
+    let at = if is_pdf { nb.pages.len() } else { std.num.min<u64>(after_ix + 1u64, nb.pages.len()) }
+    let template = if is_pdf { TEMPLATE_RULED } else { PAGE_TEMPLATE_INHERIT }
+    nb.pages.push(Page { template })
     let n = nb.pages.len()
     let i = n - 1u64
     while i > at {
@@ -258,6 +281,7 @@ pub fn add_pdf_notebook(mut doc: Doc, pdf_file: str, page_count: u32, pw: f32, p
     let i = 0u64
     while i < n { pages.push(Page {}); i += 1u64 }
     if pages.len() == 0u64 { pages.push(Page {}) }
+    let pdf_page_n = pages.len().to_u32()
     let w = if pw >= 50.0 && pw <= 10000.0 && std.f32.is_finite(pw) { pw } else { PAGE_W }
     let h = if ph >= 50.0 && ph <= 10000.0 && std.f32.is_finite(ph) { ph } else { PAGE_H }
     let nb = Notebook {
@@ -268,7 +292,7 @@ pub fn add_pdf_notebook(mut doc: Doc, pdf_file: str, page_count: u32, pw: f32, p
         created_ns: now_ns
         updated_ns: now_ns
         pdf: pdf_file.clone()
-        pdf_pages: std.num.max<u32>(page_count, 1u32)
+        pdf_pages: std.num.max<u32>(pdf_page_n, 1u32)
         file: filename_for(title, id)
         page_w: w
         page_h: h

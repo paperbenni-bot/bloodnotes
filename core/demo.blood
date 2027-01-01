@@ -187,7 +187,11 @@ pub fn reset_doc_state(mut s: State) {
     s.input.fling_active = false
     s.input.fling_vx = 0.0
     s.input.fling_vy = 0.0
-    s.input.fling_last_ns = 0u64
+    s.input.fling_start_ns = 0u64
+    s.input.fling_dist_x = 0.0
+    s.input.fling_dist_y = 0.0
+    s.input.fling_dur_x_ns = 0u64
+    s.input.fling_dur_y_ns = 0u64
     s.input.fling_tick_pending = false
     s.input.tile_tick_pending = false
     s.input.pan_samples.clear()
@@ -207,23 +211,20 @@ pub fn reset_doc_state(mut s: State) {
     s.host.nb_archive.clear()
     s.content_rev += 1u64
     s.host.notice = ""
-    s.pdf.sig_id = 0u64
-    s.pdf.sig_page = 0u64
-    s.pdf.sig_zoom = -1.0
-    s.pdf.sig_dpr = 0.0
-    s.pdf.sig_layout = 255u8
+    s.pdf.sig = PdfCamera {}
     s.pdf.g0_scale = 0.0
     s.pdf.g0_x = 0.0
     s.pdf.g0_y = 0.0
-    s.pdf.doc = 0u64
+    s.pdf.worker_gen = 0u64
     s.pdf.doc_file = ""
     s.pdf.doc_id = 0u64
-    s.pdf.bytes.clear()
-    s.pdf.page = 0u64
-    s.pdf.page_ix = 0u64
+    s.pdf.view_req = 0u64
+    s.pdf.view_cam = PdfCamera {}
     s.pdf.lo_image = 0u32
     s.pdf.lo_id = 0u64
     s.pdf.lo_page = 0u64
+    s.pdf.lo_req = 0u64
+    s.pdf.thumb_reqs.clear()
     s.pdf.thumbs.clear()
     s.pdf.thumbs_nb = 0u64
     s.pdf.thumbs_file = ""

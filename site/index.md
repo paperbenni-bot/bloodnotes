@@ -33,7 +33,7 @@ features:
   - title: Handles scribble-filled pages
     details: Committed ink is cached in page-anchored 256 px tiles, updated incrementally per stroke, indexed spatially and bounded to the visible grid + 8. Panning shows fast 128 px previews upgraded within a per-frame CPU budget; blank tiles are skipped; dense pages up to 100k+ points stay fluid.
   - title: Flick with real inertia
-    details: Fast finger flicks hand off to a pure-Blood kinetic fling shared by Android and Linux — velocity from the last 100 ms of camera samples, exact exponential decay, edge clamping, touch-to-stop, and page settling. Two-finger pans fling too; reduce-motion disables inertia.
+    details: Fast finger flicks hand off to a pure-Blood kinetic fling shared by Android and Linux — Android LSQ2 velocity estimation and SplineOverScroller deceleration match native scrolling distance and duration, with edge clamping, touch-to-stop, and page settling. Two-finger pans fling too; reduce-motion disables inertia.
   - title: Built in Blood, agent-friendly
     details: Model, ink state machine, screens, updater UI and a text command language are pure Blood. The Linux build renders states headlessly to PNG for agents and tests.
 ---
@@ -64,7 +64,21 @@ features:
 
 ## Status
 
-v__VERSION__ upgrades Bloodnotes to **Blood 0.0.30** and cleans up the internals for long-term
+v__VERSION__ brings three big improvements:
+
+- **Native-feeling kinetic scrolling:** release velocity now uses Android's default `VelocityTracker`
+  LSQ2 estimator (100 ms horizon, 40 ms stop detection, 50–8000 dp/s) and motion follows
+  `OverScroller`'s cubic deceleration spline with Android's `friction 0.015`, `INFLEXION 0.35`
+  and edge-duration adjustment. Fast flicks travel the same distance/duration as Android's native
+  scrolling.
+- **Background PDF rendering:** PDFium viewport renders, full-page gesture sheets and continuous
+  page thumbnails run on a dedicated worker thread (serialized by a global PDFium mutex); the UI
+  thread only submits/polls/uploads textures, so kinetic scrolling no longer blocks on PDFium.
+- **Paper pages in PDF notebooks:** **+** now appends ruled paper pages after the PDF pages
+  instead of producing a broken pseudo-PDF page; added pages keep their template, ink and
+  export as appended PDF pages.
+
+v0.7.0 upgraded Bloodnotes to **Blood 0.0.30** and cleaned up the internals for long-term
 growth without changing the `.bnote` format or UI behavior: state is grouped by domain, the
 core is split into `edit/`, `ink/` and `ui/` modules, and a shared `hostkit/` runtime now owns
 PDF viewport, thumbnail and export preparation for both Android and Linux. Legacy helpers and

@@ -1,112 +1,92 @@
-/// Shared host runtime operations: PDF document/viewport/preview preparation and PDF export.
-/// Hosts pass their own storage-loaded bytes in and keep only platform I/O and event-loop glue.
+/// Shared host runtime operations: background PDF document/viewport/preview preparation and
+/// PDF export. The UI thread only submits jobs, polls results and uploads finished textures;
+/// PDFium rasterization runs on the native background render worker in `bnpdf`'s C shim.
+/// Platform I/O stays in the host crates.
 namespace bnhost
 
-// --- PDF viewport and previews ----------------------------------------------
+const THUMB_CACHE: u64 = 6u64
+const MAX_PDF_RESULT_BYTES: u64 = 128u64 * 1024u64 * 1024u64
 
-/// True when the open PDF notebook needs its PDFium document opened (or reopened because the
-/// notebook or its PDF file changed). The host loads the bytes and calls `open_pdf_doc`.
-pub fn needs_pdf_doc(s: bn.State) -> bool {
-    if s.screen != bn.SCREEN_EDITOR { return false }
-    let .Some((ni, _)) = s.page_slot() else { return false }
-    let nb = s.doc.notebooks[ni]
-    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return false }
-    s.pdf.doc == 0u64 || s.pdf.doc_file != nb.pdf || s.pdf.doc_id != nb.id
-}
+// --- camera signatures -------------------------------------------------------
 
-/// Installs freshly loaded PDF bytes for the open notebook, releasing any previous document,
-/// page handle and low-res sheet, and opens a cached PDFium document. Returns false when the
-/// bytes are empty or cannot be parsed.
-pub fn open_pdf_doc(mut s: bn.State, host: u64, move data: Vec<u8>) -> bool needs { bnpdf.Pdfium, ui.WindowHost } {
-    let .Some((ni, _)) = s.page_slot() else { return false }
-    let nb = s.doc.notebooks[ni]
-    if s.pdf.page != 0u64 { bnpdf.close_page(s.pdf.page); s.pdf.page = 0u64 }
-    if s.pdf.doc != 0u64 { bnpdf.close_document(s.pdf.doc); s.pdf.doc = 0u64 }
-    if s.pdf.lo_image != 0u32 {
-        let _ = ui.WindowHost.release_image(host, s.pdf.lo_image.to_u64())
-        s.pdf.lo_image = 0u32
-        s.pdf.lo_id = 0u64
-        s.pdf.lo_page = 0u64
-    }
-    s.pdf.doc_file = ""
-    s.pdf.bytes.clear()
-    if data.len() == 0u64 { return false }
-    s.pdf.bytes = move data
-    let doc = bnpdf.open_document(s.pdf.bytes.view_of())
-    if doc == 0u64 { s.pdf.bytes.clear(); return false }
-    s.pdf.doc = doc
-    s.pdf.doc_file = nb.pdf.clone()
-    s.pdf.doc_id = nb.id
-    s.pdf.page_ix = 0u64
-    true
-}
-
-/// Renders the visible viewport of the open PDF into an uploaded texture when the camera
-/// changes. Skipped during pan/zoom gestures (the cached texture is transformed by the UI);
-/// a full-resolution render runs when the gesture ends.
-pub fn render_pdf_if_needed(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost } {
-    let .Some((ni, pi)) = s.page_slot() else { return }
-    if s.screen != bn.SCREEN_EDITOR { return }
-    let nb = s.doc.notebooks[ni]
-    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 || s.pdf.doc == 0u64 { return }
-    if s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.GESTURE_PAN { return }
-    let aw = s.view.width
-    let ah = s.view.height
+fn camera_now(s: bn.State, nb_id: u64, pi: u64) -> bn.PdfCamera {
     let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
-    if s.pdf.sig_id == nb.id && s.pdf.sig_page == pi && s.pdf.sig_zoom == s.view.zoom
-        && s.pdf.sig_pan_x == s.view.pan_x && s.pdf.sig_pan_y == s.view.pan_y
-        && s.pdf.sig_aw == aw && s.pdf.sig_ah == ah && s.pdf.sig_dpr == dpr
-        && s.pdf.sig_layout == s.view.page_layout {
-        return
+    bn.PdfCamera {
+        id: nb_id
+        page: pi
+        zoom: s.view.zoom
+        pan_x: s.view.pan_x
+        pan_y: s.view.pan_y
+        aw: s.view.width
+        ah: s.view.height
+        dpr
+        layout: s.view.page_layout
     }
-    let g = bn.editor_page_geom(s, aw, ah)
-    if s.pdf.page == 0u64 || s.pdf.page_ix != pi {
-        if s.pdf.page != 0u64 { bnpdf.close_page(s.pdf.page); s.pdf.page = 0u64 }
-        let page = bnpdf.load_page(s.pdf.doc, pi.to_u32())
-        if page == 0u64 { return }
-        s.pdf.page = page
-        s.pdf.page_ix = pi
-    }
-    // Full-page low-resolution texture for gesture margins (covers any pan/zoom reveal).
-    if s.pdf.lo_image == 0u32 || s.pdf.lo_id != nb.id || s.pdf.lo_page != pi {
-        let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
-        let lsc = 1024.0 / max_side
-        let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
-        let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
-        let lbuf = Vec.filled<u8>(lw.to_u64() * lh.to_u64() * 4u64, 0u8)
-        let ldst = lbuf.items.slice_mut(0u64, lbuf.len())
-        if bnpdf.render_loaded(s.pdf.page, mut ldst, lw, lh, 0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h) {
-            let lraw = ui.WindowHost.image(host, s.pdf.lo_image.to_u64(), lbuf, lw.to_u64(), lh.to_u64())
-            if lraw != 0u64 {
-                s.pdf.lo_image = lraw.to_u32()
-                s.pdf.lo_id = nb.id
-                s.pdf.lo_page = pi
-            }
-        }
-    }
-    let ow = std.num.max<f32>(1.0, std.f32.round(aw * dpr)).to_u32()
-    let oh = std.num.max<f32>(1.0, std.f32.round(ah * dpr)).to_u32()
-    let buf = Vec.filled<u8>(ow.to_u64() * oh.to_u64() * 4u64, 0u8)
-    let dst = buf.items.slice_mut(0u64, buf.len())
-    let ok = bnpdf.render_loaded(s.pdf.page, mut dst, ow, oh, g.x, g.y, g.scale, dpr, nb.page_w, nb.page_h)
-    if !ok { return }
-    let raw = ui.WindowHost.image(host, s.pdf.image.to_u64(), buf, ow.to_u64(), oh.to_u64())
-    s.pdf.image = raw.to_u32()
-    s.pdf.sig_id = nb.id
-    s.pdf.sig_page = pi
-    s.pdf.sig_zoom = s.view.zoom
-    s.pdf.sig_pan_x = s.view.pan_x
-    s.pdf.sig_pan_y = s.view.pan_y
-    s.pdf.sig_aw = aw
-    s.pdf.sig_ah = ah
-    s.pdf.sig_dpr = dpr
-    s.pdf.sig_layout = s.view.page_layout
-    s.pdf.g0_scale = g.scale
-    s.pdf.g0_x = g.x
-    s.pdf.g0_y = g.y
 }
 
-pub fn release_pdf_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
+fn same_camera(a: bn.PdfCamera, b: bn.PdfCamera) -> bool {
+    a.id == b.id && a.page == b.page && a.zoom == b.zoom && a.pan_x == b.pan_x
+        && a.pan_y == b.pan_y && a.aw == b.aw && a.ah == b.ah && a.dpr == b.dpr
+        && a.layout == b.layout
+}
+
+fn camera_dims(cam: bn.PdfCamera) -> (u32, u32) {
+    let dpr = if cam.dpr > 0.0 { cam.dpr } else { 1.0 }
+    let w = std.num.max<f32>(1.0, std.f32.round(cam.aw * dpr)).to_u32()
+    let h = std.num.max<f32>(1.0, std.f32.round(cam.ah * dpr)).to_u32()
+    (w, h)
+}
+
+fn lowres_dims(nb: bn.Notebook) -> (u32, u32, f32) {
+    let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
+    let lsc = 1024.0 / max_side
+    let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
+    let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
+    (lw, lh, lsc)
+}
+
+fn thumb_dims(nb: bn.Notebook) -> (u32, u32, f32) {
+    let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
+    let lsc = 800.0 / max_side
+    let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
+    let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
+    (lw, lh, lsc)
+}
+
+// --- worker request helpers ---------------------------------------------------
+
+fn cancel_view(mut s: bn.State) needs { bnpdf.Pdfium } {
+    if s.pdf.view_req != 0u64 {
+        bnpdf.worker_release(s.pdf.view_req)
+        s.pdf.view_req = 0u64
+    }
+    s.pdf.view_cam = bn.PdfCamera {}
+}
+
+fn cancel_lo_request(mut s: bn.State) needs { bnpdf.Pdfium } {
+    if s.pdf.lo_req != 0u64 {
+        bnpdf.worker_release(s.pdf.lo_req)
+        s.pdf.lo_req = 0u64
+    }
+    s.pdf.lo_req_id = 0u64
+    s.pdf.lo_req_page = 0u64
+}
+
+fn cancel_thumb_reqs(mut s: bn.State) needs { bnpdf.Pdfium } {
+    for i in 0..s.pdf.thumb_reqs.len() {
+        bnpdf.worker_release(s.pdf.thumb_reqs[i].req)
+    }
+    s.pdf.thumb_reqs.clear()
+}
+
+/// Cancels every in-flight background PDF request (keeps cached textures).
+pub fn cancel_pdf_work(mut s: bn.State) needs { bnpdf.Pdfium } {
+    cancel_view(mut s)
+    cancel_lo_request(mut s)
+    cancel_thumb_reqs(mut s)
+}
+
+fn release_pdf_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
     while s.pdf.thumbs.len() > 0u64 {
         let t = s.pdf.thumbs.pop() ?? break
         if t.image != 0u32 { let _ = ui.WindowHost.release_image(host, t.image.to_u64()) }
@@ -117,69 +97,379 @@ pub fn release_pdf_thumbs(mut s: bn.State, host: u64) needs { ui.WindowHost } {
     s.pdf.thumbs_tick = 0u64
 }
 
-/// Full-page low-res previews of visible non-active PDF pages (continuous layout), bounded
-/// to six images and rendered once per page as it enters the viewport.
-pub fn prepare_pdf_thumbs(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost } {
-    if s.screen != bn.SCREEN_EDITOR || !bn.is_continuous_layout(s) {
-        if s.pdf.thumbs.len() > 0u64 || s.pdf.thumbs_nb != 0u64 { release_pdf_thumbs(mut s, host) }
-        return
+/// Takes a ready worker result into an owned RGBA buffer. Returns `.None` on failure/size
+/// mismatch (and releases the worker slot in that case).
+fn take_pixels(req: u64, w: u32, h: u32) -> Option<Vec<u8>> needs { bnpdf.Pdfium } {
+    if req == 0u64 || w == 0u32 || h == 0u32 { return .None }
+    let expected = w.to_u64() * h.to_u64() * 4u64
+    if expected > MAX_PDF_RESULT_BYTES { return .None }
+    let empty: [u8; 0] = []
+    let need = bnpdf.worker_take(req, mut empty)
+    if need != expected {
+        bnpdf.worker_release(req)
+        return .None
     }
-    let .Some((ni, pi)) = s.page_slot() else { return }
+    let buf = Vec.filled<u8>(need, 0u8)
+    let dst = buf.items.slice_mut(0u64, need)
+    let got = bnpdf.worker_take(req, mut dst)
+    if got != need { return .None }
+    .Some(move buf)
+}
+
+fn upload_rgba(host: u64, old_image: u32, pixels: Vec<u8>, w: u32, h: u32) -> u32 needs { ui.WindowHost } {
+    ui.WindowHost.image(host, old_image.to_u64(), pixels, w.to_u64(), h.to_u64()).to_u32()
+}
+
+// --- PDF document / viewport --------------------------------------------------
+
+/// True when the open PDF notebook needs its bytes installed in the background worker (never
+/// opened yet, or the notebook/PDF file changed). The host loads the bytes and calls
+/// `open_pdf_doc`.
+pub fn needs_pdf_doc(s: bn.State) -> bool {
+    if s.screen != bn.SCREEN_EDITOR { return false }
+    let .Some((ni, _)) = s.page_slot() else { return false }
     let nb = s.doc.notebooks[ni]
-    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 || s.pdf.doc == 0u64 { return }
-    if s.pdf.doc_id != nb.id || s.pdf.doc_file != nb.pdf { return }
+    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return false }
+    s.pdf.worker_gen == 0u64 || s.pdf.doc_file != nb.pdf || s.pdf.doc_id != nb.id
+}
+
+/// Hands freshly loaded PDF bytes to the background worker (which copies them and opens the
+/// document on its own thread) and resets cached PDF textures/requests. Returns false when the
+/// bytes are empty or the worker could not start.
+pub fn open_pdf_doc(mut s: bn.State, host: u64, data: [u8]) -> bool needs { bnpdf.Pdfium, ui.WindowHost } {
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let nb = s.doc.notebooks[ni]
+    if data.len() == 0u64 { return false }
+    cancel_pdf_work(mut s)
+    if s.pdf.image != 0u32 {
+        let _ = ui.WindowHost.release_image(host, s.pdf.image.to_u64())
+        s.pdf.image = 0u32
+    }
+    if s.pdf.lo_image != 0u32 {
+        let _ = ui.WindowHost.release_image(host, s.pdf.lo_image.to_u64())
+        s.pdf.lo_image = 0u32
+    }
+    release_pdf_thumbs(mut s, host)
+    s.pdf.sig = bn.PdfCamera {}
+    s.pdf.view_cam = bn.PdfCamera {}
+    s.pdf.g0_scale = 0.0
+    s.pdf.g0_x = 0.0
+    s.pdf.g0_y = 0.0
+    s.pdf.lo_id = 0u64
+    s.pdf.lo_page = 0u64
+    s.pdf.doc_file = ""
+    s.pdf.doc_id = 0u64
+    s.pdf.worker_gen = 0u64
+    let gen = bnpdf.worker_set_doc(data)
+    if gen == 0u64 { return false }
+    s.pdf.worker_gen = gen
+    s.pdf.doc_file = nb.pdf.clone()
+    s.pdf.doc_id = nb.id
+    true
+}
+
+/// Polls/submits the active PDF page's viewport and full-page low-res sheet on the background
+/// worker. Cheap per frame: never calls PDFium synchronously; uploads finished textures when
+/// ready, and skips viewport work while a pan/zoom gesture is active.
+pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfium, ui.WindowHost } {
+    if s.screen != bn.SCREEN_EDITOR {
+        cancel_pdf_work(mut s)
+        return false
+    }
+    let .Some((ni, pi)) = s.page_slot() else {
+        cancel_pdf_work(mut s)
+        return false
+    }
+    let nb = s.doc.notebooks[ni]
+    if s.pdf.worker_gen == 0u64 || s.pdf.doc_id != nb.id || s.pdf.doc_file != nb.pdf {
+        cancel_pdf_work(mut s)
+        return false
+    }
+    if !bn.page_has_pdf(nb, pi) {
+        cancel_view(mut s)
+        cancel_lo_request(mut s)
+        return false
+    }
+    let changed = false
+    let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.GESTURE_PAN
+    let cam = camera_now(s, nb.id, pi)
+
+    // --- viewport texture ---
+    if transforming {
+        cancel_view(mut s)
+    } else {
+        if s.pdf.view_req != 0u64 {
+            if !same_camera(s.pdf.view_cam, cam) {
+                cancel_view(mut s)
+            } else {
+                let st = bnpdf.worker_status(s.pdf.view_req)
+                if st == 1i32 {
+                    let req = s.pdf.view_req
+                    let pcam = s.pdf.view_cam
+                    let (ow, oh) = camera_dims(pcam)
+                    s.pdf.view_req = 0u64
+                    if take_pixels(req, ow, oh) is .Some(buf) {
+                        let raw = upload_rgba(host, s.pdf.image, buf, ow, oh)
+                        if raw != 0u32 { s.pdf.image = raw }
+                    }
+                    let g = bn.editor_page_geom(s, pcam.aw, pcam.ah)
+                    s.pdf.sig = pcam
+                    changed = true
+                    s.pdf.g0_scale = g.scale
+                    s.pdf.g0_x = g.x
+                    s.pdf.g0_y = g.y
+                } else if st != 0i32 {
+                    // Failed: remember the signature so a bad page does not spin every frame.
+                    s.pdf.view_req = 0u64
+                    s.pdf.sig = s.pdf.view_cam
+                    changed = true
+                }
+            }
+        }
+        if s.pdf.view_req == 0u64 && !same_camera(s.pdf.sig, cam) {
+            let (ow, oh) = camera_dims(cam)
+            let g = bn.editor_page_geom(s, cam.aw, cam.ah)
+            let req = bnpdf.worker_submit(
+                s.pdf.worker_gen, pi.to_u32(), ow, oh,
+                g.x, g.y, g.scale, cam.dpr, nb.page_w, nb.page_h,
+            )
+            if req != 0u64 {
+                s.pdf.view_req = req
+                s.pdf.view_cam = cam
+            }
+        }
+    }
+
+    // --- full-page low-res sheet for gesture margins ---
+    let lo_pending = s.pdf.lo_req != 0u64 && s.pdf.lo_req_id == nb.id && s.pdf.lo_req_page == pi
+    if lo_pending {
+        let req = s.pdf.lo_req
+        let st = bnpdf.worker_status(req)
+        if st == 1i32 {
+            s.pdf.lo_req = 0u64
+            let (lw, lh, _lsc) = lowres_dims(nb)
+            if take_pixels(req, lw, lh) is .Some(buf) {
+                let raw = upload_rgba(host, s.pdf.lo_image, buf, lw, lh)
+                if raw != 0u32 { s.pdf.lo_image = raw }
+            }
+            s.pdf.lo_id = nb.id
+            s.pdf.lo_page = pi
+            changed = true
+        } else if st != 0i32 {
+            s.pdf.lo_req = 0u64
+            s.pdf.lo_id = nb.id
+            s.pdf.lo_page = pi
+            s.pdf.lo_image = 0u32
+            changed = true
+        }
+    } else if s.pdf.lo_id != nb.id || s.pdf.lo_page != pi {
+        cancel_lo_request(mut s)
+        if s.pdf.lo_image != 0u32 {
+            let _ = ui.WindowHost.release_image(host, s.pdf.lo_image.to_u64())
+            s.pdf.lo_image = 0u32
+        }
+        let (lw, lh, lsc) = lowres_dims(nb)
+        let req = bnpdf.worker_submit(
+            s.pdf.worker_gen, pi.to_u32(), lw, lh,
+            0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h,
+        )
+        if req != 0u64 {
+            s.pdf.lo_req = req
+            s.pdf.lo_req_id = nb.id
+            s.pdf.lo_req_page = pi
+        }
+    }
+    changed
+}
+
+// --- continuous-layout PDF page thumbnails ------------------------------------
+
+fn evict_oldest_thumb(mut s: bn.State, host: u64, tick: u64) -> bool needs { ui.WindowHost } {
+    let oldest: u64 = 0u64
+    let oldest_tick = tick
+    let found = false
+    for k in 0..s.pdf.thumbs.len() {
+        if s.pdf.thumbs[k].last_used < oldest_tick {
+            oldest = k
+            oldest_tick = s.pdf.thumbs[k].last_used
+            found = true
+        }
+    }
+    if !found { return false }
+    let victim = s.pdf.thumbs.swap_remove(oldest) ?? bn.PdfThumb {}
+    if victim.image != 0u32 { let _ = ui.WindowHost.release_image(host, victim.image.to_u64()) }
+    true
+}
+
+fn add_thumb(mut s: bn.State, host: u64, page_ix: u64, raw: u32, lw: u32, lh: u32, tick: u64) needs { ui.WindowHost } {
+    let found = false
+    for k in 0..s.pdf.thumbs.len() {
+        if s.pdf.thumbs[k].page_ix == page_ix {
+            let old = s.pdf.thumbs[k].image
+            if old != 0u32 && old != raw { let _ = ui.WindowHost.release_image(host, old.to_u64()) }
+            s.pdf.thumbs[k].image = raw
+            s.pdf.thumbs[k].w = lw
+            s.pdf.thumbs[k].h = lh
+            s.pdf.thumbs[k].last_used = tick
+            found = true
+        }
+    }
+    if !found {
+        while s.pdf.thumbs.len() >= THUMB_CACHE {
+            if !evict_oldest_thumb(mut s, host, tick) { break }
+        }
+        s.pdf.thumbs.push(bn.PdfThumb { page_ix, image: raw, w: lw, h: lh, last_used: tick })
+    }
+}
+
+fn has_thumb_or_request(s: bn.State, page_ix: u64) -> bool {
+    for k in 0..s.pdf.thumbs.len() {
+        if s.pdf.thumbs[k].page_ix == page_ix { return true }
+    }
+    for k in 0..s.pdf.thumb_reqs.len() {
+        if s.pdf.thumb_reqs[k].page_ix == page_ix { return true }
+    }
+    false
+}
+
+/// Polls/submits background full-page thumbnails for visible non-active PDF pages in
+/// continuous layouts. Bounded to six cached/in-flight thumbnails; paper pages in a PDF
+/// notebook are skipped (they render their paper template directly).
+pub fn prepare_pdf_thumbs(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfium, ui.WindowHost } {
+    if s.screen != bn.SCREEN_EDITOR || !bn.is_continuous_layout(s) {
+        let had = s.pdf.thumbs.len() > 0u64 || s.pdf.thumbs_nb != 0u64
+        if had { release_pdf_thumbs(mut s, host) }
+        cancel_thumb_reqs(mut s)
+        return had
+    }
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    let nb = s.doc.notebooks[ni]
+    if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 || s.pdf.worker_gen == 0u64
+        || s.pdf.doc_id != nb.id || s.pdf.doc_file != nb.pdf {
+        let had = s.pdf.thumbs.len() > 0u64 || s.pdf.thumbs_nb != 0u64
+        if had { release_pdf_thumbs(mut s, host) }
+        cancel_thumb_reqs(mut s)
+        return had
+    }
+    let changed = false
     if s.pdf.thumbs_nb != nb.id || s.pdf.thumbs_file != nb.pdf {
+        changed = true
         release_pdf_thumbs(mut s, host)
+        cancel_thumb_reqs(mut s)
         s.pdf.thumbs_nb = nb.id
         s.pdf.thumbs_file = nb.pdf.clone()
     }
     s.pdf.thumbs_tick += 1u64
     let tick = s.pdf.thumbs_tick
     let (lo, hi) = bn.visible_page_range(s, s.view.width, s.view.height)
-    let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
-    let lsc = 800.0 / max_side
-    let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
-    let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
-    let p = lo
-    while p <= hi {
-        if p != pi && p < s.doc.notebooks[ni].pages.len() {
-            let found = false
-            for k in 0..s.pdf.thumbs.len() {
-                if s.pdf.thumbs[k].page_ix == p {
-                    s.pdf.thumbs[k].last_used = tick
-                    found = true
-                }
+    let total = nb.pages.len()
+
+    // Touch cached thumbnails that are still visible.
+    for k in 0..s.pdf.thumbs.len() {
+        let p = s.pdf.thumbs[k].page_ix
+        if p >= lo && p <= hi && p != pi && p < total && bn.page_has_pdf(nb, p) {
+            s.pdf.thumbs[k].last_used = tick
+        }
+    }
+
+    // Poll in-flight thumbnail requests (cancel ones that left the viewport).
+    let i = 0u64
+    while i < s.pdf.thumb_reqs.len() {
+        let pend = s.pdf.thumb_reqs[i]
+        let needed = pend.page_ix != pi && pend.page_ix >= lo && pend.page_ix <= hi
+            && pend.page_ix < total && bn.page_has_pdf(nb, pend.page_ix)
+        if !needed {
+            bnpdf.worker_release(pend.req)
+            let _ = s.pdf.thumb_reqs.swap_remove(i) ?? bn.PdfThumbPending {}
+            continue
+        }
+        let st = bnpdf.worker_status(pend.req)
+        if st == 0i32 {
+            i += 1u64
+            continue
+        }
+        let _ = s.pdf.thumb_reqs.swap_remove(i) ?? bn.PdfThumbPending {}
+        let (lw, lh, _lsc) = thumb_dims(nb)
+        if st == 1i32 {
+            if take_pixels(pend.req, lw, lh) is .Some(buf) {
+                let raw = upload_rgba(host, 0u32, buf, lw, lh)
+                if raw != 0u32 { add_thumb(mut s, host, pend.page_ix, raw, lw, lh, tick) }
             }
-            if !found {
-                while s.pdf.thumbs.len() >= 6u64 {
-                    let oldest: u64 = 0u64
-                    let oldest_tick = s.pdf.thumbs[0u64].last_used
-                    for k in 1..s.pdf.thumbs.len() {
-                        if s.pdf.thumbs[k].last_used < oldest_tick {
-                            oldest_tick = s.pdf.thumbs[k].last_used
-                            oldest = k
-                        }
-                    }
-                    let victim = s.pdf.thumbs.swap_remove(oldest) ?? bn.PdfThumb {}
-                    if victim.image != 0u32 { let _ = ui.WindowHost.release_image(host, victim.image.to_u64()) }
-                }
-                let ph = if s.pdf.page != 0u64 && s.pdf.page_ix == p { s.pdf.page } else { bnpdf.load_page(s.pdf.doc, p.to_u32()) }
-                if ph != 0u64 {
-                    let buf = Vec.filled<u8>(lw.to_u64() * lh.to_u64() * 4u64, 0u8)
-                    let dst = buf.items.slice_mut(0u64, buf.len())
-                    let ok = bnpdf.render_loaded(ph, mut dst, lw, lh, 0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h)
-                    if ok {
-                        let raw = ui.WindowHost.image(host, 0u64, buf, lw.to_u64(), lh.to_u64())
-                        if raw != 0u64 {
-                            s.pdf.thumbs.push(bn.PdfThumb { page_ix: p, image: raw.to_u32(), w: lw, h: lh, last_used: tick })
-                        }
-                    }
-                    if ph != s.pdf.page { bnpdf.close_page(ph) }
+        } else {
+            // Mark the failed page with an empty thumbnail so it is not retried every frame.
+            add_thumb(mut s, host, pend.page_ix, 0u32, 0u32, 0u32, tick)
+        }
+        changed = true
+    }
+
+    // Submit missing visible non-active PDF page thumbnails.
+    let p = lo
+    while p <= hi && p < total {
+        if p != pi && bn.page_has_pdf(nb, p) && !has_thumb_or_request(s, p) {
+            while s.pdf.thumbs.len() + s.pdf.thumb_reqs.len() >= THUMB_CACHE {
+                if !evict_oldest_thumb(mut s, host, tick) { break }
+            }
+            if s.pdf.thumbs.len() + s.pdf.thumb_reqs.len() < THUMB_CACHE {
+                let (lw, lh, lsc) = thumb_dims(nb)
+                let req = bnpdf.worker_submit(
+                    s.pdf.worker_gen, p.to_u32(), lw, lh,
+                    0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h,
+                )
+                if req != 0u64 {
+                    s.pdf.thumb_reqs.push(bn.PdfThumbPending { page_ix: p, req })
                 }
             }
         }
         p += 1u64
     }
+    changed
+}
+
+/// True when the background PDF worker still has (or needs) work that will change the frame:
+/// pending requests, an unrendered viewport/low-res sheet for the active PDF page, or a
+/// missing visible thumbnail in a continuous layout. Hosts use this to request frames only
+/// while PDF work is active, then go idle.
+pub fn pdf_wants_frame(s: bn.State) -> bool {
+    if s.pdf.view_req != 0u64 || s.pdf.lo_req != 0u64 || s.pdf.thumb_reqs.len() > 0u64 { return true }
+    if s.screen != bn.SCREEN_EDITOR { return false }
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    let nb = s.doc.notebooks[ni]
+    if s.pdf.worker_gen == 0u64 || s.pdf.doc_id != nb.id || s.pdf.doc_file != nb.pdf { return false }
+    let transforming = s.input.zoom_gesture_active || s.input.pan_gesture_active || s.input.gesture == bn.GESTURE_PAN
+    if bn.page_has_pdf(nb, pi) {
+        if !transforming && !same_camera(s.pdf.sig, camera_now(s, nb.id, pi)) { return true }
+        if s.pdf.lo_id != nb.id || s.pdf.lo_page != pi { return true }
+    }
+    if bn.is_continuous_layout(s) {
+        let (lo, hi) = bn.visible_page_range(s, s.view.width, s.view.height)
+        let total = nb.pages.len()
+        let p = lo
+        while p <= hi && p < total {
+            if p != pi && bn.page_has_pdf(nb, p) && !has_thumb_or_request(s, p) { return true }
+            p += 1u64
+        }
+    }
+    false
+}
+
+/// Headless/agent helper: pumps the async PDF pipeline until all requested viewport, sheet
+/// and thumbnail results are uploaded (or `guard` runs out). Interactive hosts keep ticking
+/// with frame timers instead.
+pub fn wait_pdf_ready(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowHost } {
+    let guard = 0u64
+    while pdf_wants_frame(s) && guard < 4000u64 {
+        let _ = render_pdf_if_needed(mut s, host)
+        let _ = prepare_pdf_thumbs(mut s, host)
+        if pdf_wants_frame(s) {
+            bnpdf.worker_wait(20u32)
+        }
+        guard += 1u64
+    }
+}
+
+/// Stops the background PDF render worker (app close / headless exit).
+pub fn shutdown_pdf_worker() needs { bnpdf.Pdfium } {
+    bnpdf.worker_shutdown()
 }
 
 // --- PDF export --------------------------------------------------------------

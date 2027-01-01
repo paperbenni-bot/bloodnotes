@@ -7,7 +7,7 @@ pub fn gesture_zoom(mut s: State, ratio: f32) {
     if s.screen != SCREEN_EDITOR || s.input.gesture == GESTURE_DRAW { return }
     if !std.f32.is_finite(ratio) || ratio <= 0.0 { return }
     if s.input.fling_active {
-        cancel_fling_only(mut s)
+        clear_fling_motion(mut s)
         s.input.pan_gesture_active = false
     }
     s.input.pan_samples.clear()
@@ -61,7 +61,7 @@ pub fn end_gesture_at(mut s: State, t_ns: u64 = 0u64) {
 /// Deterministic settle used by agent/test scripts: cancels inertia and clears all gesture
 /// flags, clamps the camera and refreshes the active page (no fling hand-off).
 pub fn settle_gesture(mut s: State) {
-    cancel_fling_only(mut s)
+    clear_fling_motion(mut s)
     s.input.pan_samples.clear()
     s.input.pan_gesture_active = false
     s.input.zoom_gesture_active = false
@@ -77,7 +77,7 @@ pub fn gesture_pan_at(mut s: State, dx: f32, dy: f32, t_ns: u64 = 0u64) {
     if s.screen != SCREEN_EDITOR || s.input.gesture == GESTURE_DRAW { return }
     if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
     if s.input.fling_active {
-        cancel_fling_only(mut s)
+        clear_fling_motion(mut s)
         s.input.pan_gesture_active = false
     }
     if !s.input.pan_gesture_active {

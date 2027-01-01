@@ -165,6 +165,7 @@ fn load_folder(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfi
             let _ = AndroidStorageHost.write_note(handle, std.bytes.of_str(created.0), created.1)
         }
     }
+    bnhost.cancel_pdf_work(mut app.state)
     bn.reset_after_folder_load(mut app.state, move doc, "Syncthing folder")
     app.surface.inner.window.invalidate()
 }
@@ -187,14 +188,18 @@ fn save_current(handle: u64, mut s: bn.State) -> bool needs { AndroidStorageHost
     }
 }
 
-/// Loads the open PDF's bytes when needed and lets the shared runtime render the viewport
-/// (skipped during gestures; full-resolution render runs when the gesture ends).
-fn prepare_pdf_view(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
+/// Loads the open PDF's bytes when needed and lets the shared runtime submit/poll background
+/// PDF rendering. PDFium rasterization never runs on the UI thread.
+fn prepare_pdf_view(handle: u64, mut app: App) -> bool needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
+    let opened = false
     if bnhost.needs_pdf_doc(app.state) {
         let data = pdf_bytes_for(handle, mut app.state)
-        let _ = bnhost.open_pdf_doc(mut app.state, handle, move data)
+        if data.len() > 0u64 {
+            opened = bnhost.open_pdf_doc(mut app.state, handle, data.view_of())
+        }
     }
-    bnhost.render_pdf_if_needed(mut app.state, handle)
+    let changed = bnhost.render_pdf_if_needed(mut app.state, handle)
+    opened || changed
 }
 
 /// Exports a copy of the open notebook's PDF with all ink as vector paths into the folder.
@@ -246,8 +251,10 @@ pub fn blood_android_open(snapshot: [u8]) -> u64 {
 }
 
 @export("blood_android_close")
-pub fn blood_android_close(handle: u64) -> bool {
-    std.hot.try_box_drop<App>(handle)
+pub fn blood_android_close(handle: u64) -> bool needs { bnpdf.Pdfium } {
+    let dropped = std.hot.try_box_drop<App>(handle)
+    bnhost.shutdown_pdf_worker()
+    dropped
 }
 
 @export("blood_android_event")
@@ -411,29 +418,37 @@ pub fn blood_android_event(
             // whenever a fling/preview frame changed something; otherwise frame_with sees an
             // Idle scene and skips drawing (state moves but the screen freezes until touch).
             let tick_busy = app.state.input.fling_active || app.state.ink.tile_pending
+                || bnhost.pdf_wants_frame(app.state)
             bn.fling_tick(mut app.state, now_ns)
             ensure_page_loaded(handle, mut app)
-            prepare_pdf_view(handle, mut app)
+            let pdf_view_changed = prepare_pdf_view(handle, mut app)
             // Prepare the tile grid once per frame, not per input sample: stylus/finger batches
             // deliver several historical events before a single tick. Preview tiles created
             // during panning upgrade within a small per-frame CPU budget; keep scheduling
             // ticks until every visible tile is full resolution.
-            bnhost.prepare_pdf_thumbs(mut app.state, handle)
+            let pdf_thumbs_changed = bnhost.prepare_pdf_thumbs(mut app.state, handle)
             bn.prepare_page_previews(mut app.state, handle)
             bn.prepare_ink_cache(mut app.state, handle)
-            if tick_busy || app.state.input.fling_active || app.state.ink.tile_pending {
+            if tick_busy || pdf_view_changed || pdf_thumbs_changed
+                || app.state.input.fling_active || app.state.ink.tile_pending
+                || bnhost.pdf_wants_frame(app.state) {
                 app.surface.inner.window.invalidate()
             }
             ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
-            if app.state.ink.tile_pending || app.state.input.fling_active { app.dirty = true }
+            if app.state.ink.tile_pending || app.state.input.fling_active
+                || bnhost.pdf_wants_frame(app.state) { app.dirty = true }
         } else {
             ensure_page_loaded(handle, mut app)
-            prepare_pdf_view(handle, mut app)
+            if prepare_pdf_view(handle, mut app) {
+                app.surface.inner.window.invalidate()
+                app.dirty = true
+            }
         }
         let dirty = app.dirty
         app.dirty = false
         let flags = ui.android.Surface.requests(app.surface, 0u32, dirty)
-        if app.state.input.fling_active || app.state.ink.tile_pending {
+        if app.state.input.fling_active || app.state.ink.tile_pending
+            || bnhost.pdf_wants_frame(app.state) {
             flags |= ui.android.REQ_WANTS_FRAME
         }
         if kind == ui.engine.EV_DOWN && app.state.screen == bn.SCREEN_EDITOR {

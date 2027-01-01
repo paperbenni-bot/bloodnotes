@@ -18,8 +18,8 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.7.0, arm64-v8a, Android 9+)** | [bloodnotes-0.7.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.7.0.apk) |
-| **Linux bundle (v0.7.0, x86_64)** | [bloodnotes-0.7.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.7.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.8.0, arm64-v8a, Android 9+)** | [bloodnotes-0.8.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.8.0.apk) |
+| **Linux bundle (v0.8.0, x86_64)** | [bloodnotes-0.8.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.8.0-linux-x86_64.tar.gz) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
 
@@ -28,11 +28,36 @@ overwrite or collide in your Downloads folder. The unversioned `bloodnotes.apk` 
 `bloodnotes-linux-x86_64` names remain published as legacy aliases only so phones running
 v0.2.1 can still find the next update.
 
-Linux bundle: `tar -xzf bloodnotes-0.7.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
+Linux bundle: `tar -xzf bloodnotes-0.8.0-linux-x86_64.tar.gz && ./bloodnotes-linux-x86_64`
 (the archive contains the binary and `libpdfium.so`; the in-app updater replaces just the
 binary, so keep the folder together).
 
-> **Status: v0.7.0 — Blood 0.0.30 upgrade and codebase cleanup for long-term growth.**
+> **Status: v0.8.0 — Android-accurate fling, background PDF rendering, paper pages in PDF notebooks.**
+> - **Kinetic fling now matches Android's `OverScroller` feel.** Release velocity uses Android's
+>   default `VelocityTracker` LSQ2 estimator (unweighted quadratic fit over a 100 ms horizon,
+>   20-sample ring, 40 ms pointer-stop gap, 50 dp/s minimum, 8000 dp/s maximum) and motion follows
+>   the `SplineOverScroller` cubic deceleration spline (`friction 0.015`, `INFLEXION 0.35`,
+>   `DECELERATION_RATE = ln(0.78)/ln(0.9)`, density-independent `physicalCoeff = 51890.2` dp);
+>   layout edges use Android's `SPLINE_TIME` `adjustDuration` clamping. Fast flicks now travel
+>   the same distance/duration as native scrolling (e.g. 1000 dp/s ≈ 194 dp / 555 ms, 8000 dp/s
+>   ≈ 7186 dp / 2.57 s) instead of the old steeper exponential decay.
+> - **PDF rendering runs on a background worker thread.** The `bnpdf` C shim now owns a dedicated
+>   POSIX render worker (with a global PDFium mutex and worker-owned document/page handles);
+>   viewport renders, full-page low-res gesture sheets and continuous-layout PDF thumbnails are
+>   submitted as jobs and uploaded when ready. The UI thread only submits/polls/uploads and never
+>   blocks on PDFium rasterization during scroll/fling; Android and Linux request frames only
+>   while PDF work is active. PDF export and folder scanning still call PDFium synchronously
+>   through the same mutex (never concurrently with the worker).
+> - **Paper pages in PDF notebooks.** Adding a page to a PDF notebook now appends a **ruled paper
+>   page after the PDF pages** instead of creating a broken pseudo-PDF page (which showed the
+>   previous PDF texture). PDF pages stay aligned to their PDF page indices; added pages render
+>   ruled paper + ink, persist their template in the page archive entry, participate in
+>   continuous layouts/ink previews, and are appended as real PDF pages (with their strokes) in
+>   the annotated PDF export.
+> - 38 pure-Blood tests (new Android fling distance/duration/LSQ2 tests and mixed PDF/paper page
+>   persistence tests), lint/dead-code clean.
+>
+> **v0.7.0 — Blood 0.0.30 upgrade and codebase cleanup for long-term growth.**
 > - **Blood 0.0.30:** toolchain pin, lockfile, CI pins and vendored Android UI headers were
 >   refreshed; migration notes were handled (`zip.Options.validate_paths` is enabled explicitly).
 >   The `.bnote` v2 format and UI behavior are unchanged. See [How it is built](#how-it-is-built)
@@ -205,7 +230,7 @@ the APK. They live in the separate [paperbenni-bot/assets](https://github.com/pa
 repository under `bloodnotes/` so screenshot churn doesn't bloat this repository; they are
 refreshed only for major visual releases, not for every app release.
 
-## What works in v0.7.0
+## What works in v0.8.0
 
 - **Library and notebooks.** Grid of notebook covers, page and notebook counts, empty library
   state, template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
@@ -283,11 +308,15 @@ WILL and Android stylus guidance point at the same set of techniques):
    The cache is sized to `visible_grid + 8` (never evicting tiles claimed by the current frame);
    the spatial index for a page is kept across zoom changes and updated incrementally; blank
    tiles skip raster/upload entirely.
-   A **kinetic fling** layer lives in the same pure-Blood core: recent camera positions are
-   timestamped while panning, release velocity is estimated with a weighted 100 ms secant
-   estimator (a final release sample makes holding still decay to zero), and per-frame exact
-   exponential decay moves/clamps the camera. It cancels on touch/pinch/navigation, respects
-   `reduce_motion`, and stays in gesture-preview mode until it settles on the active page.
+   A **kinetic fling** layer lives in the same pure-Blood core and mirrors Android's native
+   scrolling physics: release velocity comes from Android's LSQ2 velocity tracker (100 ms
+   horizon, 40 ms pointer-stop detection, 50–8000 dp/s clamp) and motion follows
+   `OverScroller`'s cubic deceleration spline with `SPLINE_TIME` edge-duration adjustment. It
+   cancels on touch/pinch/navigation, respects `reduce_motion`, and stays in gesture-preview
+   mode until it settles on the active page. PDF rasterization (viewport, low-res sheet,
+   continuous-page thumbnails) runs on a background POSIX worker thread in the `bnpdf` C shim;
+   the UI thread only polls and uploads finished textures, so scrolling does not block on
+   PDFium.
 5. **Panning uses preview tiles + frame budget.** A pure pan starts baking missing tiles as
    128 px previews immediately (16× fewer pixels than a full tile, uploaded in the same image
    slot) and upgrades them to 256 px within a 4 ms per-frame CPU budget; the host keeps ticking
@@ -408,7 +437,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
   updater.blood       release tag parsing/comparison
   edit/
     update.blood      Msg dispatcher: tools, ink capture/erase, undo/redo, pages, layout
-    fling.blood       timestamped velocity, exponential decay, host tick scheduling
+    fling.blood       Android LSQ2 velocity + SplineOverScroller decay, host tick scheduling
     gesture.blood     two-finger pan/zoom end/settle helpers
   ink/
     ink.blood         Catmull-Rom variable-width ribbon tessellation, caps, AA fringe, live
@@ -427,11 +456,12 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    35 host tests
-pdfkit/               bnpdf — PDFium FFI: cached doc/page handles, render viewport → RGBA,
-                      export vector ink over original PDF pages (takes bn.Page directly)
-hostkit/              bnhost — shared host runtime: PDF viewport/gesture sheet, continuous
-                      page thumbnails and PDF export prep used by both Android and Linux
+  core_tests.blood    38 host tests
+pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
+                      worker (viewport/low-res/thumbnails), export vector ink over PDF pages
+                      (takes bn.Page directly; appends paper pages as new PDF pages)
+hostkit/              bnhost — shared host runtime: async PDF request/poll/upload state,
+                      low-res gesture sheet, continuous page thumbnails and PDF export prep
 app/                  bn_android — NativeActivity cdylib
   main.blood          AndroidApp.h exports, folder/PDF load + save, updater bridge, event loop
   android/host/       vendored Blood 0.0.30 C23 host + local patches (HOST_PATCH.md)
@@ -463,11 +493,13 @@ scripts/              build-linux.sh, build-apk.sh, build-site.sh, linux-clang
   subclass that forwards the picker result. Everything else — model, UI, ink engine, tile
   rasterizer, storage format, updater UI, agent — is Blood.
 - **PDF side.** `pdfkit` (`bnpdf`) binds PDFium 8244 (BSD/Apache; pinned prebuilt archives
-  per target, re-hosted under the `deps-pdfium-8244` prerelease). `render_loaded` maps the
-  camera (notebook/page/zoom/pan/viewport/page size) through
-  `FPDF_RenderPageBitmapWithMatrix` into a transparent RGBA buffer, composites the page rect
-  over white and swaps BGRA→RGBA; hosts upload it as one texture and re-render only when the
-  camera signature changes. `export_doc` creates PDF path objects per stroke
+  per target, re-hosted under the `deps-pdfium-8244` prerelease). Because PDFium is not
+  thread-safe, all calls go through a global mutex in the C shim; viewport, low-res sheet and
+  thumbnail rasterization run on a dedicated POSIX worker thread that owns its document/page
+  handles and maps the camera (notebook/page/zoom/pan/viewport/page size) through
+  `FPDF_RenderPageBitmapWithMatrix`, composites the page rect over white and swaps BGRA→RGBA.
+  The UI thread submits jobs, polls completions and uploads finished textures. `export_doc`
+  creates PDF path objects per stroke
   (`FPDFPageObj_CreateNewPath`, width/cap/colour, Multiply for highlighter), inserts them into
   the pages, regenerates content and saves a copy through a small C shim that wraps
   `FPDF_SaveAsCopy` into an in-memory buffer.
@@ -482,7 +514,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19.
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 35 tests
+blood test                                   # 38 tests
 
 # Linux build (fetches PDFium for linux-x64; stages build/libpdfium.so; needs patchelf
 # or run with LD_LIBRARY_PATH=$PWD/build)
