@@ -35,8 +35,8 @@ binary, so keep the folder together).
 > **Status: v0.7.0 — Blood 0.0.30 upgrade and codebase cleanup for long-term growth.**
 > - **Blood 0.0.30:** toolchain pin, lockfile, CI pins and vendored Android UI headers were
 >   refreshed; migration notes were handled (`zip.Options.validate_paths` is enabled explicitly).
->   The `.bnote` v2 format and UI behavior are unchanged. See [AGENTS.md](AGENTS.md) for the
->   architecture map and upgrade/release checklist.
+>   The `.bnote` v2 format and UI behavior are unchanged. See [How it is built](#how-it-is-built)
+>   below for the architecture map.
 > - **Cleaner, smaller modules:** `State` is now split into domain structs (`view`, `input`,
 >   `history`, `pdf`, `ink`, `host`, `update`); `core/` is organized into `edit/`, `ink/` and
 >   `ui/` folders instead of two 800–1250-line files; legacy JSON helpers and dead code were
