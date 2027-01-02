@@ -2,9 +2,9 @@
 
 Release notes and the version-by-version history of Bloodnotes. See the [releases page](https://github.com/paperbenni-bot/bloodnotes/releases) for downloadable builds.
 
-## Unreleased after v0.17.0
+## v0.18.0 — AppImage release, pkg/ui multiline text editor, independent finger/stylus modes, scrollable bottom pills, editable color palettes, shape fills and selection recoloring
 
-AppImage release, inline text editing on pkg/ui's real multiline editor, independent finger/stylus draw-scroll modes, scrollable bottom pills, editable color palettes, shape fills and selection recoloring.
+Editable color palettes with an HSV picker, shape stroke+fill colors, selection recolor/refill, horizontally scrollable bottom pills, independent finger/stylus draw-scroll modes, pkg/ui's real multiline text editor, and the CI AppImage release.
 
 - **AppImage CI release.** CI packages the real Linux binary + `libpdfium.so` into `bloodnotes-<version>-linux-x86_64.AppImage` with an `AppRun` and no self-extracting launcher/cache wrapper, smoke-tests it in isolation, and publishes it with continuous and tag releases. The in-app updater downloads `.AppImage` assets and replaces the original `APPIMAGE` file.
 - **Real pkg/ui multiline text editor.** Inline page text boxes now use pkg/ui's `View.editor`/`SharedDocument`: native 2D caret and selection painting, Shift/Ctrl/Word/line selection shortcuts, clipboard, undo/redo, IME preedit and Enter newlines replace the custom hidden 1×1 field/manual caret. Android's hidden EditText bridge gains a multiline mode and keeps UTF-16 selection snapshots in sync with the shared document.
