@@ -69,13 +69,13 @@ features:
 
 ## Status
 
-vBNVERSIONTOKEN redesigns the document top bar and page workflows:
+vBNVERSIONTOKEN overhauls new notebook/page creation and document handling:
 
-- **Top bar + zoom pill:** the editor top bar is Back, Search, a four-square Pages (page manager) button and a three-dot document menu (Export annotated PDF, Rename, Move to folder, Delete). The old centered page pill and top-level share button are gone. The transient zoom pill now includes the current page number; tapping it opens a Go to page dialog with a numeric keyboard on Android.
-- **Page manager add-page menu:** choose end / beginning / before-current placement and duplicate-current-page / ruled / completely blank page kind; layout cycling lives in the Pages header. Lazy pages load first and retry automatically.
-- **Pie/gesture polish:** pie triggers open immediately and classify quick release as persistent tap mode vs slide/hold as drag mode; rotate knob and pie trigger swapped positions; single-entry pies center their entry; long-press on empty canvas opens a Paste pie; single finger tap toggles UI after the double-tap window and double tap toggles 2x zoom at the tapped point; hidden UI stays anchored and extends behind system bars/notch on Android.
-- **Earlier releases:** v0.20.0 added reusable pie menus with Copy/Duplicate/Cut and a hold-mode direction cone; v0.19.0 added cross-page selection dragging, the text-tool width handle, text selection rotation, safe text scaling, tap-outside dismissal, and Linux rotated-text rendering.
-- 99 pure-Blood tests, lint/dead-code clean, 41 Lucide icons bundled, signed APK and Linux build.
+- **Shared paper builder + new-notebook flow:** the new-notebook screen asks for a name and shares one builder with Add page and retroactive page-style dialogs: clean Blank / Ruled / Grid / Dots / Music preview tiles, Sparse / Normal / Dense template spacing, A4 / A5 / A6 / Letter / Legal / B5 page sizes and portrait/landscape. The Dots thumbnail is fixed; home cards show page counts only.
+- **Per-page styling and heterogeneous documents:** every page stores its own template, density and size; Add page preselects the current page's style; restyle a single paper page from the Pages sheet with one undo step. Mixed-size and mixed-orientation PDFs preserve each page's real aspect ratio on screen, in thumbnails, in the page manager and on export.
+- **Maintainability:** shared paper-pattern geometry, typed Rect/PageDim/InkBBox/PageGeom helpers, shared dialogs and focus keys, deduplicated session resets and domain-split editor/update/test modules.
+- **Earlier releases:** v0.21.0 redesigned the editor top bar and added the zoom-pill page jump, add-page menu and document menu; v0.20.0 added reusable pie menus with Copy/Duplicate/Cut and a hold-mode direction cone.
+- 108 pure-Blood tests, lint/dead-code clean, 42 Lucide icons bundled, signed APK and Linux build.
 
 v0.14.0 added inline on-page text editing, selection scale/rotate and text selection, shared kinetic search scrolling, async page manager previews, hidden-chrome 100% fit and save-as PDF export.
 

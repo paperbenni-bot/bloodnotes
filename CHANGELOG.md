@@ -2,7 +2,7 @@
 
 Release notes and the version-by-version history of Bloodnotes. See the [releases page](https://github.com/paperbenni-bot/bloodnotes/releases) for downloadable builds.
 
-## Unreleased — new notebook/page paper builder, page sizes, music template and heterogeneous documents
+## v0.22.0 — new notebook/page paper builder, page sizes, music template, heterogeneous documents and maintainability pass
 
 - **Shared new-document / new-page paper builder.** Template tiles now show only a clean preview and name (no colour dots or descriptions), the Dots preview thumbnail is fixed, and the same builder drives the new-notebook screen, the Add page dialog and the per-page style dialog. The new-notebook flow asks for a document name.
 - **Template density and sheet-music template.** Ruled, grid, dots and music templates expose Sparse / Normal / Dense spacing stored per document and per page; a five-line Music template was added. New pages default to the current page's template, density and size.
