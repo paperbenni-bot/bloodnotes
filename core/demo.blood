@@ -253,6 +253,7 @@ pub fn reset_doc_state(mut s: State) {
     s.host.load_all_pages_requested = false
     s.host.load_page_ix_plus1 = 0u64
     s.host.pending_delete_confirm = false
+    s.host.pending_add_page = false
     s.library.thumbs.clear()
     s.page_thumbs.items.clear()
     s.page_thumbs.nb_id = 0u64

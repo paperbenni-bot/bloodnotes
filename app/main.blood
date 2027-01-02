@@ -45,6 +45,7 @@ extern service AndroidWindowHost {
 extern service AndroidImeHost {
     fn show(handle: u64, text: [u8]) -> u64 = "blood_android_ime_show"
     fn show_editor(handle: u64, text: [u8]) -> u64 = "blood_android_ime_show_editor"
+    fn show_number(handle: u64, text: [u8]) -> u64 = "blood_android_ime_show_number"
     fn resume(handle: u64) -> u64 = "blood_android_ime_resume"
     fn hide(handle: u64) -> u64 = "blood_android_ime_hide"
     fn select(handle: u64, start: i32, end: i32) -> u64 = "blood_android_ime_select"
@@ -331,6 +332,8 @@ fn handle_wire_event(
             let text_str = std.text.from_utf8_slice(text) ?? ""
             if app.ime_kind == 1u64 {
                 app.state.overlay_text = text_str.clone()
+            } else if app.ime_kind == 5u64 {
+                app.state.overlay_text = bn.page_jump_digits(text_str.clone())
             } else if app.ime_kind == 2u64 {
                 bn.set_search_text(mut app.state, text_str.clone())
             } else if app.ime_kind == 4u64 {
@@ -674,12 +677,15 @@ fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost,
     let home_dialog_id = ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
     let editor_dialog_id = ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
     let text_field_id = bn.page_text_editor_id(app.state.page_ix)
+    let page_jump_field = app.state.screen == bn.Screen.Editor
+        && app.state.overlay == bn.Overlay.PageJump && focused == editor_dialog_id
     let found_kind: u64 = if focused.is_none() { 0u64 }
+        else if page_jump_field { 5u64 }
         else if focused == home_dialog_id || focused == editor_dialog_id { 1u64 }
         else if focused == search_id || focused == editor_search_id { 2u64 }
         else if app.state.text.active && focused == text_field_id { 4u64 }
         else { 0u64 }
-    let found_text = if found_kind == 1u64 { app.state.overlay_text.clone() }
+    let found_text = if found_kind == 1u64 || found_kind == 5u64 { app.state.overlay_text.clone() }
         else if found_kind == 2u64 { app.state.search_text.clone() }
         else if found_kind == 4u64 { app.state.text.draft.clone() }
         else { "" }
@@ -693,6 +699,8 @@ fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost,
             app.ime_last_text = found_text.clone()
             if found_kind == 4u64 {
                 let _ = AndroidImeHost.show_editor(handle, std.bytes.of_str(found_text))
+            } else if found_kind == 5u64 {
+                let _ = AndroidImeHost.show_number(handle, std.bytes.of_str(found_text))
             } else {
                 let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
             }
@@ -704,6 +712,8 @@ fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost,
             app.ime_sent_b = -1i32
             if found_kind == 4u64 {
                 let _ = AndroidImeHost.show_editor(handle, std.bytes.of_str(found_text))
+            } else if found_kind == 5u64 {
+                let _ = AndroidImeHost.show_number(handle, std.bytes.of_str(found_text))
             } else {
                 let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
             }

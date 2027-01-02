@@ -32,6 +32,8 @@ pub const TIP_DONE_TEXT: u8 = 21u8
 pub const TIP_ERASER_WHOLE: u8 = 22u8
 pub const TIP_ERASER_PARTIAL: u8 = 23u8
 pub const TIP_STYLUS_MODE: u8 = 24u8
+pub const TIP_PAGES: u8 = 25u8
+pub const TIP_DOC_MENU: u8 = 26u8
 
 @derive(Copy, Eq, Show)
 pub enum Screen {
@@ -188,6 +190,9 @@ pub enum Overlay {
     DeletePage
     MoveFolder
     ColorPicker
+    DocMenu
+    PageJump
+    AddPage
 }
 
 pub enum Msg {
@@ -322,6 +327,14 @@ pub enum Msg {
     // --- full-screen canvas gesture recognition -----------------------------
     CanvasHoldTick { seq: u64 }
     CanvasTapTick { seq: u64 }
+    // --- top bar / page manager menus ---------------------------------------
+    OpenPageJump
+    ConfirmPageJump
+    OpenDocMenu
+    OpenAddPageMenu
+    SetAddPagePosition(PageAddPosition)
+    SetAddPageKind(PageAddKind)
+    ConfirmAddPage
 }
 
 /// Full-page low-res PDF preview for a visible non-active page in continuous layout.
@@ -511,8 +524,25 @@ pub struct InputState {
 }
 
 /// Page-manager grid scroll state (shared kinetic scroll implementation).
+@derive(Copy, Eq, Show)
+pub enum PageAddPosition {
+    End
+    Beginning
+    BeforeCurrent
+}
+
+/// Kind of page created by the page manager's Add Page menu.
+@derive(Copy, Eq, Show)
+pub enum PageAddKind {
+    Ruled
+    Blank
+    Duplicate
+}
+
 pub struct PageManagerState {
     pub scroll: ScrollState = ScrollState {}
+    pub add_pos: PageAddPosition = .End
+    pub add_kind: PageAddKind = .Ruled
 }
 
 /// Sentinel for `HistoryEntry.other_ix` when an edit touched one page only.
@@ -732,6 +762,8 @@ pub struct HostState {
     pub load_page_ix_plus1: u64 = 0u64
     /// After load_all_pages_requested finishes, retry ConfirmDeletePage.
     pub pending_delete_confirm: bool = false
+    /// After load_all_pages_requested finishes, retry ConfirmAddPage.
+    pub pending_add_page: bool = false
 }
 
 /// Updater banner state and one-shot installer requests.
@@ -1064,6 +1096,7 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.host.load_all_pages_requested = false
     s.host.load_page_ix_plus1 = 0u64
     s.host.pending_delete_confirm = false
+    s.host.pending_add_page = false
     s.host.save_requested = false
     s.host.save_id = 0u64
     s.host.dirty = false

@@ -45,6 +45,7 @@ Package {
             "blood_android_set_immersive",
             "blood_android_ime_show",
             "blood_android_ime_show_editor",
+            "blood_android_ime_show_number",
             "blood_android_ime_resume",
             "blood_android_ime_hide",
             "blood_android_ime_select",

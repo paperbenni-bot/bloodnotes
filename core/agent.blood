@@ -392,6 +392,14 @@ fn run_cmd(mut s: State, cmd: str) {
         toggle_chrome(mut s)
     } else if cmd == "pages" {
         if s.screen == Screen.Editor { s.pages_open = true }
+    } else if cmd == "doc-menu" {
+        fire(mut s, Msg.OpenDocMenu)
+    } else if cmd == "page-jump" {
+        fire(mut s, Msg.OpenPageJump)
+    } else if cmd == "add-page-menu" {
+        fire(mut s, Msg.OpenAddPageMenu)
+    } else if cmd == "zoom-hint" {
+        note_zoom_activity(mut s)
     } else if cmd.starts_with("rename-page ") {
         let rest = std.text.trim(cmd[12u64..cmd.len])
         let sp = rest.find(" ") ?? 0u64

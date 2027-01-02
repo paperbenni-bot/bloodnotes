@@ -518,5 +518,14 @@ pub fn apply_page_followups_shared(mut s: bn.State, load: |str| -> Vec<u8>) -> b
         }
         changed = true
     }
+    if s.host.pending_add_page {
+        s.host.pending_add_page = false
+        if !bn.has_unloaded_pages(s) {
+            bn.fire(mut s, bn.Msg.ConfirmAddPage)
+        } else {
+            bn.set_notice(mut s, "Could not read pages for adding a page.")
+        }
+        changed = true
+    }
     changed
 }

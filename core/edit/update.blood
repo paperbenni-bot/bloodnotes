@@ -24,6 +24,17 @@ const DOUBLE_TAP_NS: u64 = 300_000_000u64;
 const DOUBLE_TAP_SLOP: f32 = 32.0;
 const DOUBLE_TAP_ZOOM: f32 = 2.0;
 
+/// Filters page-jump input to at most six ASCII digits.
+pub fn page_jump_digits(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(std.num.min<u64>(text.len(), 6u64))
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 48u8 && b <= 57u8 && out.len() < 6u64 { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+
 /// Marks scroll or zoom activity so the zoom pill becomes visible and its fade-out timer
 /// restarts. Suppressed while the entire chrome is hidden.
 pub fn note_zoom_activity(mut s: State) {
@@ -1400,6 +1411,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 } else {
                     s.page_ix -= 1u64
                     reset_view(mut s)
+                    note_zoom_activity(mut s)
                 }
                 reset_history(mut s)
             }
@@ -1416,6 +1428,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                         } else {
                             s.page_ix += 1u64
                             reset_view(mut s)
+                            note_zoom_activity(mut s)
                         }
                         reset_history(mut s)
                     }
@@ -1434,6 +1447,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     } else {
                         s.page_ix = at
                         reset_view(mut s)
+                        note_zoom_activity(mut s)
                     }
                     reset_history(mut s)
                     mark_dirty(mut s)
@@ -1575,6 +1589,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                                 s.page_ix += 1u64
                                 reset_view(mut s)
                                 reset_history(mut s)
+                                note_zoom_activity(mut s)
                             }
                         }
                     } else if s.input.wheel_accum_y <= -threshold {
@@ -1583,6 +1598,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                             s.page_ix -= 1u64
                             reset_view(mut s)
                             reset_history(mut s)
+                            note_zoom_activity(mut s)
                         }
                     }
                 }
@@ -1726,7 +1742,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.search.tick_pending = false
         }
         .SetDialogText(text) => {
-            s.overlay_text = text.clone()
+            if s.overlay == Overlay.PageJump {
+                s.overlay_text = page_jump_digits(text)
+            } else {
+                s.overlay_text = text.clone()
+            }
         }
         .OpenFolder(id) => {
             if id == 0u64 || folder_index(s.doc, id) is .Some(_) {
@@ -1909,24 +1929,111 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .GoToPage(ix) => {
-            if s.text.active { finish_text_edit(mut s, true) }
-            if s.page_slot() is .Some((ni, _)) {
-                if s.input.gesture == Gesture.Idle && ix < s.doc.notebooks[ni].pages.len() {
-                    stop_fling_for_touch(mut s)
-                    if is_continuous_layout(s) { scroll_to_page(mut s, ix) }
-                    else { s.page_ix = ix; reset_view(mut s) }
-                    reset_history(mut s)
-                    s.pages_open = false
-                    reset_page_scroll(mut s)
-                    s.overlay = Overlay.Closed
-                    note_zoom_activity(mut s)
+            jump_to_page(mut s, ix)
+        }
+        .OpenPageJump => {
+            if s.screen == Screen.Editor && s.page_slot() is .Some((ni, _))
+                && s.input.gesture == Gesture.Idle {
+                pie_close(mut s)
+                if s.text.active { finish_text_edit(mut s, true) }
+                s.search.open = false
+                s.pages_open = false
+                reset_page_scroll(mut s)
+                s.overlay = Overlay.PageJump
+                s.overlay_id = 0u64
+                s.overlay_text = "${s.page_ix + 1u64}"
+                cmds.focus(ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field"))
+            }
+        }
+        .ConfirmPageJump => {
+            if s.overlay == Overlay.PageJump && s.page_slot() is .Some((ni, _)) {
+                let total = s.doc.notebooks[ni].pages.len()
+                let raw = std.text.trim(s.overlay_text)
+                let n = std.num.parse_u64(raw) ?? 0u64
+                if n >= 1u64 {
+                    let ix = std.num.min<u64>(n - 1u64, total - 1u64)
+                    jump_to_page(mut s, ix)
+                }
+            }
+        }
+        .OpenDocMenu => {
+            if s.screen == Screen.Editor && s.open_id != 0u64
+                && notebook_index(s.doc, s.open_id) is .Some(_) {
+                pie_close(mut s)
+                if s.text.active { finish_text_edit(mut s, true) }
+                s.overlay = Overlay.DocMenu
+                s.overlay_id = s.open_id
+                s.pages_open = false
+                reset_page_scroll(mut s)
+            }
+        }
+        .OpenAddPageMenu => {
+            if s.screen == Screen.Editor && s.page_slot() is .Some(_)
+                && s.input.gesture == Gesture.Idle {
+                pie_close(mut s)
+                if s.text.active { finish_text_edit(mut s, true) }
+                s.overlay = Overlay.AddPage
+                s.overlay_id = 0u64
+                s.page_mgr.add_pos = .End
+                s.page_mgr.add_kind = .Ruled
+            }
+        }
+        .SetAddPagePosition(pos) => {
+            if s.overlay == Overlay.AddPage { s.page_mgr.add_pos = pos }
+        }
+        .SetAddPageKind(kind) => {
+            if s.overlay == Overlay.AddPage { s.page_mgr.add_kind = kind }
+        }
+        .ConfirmAddPage => {
+            if s.overlay == Overlay.AddPage && s.input.gesture == Gesture.Idle {
+                if s.page_slot() is .Some((ni, pi)) {
+                    if has_unloaded_pages(s) {
+                        s.host.load_all_pages_requested = true
+                        s.host.pending_add_page = true
+                    } else {
+                        let total = s.doc.notebooks[ni].pages.len()
+                        let at = match s.page_mgr.add_pos {
+                            .End => total
+                            .Beginning => 0u64
+                            .BeforeCurrent => pi
+                        }
+                        let kind = s.page_mgr.add_kind
+                        let new_page = if kind == .Duplicate {
+                            let pg = s.doc.notebooks[ni].pages[pi].clone()
+                            pg.loaded = true
+                            pg.rev = 0u64
+                            pg
+                        } else if kind == .Blank {
+                            Page { template: TEMPLATE_BLANK, pdf_ix: -1i32, strokes: [], texts: [] }
+                        } else {
+                            Page { template: TEMPLATE_RULED, pdf_ix: -1i32, strokes: [], texts: [] }
+                        }
+                        let inserted = insert_page_at(
+                            mut s.doc.notebooks[ni], at, move new_page, std.perf.now_ns())
+                        s.pdf.page_epoch += 1u64
+                        invalidate_ink_cache(mut s)
+                        if is_continuous_layout(s) {
+                            scroll_to_page(mut s, inserted)
+                        } else {
+                            s.page_ix = inserted
+                            reset_view(mut s)
+                        }
+                        reset_history(mut s)
+                        s.doc.notebooks[ni].pages[inserted].rev = s.ink.rev
+                        s.overlay = Overlay.Closed
+                        s.overlay_id = 0u64
+                        note_zoom_activity(mut s)
+                        if s.pages_open { prime_page_manager_scroll(mut s) }
+                        mark_dirty(mut s)
+                    }
                 }
             }
         }
         .ClosePageManager => {
             s.pages_open = false
             reset_page_scroll(mut s)
-            if s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage {
+            if s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage
+                || s.overlay == Overlay.AddPage {
                 s.overlay = Overlay.Closed
                 s.overlay_id = 0u64
             }
@@ -2157,7 +2264,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .ExportPdf => {
             if s.text.active { finish_text_edit(mut s, true) }
-            if s.input.gesture == Gesture.Idle { s.host.export_requested = true }
+            if s.input.gesture == Gesture.Idle {
+                s.overlay = Overlay.Closed
+                s.overlay_id = 0u64
+                s.host.export_requested = true
+            }
         }
         .DismissNotice => {
             s.host.notice = ""

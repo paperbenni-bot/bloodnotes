@@ -240,6 +240,8 @@ pub fn ingest_search_text(mut s: State, nb_id: u64, updated_ns: u64, move pages:
 
 /// Jumps the editor to `page_ix` using the active layout (used by search result taps).
 pub fn jump_to_page(mut s: State, page_ix: u64) {
+    if s.text.active { finish_text_edit(mut s, true) }
+    if s.input.gesture != Gesture.Idle { return }
     let .Some((ni, _)) = s.page_slot() else { return }
     let total = s.doc.notebooks[ni].pages.len()
     if total == 0u64 { return }
@@ -255,6 +257,7 @@ pub fn jump_to_page(mut s: State, page_ix: u64) {
     s.pages_open = false
     reset_page_scroll(mut s)
     s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
     note_zoom_activity(mut s)
 }
 

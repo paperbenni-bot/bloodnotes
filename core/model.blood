@@ -318,6 +318,24 @@ pub fn add_notebook(mut doc: Doc, template: u8, now_ns: u64) -> u64 {
 /// Adds a page to `nb` and returns its index. Paper notebooks insert the new page after
 /// `after_ix`; PDF notebooks always append a ruled paper page after all PDF pages so the
 /// leading `pdf_pages` pages keep matching their PDF page indices.
+/// Inserts `page` at index `at` (clamped to the end), shifting later pages and returning the
+/// new page's index.
+pub fn insert_page_at(mut nb: Notebook, at: u64, move page: Page, now_ns: u64) -> u64 {
+    let idx = std.num.min<u64>(at, nb.pages.len())
+    nb.pages.push(move page)
+    let n = nb.pages.len()
+    let i = n - 1u64
+    while i > idx {
+        let tmp = nb.pages[i - 1u64].clone()
+        nb.pages[i - 1u64] = nb.pages[i].clone()
+        nb.pages[i] = move tmp
+        i -= 1u64
+    }
+    nb.pages[idx].loaded = true
+    nb.updated_ns = now_ns
+    idx
+}
+
 pub fn add_page(mut nb: Notebook, after_ix: u64, now_ns: u64) -> u64 {
     let is_pdf = nb.pdf_pages > 0u32
     let has_unloaded = for i in 0..nb.pages.len() {
@@ -325,17 +343,7 @@ pub fn add_page(mut nb: Notebook, after_ix: u64, now_ns: u64) -> u64 {
     } else { false }
     let at = if is_pdf || has_unloaded { nb.pages.len() } else { std.num.min<u64>(after_ix + 1u64, nb.pages.len()) }
     let template = if is_pdf { TEMPLATE_RULED } else { PAGE_TEMPLATE_INHERIT }
-    nb.pages.push(Page { template, pdf_ix: -1i32 })
-    let n = nb.pages.len()
-    let i = n - 1u64
-    while i > at {
-        let tmp = nb.pages[i - 1u64].clone()
-        nb.pages[i] = nb.pages[i - 1u64].clone()
-        nb.pages[i - 1u64] = move tmp
-        i -= 1u64
-    }
-    nb.updated_ns = now_ns
-    at
+    insert_page_at(mut nb, at, Page { template, pdf_ix: -1i32 }, now_ns)
 }
 
 /// Encode the whole library as JSON for host persistence.

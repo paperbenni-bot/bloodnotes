@@ -45,50 +45,31 @@ fn live_head_stamp(s: State, cut: u64, g: PageGeom, area_w: f32, area_h: f32) ->
     h
 }
 
-fn page_pill(mut v: ui.View<Msg>, s: State, total: u64) {
-    let st = pill_style(mut v)
-    let num_style = v.style(ui.Style {
-        font: ui.Font { tabular_digits: true, ..ui.Font.aligned(13.0, ui.FACE_BOLD, .Center) }
-        color: .Some(COL_INK)
-    })
-    v.row("page_pill", ui.Box {
-        w: .Hug, h: .Fixed(38.0), style: st, align: .Center, gap: 0.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 }
-    }) { mut v =>
-        pill_button(mut v, s, "prev", ICON_CHEVRON_LEFT, s.page_ix > 0u64, Msg.PrevPage)
-        let num_st = v.style(ui.Style {
-            bg: .Some(rgba(0xFFFFFF, 0.0))
-            hover_bg: .Some(COL_HOVER)
-            pressed_bg: .Some(COL_PRESSED)
-            radius: 10.0
-        })
-        v.row("num_box", ui.Box {
-            w: .Hug, h: .Fixed(28.0), align: .Center, justify: .Center, style: num_st,
-            pad: ui.Insets.xy(9.0, 0.0)
-        }) { mut v =>
-            v.on_click(Msg.OpenPageManager)
-            v.text("num", "${s.page_ix + 1u64} / $total", num_style)
-        }
-        pill_button(mut v, s, "next", ICON_CHEVRON_RIGHT, s.page_ix + 1u64 < total, Msg.NextPage)
-        vdivider(mut v, "sep", 18.0)
-        pill_button(mut v, s, "add", ICON_PLUS, true, Msg.AddPage)
-        vdivider(mut v, "sep2", 18.0)
-        let lay_icon = if s.view.page_layout == PageLayout.Vertical { ICON_ROWS }
-            else if s.view.page_layout == PageLayout.Horizontal { ICON_COLUMNS }
-            else { ICON_SINGLE_PAGE }
-        pill_button(mut v, s, "layout", lay_icon, true, Msg.CycleLayout)
-    }
-}
-
-fn zoom_pill(mut v: ui.View<Msg>, s: State) {
+fn zoom_pill(mut v: ui.View<Msg>, s: State, total: u64) {
     let st = pill_style(mut v)
     let pct = std.f32.round(s.view.zoom * 100.0).to_u64()
     let lbl = v.style(ui.Style {
         font: ui.Font { tabular_digits: true, ..ui.Font.aligned(12.0, ui.FACE_BOLD, .Center) }
         color: .Some(COL_INK)
     })
+    let page_st = v.style(ui.Style {
+        bg: .Some(rgba(0xFFFFFF, 0.0))
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 10.0
+    })
     v.row("zoom_pill", ui.Box {
         w: .Hug, h: .Fixed(38.0), style: st, align: .Center, gap: 0.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 }
     }) { mut v =>
+        v.row("page_btn", ui.Box {
+            w: .Hug, h: .Fixed(28.0), style: page_st, align: .Center, justify: .Center,
+            pad: ui.Insets.xy(8.0, 0.0)
+        }) { mut v =>
+            v.on_click(Msg.OpenPageJump)
+            v.describe_label("Go to page")
+            v.text("page_num", "${s.page_ix + 1u64} / $total", lbl)
+        }
+        vdivider(mut v, "zoom_sep", 18.0)
         pill_button(mut v, s, "zout", ICON_ZOOM_OUT, s.view.zoom > ZOOM_MIN + 0.01, Msg.ZoomOut)
         v.row("pct_btn", ui.Box { w: .Fixed(42.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
             v.on_click(Msg.ZoomReset)
@@ -531,42 +512,20 @@ fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-fn editor_top_bar(mut v: ui.View<Msg>, s: State, total: u64) {
+fn editor_top_bar(mut v: ui.View<Msg>, s: State) {
     let pad_st = v.style(ui.Style {
         pad: ui.Insets { left: 12.0, top: s.view.safe_top + 9.0, right: 12.0, bottom: 9.0 }
     })
-    // Back first, then Search, at the left; page pill optically centred with a balancing
-    // 42 pt spacer on the right.
+    // Left: Back, Search, Pages (page manager). Right: document context menu. The middle is
+    // intentionally free; page number + zoom now share the transient bottom-right pill.
     v.row("topbar", ui.Box {
         w: .Fill, h: .Fixed(s.view.safe_top + EDITOR_TOP_H), style: pad_st, align: .Center, justify: .Start, gap: 6.0
     }) { mut v =>
         icon_circle(mut v, s, "back", ICON_CHEVRON_LEFT, false, TIP_BACK, Msg.Back)
         icon_circle(mut v, s, "search", ICON_SEARCH, s.search.open, TIP_SEARCH, Msg.OpenSearch)
-        v.spacer("grow_l", .Fill, .Fixed(1.0))
-        page_pill(mut v, s, total)
-        v.spacer("grow_r", .Fill, .Fixed(1.0))
-        v.spacer("balance", .Fixed(42.0), .Fixed(1.0))
-        // Export lives in the top bar (it is an action, not a drawing tool); disabled for
-        // paper-only notebooks. Tapping asks the platform where to save the annotated PDF.
-        let export_enabled = s.pdf_active()
-        let export_st = v.style(ui.Style {
-            bg: .Some(COL_SURFACE)
-            hover_bg: .Some(if export_enabled { COL_HOVER } else { COL_SURFACE })
-            pressed_bg: .Some(if export_enabled { COL_PRESSED } else { COL_SURFACE })
-            radius: 21.0
-            shadow_blur: 8.0
-            shadow_dy: 2.0
-            shadow_alpha: 0.08
-            opacity: if export_enabled { 1.0 } else { 0.28 }
-        })
-        v.row("export", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), style: export_st, align: .Center, justify: .Center }) { mut v =>
-            if export_enabled {
-                v.on_click(Msg.ExportPdf)
-                attach_hold_tip(mut v, TIP_EXPORT, Msg.ExportPdf)
-            }
-            v.describe_label("Export annotated PDF")
-            v.image("i", ui.Size { w: 19.0, h: 19.0 }, s.icon_image(ICON_SHARE, false))
-        }
+        icon_circle(mut v, s, "pages", ICON_PAGES_GRID, false, TIP_PAGES, Msg.OpenPageManager)
+        v.spacer("grow", .Fill, .Fixed(1.0))
+        icon_circle(mut v, s, "doc_menu", ICON_MORE, false, TIP_DOC_MENU, Msg.OpenDocMenu)
     }
 }
 
@@ -584,14 +543,14 @@ fn editor_bottom_bar(mut v: ui.View<Msg>, s: State) {
 }
 
 /// Transient zoom pill: sits above the colour/options bar on the right and fades in/out.
-fn zoom_hint_overlay(mut v: ui.View<Msg>, s: State) {
+fn zoom_hint_overlay(mut v: ui.View<Msg>, s: State, total: u64) {
     let wrap_st = v.style(ui.Style { fade_enter: true, fade_exit: true, animate: true })
     let bottom_pad = s.view.safe_bottom + EDITOR_BOTTOM_H + 8.0
     v.col("zoom_hint_wrap", ui.Box {
         w: .Fill, h: .Fill, align: .End, justify: .End, style: wrap_st,
         pad: ui.Insets { left: 0.0, top: 0.0, right: 14.0, bottom: bottom_pad }
     }) { mut v =>
-        zoom_pill(mut v, s)
+        zoom_pill(mut v, s, total)
     }
 }
 
@@ -600,6 +559,8 @@ fn tip_label(s: State, tip: u8) -> str {
     match tip {
         TIP_BACK => "Back"
         TIP_SEARCH => "Search this notebook"
+        TIP_PAGES => "Pages"
+        TIP_DOC_MENU => "Document actions"
         TIP_EXPORT => "Export annotated PDF"
         TIP_PEN => "Pen"
         TIP_HIGHLIGHTER => "Highlighter"
@@ -744,8 +705,13 @@ fn hover_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
         center_x = 12.0 + 42.0 + 6.0 + 21.0
         anchor_top = s.view.safe_top + 9.0
         anchor_bottom = anchor_top + 42.0
-    } else if h == topbar.child("export") && s.pdf_active() {
-        tip = TIP_EXPORT
+    } else if h == topbar.child("pages") {
+        tip = TIP_PAGES
+        center_x = 12.0 + 42.0 + 6.0 + 42.0 + 6.0 + 21.0
+        anchor_top = s.view.safe_top + 9.0
+        anchor_bottom = anchor_top + 42.0
+    } else if h == topbar.child("doc_menu") {
+        tip = TIP_DOC_MENU
         center_x = vp.w - 12.0 - 21.0
         anchor_top = s.view.safe_top + 9.0
         anchor_bottom = anchor_top + 42.0
@@ -1002,6 +968,18 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                     v.text("t", "Pages", title_st)
                     v.text("s", "$total ${if total == 1u64 { "page" } else { "pages" }} · tap a page to jump there", sub_st)
                 }
+                let lay_icon = if s.view.page_layout == PageLayout.Vertical { ICON_ROWS }
+                    else if s.view.page_layout == PageLayout.Horizontal { ICON_COLUMNS }
+                    else { ICON_SINGLE_PAGE }
+                v.row("pages_layout", ui.Box {
+                    w: .Fixed(32.0), h: .Fixed(32.0),
+                    style: v.style(ui.Style { bg: .Some(COL_CHIP_OFF), hover_bg: .Some(COL_HOVER), pressed_bg: .Some(COL_PRESSED), radius: 16.0 }),
+                    align: .Center, justify: .Center
+                }) { mut v =>
+                    v.on_click(Msg.CycleLayout)
+                    v.describe_label("Cycle page layout")
+                    v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(lay_icon, false))
+                }
                 v.row("close", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 16.0 }), align: .Center, justify: .Center }) { mut v =>
                     v.on_click(Msg.ClosePageManager)
                     v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_X, false))
@@ -1096,7 +1074,7 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                 w: .Fill, h: .Fixed(PM_FOOT_H), style: v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 13.0 }),
                 align: .Center, justify: .Center, gap: 6.0
             }) { mut v =>
-                v.on_click(Msg.AddPage)
+                v.on_click(Msg.OpenAddPageMenu)
                 v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(ICON_PLUS, false))
                 v.text("t", "Add page", v.style(text_style(font(13.0, ui.FACE_BOLD), COL_ACCENT)))
             }
@@ -1106,6 +1084,54 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                 .Wheel { dy, .. } => .Send(Msg.ScrollBy { area: .PageManager, dy, t_ns: ev.time_ns })
                 _ => .Pass
             }
+        }
+    }
+}
+
+fn add_page_pos_chip(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { COL_CHIP_OFF })
+        hover_bg: .Some(if selected { COL_ACCENT_SOFT_PRESSED } else { COL_HOVER })
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 11.0
+        border_w: if selected { 1.2 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    let lbl = v.style(text_style(font(11.5, if selected { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }), if selected { COL_ACCENT } else { COL_INK }))
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(34.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", label, lbl)
+    }
+}
+
+fn add_page_kind_row(
+    mut v: ui.View<Msg>, s: State, key: str, icon: u64, label: str, blurb: str,
+    selected: bool, move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { COL_CHIP_OFF })
+        hover_bg: .Some(if selected { COL_ACCENT_SOFT_PRESSED } else { COL_HOVER })
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 12.0
+        border_w: if selected { 1.2 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    let badge = v.style(ui.Style { bg: .Some(if selected { COL_SURFACE } else { COL_SURFACE }), radius: 15.0 })
+    let lbl = v.style(text_style(font(13.0, ui.FACE_SEMIBOLD), if selected { COL_ACCENT } else { COL_INK }))
+    let sub = v.style(text_style(font(10.5, ui.FACE_MEDIUM), COL_MUTED))
+    v.row(key, ui.Box {
+        w: .Fill, h: .Fixed(46.0), style: st, align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0, 0.0)
+    }) { mut v =>
+        v.on_click(move msg)
+        v.row("ic", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: badge, align: .Center, justify: .Center }) { mut v =>
+            v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(icon, false))
+        }
+        v.col("tx", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            v.text("l", label, lbl)
+            v.text("s", blurb, sub)
+        }
+        if selected {
+            v.image("chk", ui.Size { w: 14.0, h: 14.0 }, s.icon_image(ICON_CHECK, false))
         }
     }
 }
@@ -1122,6 +1148,112 @@ fn page_dialog(mut v: ui.View<Msg>, s: State) {
             let b_st = v.style(text_style(font(13.0, ui.FACE_REGULAR), COL_MUTED))
             v.text_box("msg", "Page $n will be removed from this notebook. Ink on the page is lost; the original PDF file is never changed.", .Fill, .Hug, b_st)
             dialog_buttons(mut v, s, "Delete", true, Msg.ConfirmDeletePage)
+        }
+    } else if s.overlay == Overlay.PageJump {
+        let total = if s.page_slot() is .Some((ni, _)) { s.doc.notebooks[ni].pages.len() } else { 0u64 }
+        dialog_shell(mut v, s, "Go to page", Msg.CloseOverlay) { mut v, s =>
+            let b_st = v.style(text_style(font(13.0, ui.FACE_REGULAR), COL_MUTED))
+            v.text_box("hint", "Type a page number from 1 to $total.", .Fill, .Hug, b_st)
+            dialog_field(mut v, s, "Page number")
+            dialog_buttons(mut v, s, "Go", false, Msg.ConfirmPageJump)
+        }
+    } else if s.overlay == Overlay.AddPage {
+        dialog_shell(mut v, s, "Add page", Msg.CloseOverlay) { mut v, s =>
+            let sec = v.style(text_style(font(10.5, ui.FACE_SEMIBOLD), COL_MUTED))
+            v.col("add_pos_sec", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                v.text("lbl", "POSITION", sec)
+                v.row("positions", ui.Box { w: .Fill, h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+                    add_page_pos_chip(mut v, "pos_end", "At end", s.page_mgr.add_pos == .End, Msg.SetAddPagePosition(.End))
+                    add_page_pos_chip(mut v, "pos_begin", "Beginning", s.page_mgr.add_pos == .Beginning, Msg.SetAddPagePosition(.Beginning))
+                    add_page_pos_chip(mut v, "pos_before", "Before current", s.page_mgr.add_pos == .BeforeCurrent, Msg.SetAddPagePosition(.BeforeCurrent))
+                }
+            }
+            v.col("add_kind_sec", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                v.text("lbl", "PAGE", sec)
+                v.col("kinds", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    add_page_kind_row(
+                        mut v, s, "kind_dup", ICON_DUPLICATE, "Duplicate current page",
+                        "Copy this page's paper, ink and text",
+                        s.page_mgr.add_kind == .Duplicate, Msg.SetAddPageKind(.Duplicate))
+                    add_page_kind_row(
+                        mut v, s, "kind_ruled", ICON_FILE_TEXT, "Ruled page",
+                        "Lined page for writing",
+                        s.page_mgr.add_kind == .Ruled, Msg.SetAddPageKind(.Ruled))
+                    add_page_kind_row(
+                        mut v, s, "kind_blank", ICON_SINGLE_PAGE, "Blank page",
+                        "Completely empty page",
+                        s.page_mgr.add_kind == .Blank, Msg.SetAddPageKind(.Blank))
+                }
+            }
+            dialog_buttons(mut v, s, "Add page", false, Msg.ConfirmAddPage)
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum DocMenuLook {
+    Normal
+    Disabled
+    Danger
+}
+
+/// A menu row used by the editor document context menu.
+fn doc_menu_row(mut v: ui.View<Msg>, s: State, key: str, icon: u64, label: str, look: DocMenuLook, move msg: Msg) {
+    let danger = look == .Danger
+    let enabled = look != .Disabled
+    let st = v.style(ui.Style {
+        bg: .Some(rgba(0xFFFFFF, 0.0))
+        hover_bg: .Some(if danger { COL_DANGER_SOFT } else { COL_MENU_HOVER })
+        pressed_bg: .Some(if danger { COL_DANGER_SOFT } else { COL_MENU_PRESSED })
+        radius: 12.0
+        opacity: if enabled { 1.0 } else { 0.36 }
+    })
+    let badge = v.style(ui.Style { bg: .Some(if danger { COL_DANGER_SOFT } else { COL_ACCENT_SOFT }), radius: 16.0 })
+    let lbl = v.style(text_style(font(14.0, ui.FACE_SEMIBOLD), if danger { COL_DANGER } else { COL_INK }))
+    v.row(key, ui.Box {
+        w: .Fill, h: .Fixed(48.0), style: st, align: .Center, gap: 11.0, pad: ui.Insets.xy(10.0, 0.0)
+    }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.describe_label(label.clone())
+        v.row("ic", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: badge, align: .Center, justify: .Center }) { mut v =>
+            v.image("i", ui.Size { w: 17.0, h: 17.0 }, s.icon_image(icon, false))
+        }
+        v.text("l", label, lbl)
+    }
+}
+
+fn doc_menu_overlay(mut v: ui.View<Msg>, s: State, ni: u64) {
+    let nb = s.doc.notebooks[ni]
+    scrim(mut v, "doc_menu_scrim", Msg.CloseOverlay)
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 20.0
+        shadow_blur: 26.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.18
+        pad: ui.Insets.all(7.0)
+    })
+    let title_st = v.style(text_style(font(16.0, ui.FACE_BOLD), COL_INK))
+    let sub_st = v.style(text_style(font(11.0, ui.FACE_MEDIUM), COL_MUTED))
+    let w = std.num.min<f32>(300.0, std.num.max<f32>(200.0, s.view.width - 24.0))
+    let top_pad = s.view.safe_top + EDITOR_TOP_H + 2.0
+    v.col("doc_menu_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .End, justify: .Start,
+        pad: ui.Insets { left: 12.0, top: top_pad, right: 12.0, bottom: s.view.safe_bottom + 12.0 }
+    }) { mut v =>
+        v.col("doc_menu", ui.Box { w: .Fixed(w), h: .Hug, style: card_st, gap: 2.0 }) { mut v =>
+            v.col("doc_head", ui.Box {
+                w: .Fill, h: .Hug, gap: 1.0,
+                pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0 }
+            }) { mut v =>
+                v.text("title", nb.title, title_st)
+                v.text("meta", meta_text(nb), sub_st)
+            }
+            let export_look = if s.pdf_active() { DocMenuLook.Normal } else { DocMenuLook.Disabled }
+            doc_menu_row(mut v, s, "export", ICON_SHARE, "Export annotated PDF", export_look, Msg.ExportPdf)
+            doc_menu_row(mut v, s, "rename", ICON_PENCIL, "Rename document", .Normal, Msg.OpenRenameNote(nb.id))
+            doc_menu_row(mut v, s, "move", ICON_FOLDER, "Move to another folder", .Normal, Msg.OpenMoveNote(nb.id))
+            doc_menu_row(mut v, s, "delete", ICON_TRASH, "Delete document", .Danger, Msg.OpenDeleteNote(nb.id))
         }
     }
 }
@@ -2191,13 +2323,13 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                 side_scroll_pill(mut v, s, area_h)
             }
             v.col("top_wrap", ui.Box { w: .Fill, h: .Fill, justify: .Start }) { mut v =>
-                editor_top_bar(mut v, s, total)
+                editor_top_bar(mut v, s)
             }
             v.col("bottom_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
                 editor_bottom_bar(mut v, s)
             }
             if s.zoom_hint_visible {
-                zoom_hint_overlay(mut v, s)
+                zoom_hint_overlay(mut v, s, total)
             }
             if s.hold_tip != TIP_NONE {
                 hold_tooltip_overlay(mut v, s)
@@ -2212,8 +2344,16 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         if s.pages_open && !s.chrome_hidden {
             pages_overlay(mut v, s)
         }
-        if (s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage) && !s.chrome_hidden {
+        if (s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage
+            || s.overlay == Overlay.AddPage || s.overlay == Overlay.PageJump) && !s.chrome_hidden {
             page_dialog(mut v, s)
+        }
+        if s.overlay == Overlay.DocMenu && !s.chrome_hidden {
+            if notebook_index(s.doc, s.overlay_id) is .Some(ni) { doc_menu_overlay(mut v, s, ni) }
+        }
+        if (s.overlay == Overlay.RenameNote || s.overlay == Overlay.MoveNote
+            || s.overlay == Overlay.DeleteNote) && !s.chrome_hidden {
+            home_overlay(mut v, s)
         }
         if s.overlay == Overlay.ColorPicker && !s.chrome_hidden {
             color_picker_overlay(mut v, s)

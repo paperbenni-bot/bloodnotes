@@ -114,10 +114,19 @@ public final class ImeBridge {
         }
     }
 
-    private static void configureEditor(boolean wantMultiline) {
+    private static void configureEditor(boolean wantMultiline, boolean wantNumber) {
         if (editor == null) return;
         multiline = wantMultiline;
-        if (wantMultiline) {
+        if (wantNumber) {
+            editor.setSingleLine(true);
+            editor.setFilters(new InputFilter[] { new InputFilter.LengthFilter(6) });
+            editor.setInputType(InputType.TYPE_CLASS_NUMBER);
+            editor.setImeOptions(EditorInfo.IME_ACTION_GO
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+            editor.setMinLines(1);
+            editor.setMaxLines(1);
+        } else if (wantMultiline) {
             editor.setSingleLine(false);
             editor.setHorizontallyScrolling(false);
             editor.setFilters(new InputFilter[] { new InputFilter.LengthFilter(8192) });
@@ -184,22 +193,27 @@ public final class ImeBridge {
 
     /** Start a new single-line focus session: seed the hidden editor with Blood's UTF-8 text. */
     public static void show(Context context, byte[] initialBytes) {
-        showMode(context, initialBytes, false);
+        showMode(context, initialBytes, false, false);
     }
 
     /** Start a multiline editor focus session (inline page text boxes). */
     public static void showMultiline(Context context, byte[] initialBytes) {
-        showMode(context, initialBytes, true);
+        showMode(context, initialBytes, true, false);
     }
 
-    private static void showMode(Context context, byte[] initialBytes, boolean wantMultiline) {
+    /** Start a numeric-keyboard session (page number jump dialog). */
+    public static void showNumber(Context context, byte[] initialBytes) {
+        showMode(context, initialBytes, false, true);
+    }
+
+    private static void showMode(Context context, byte[] initialBytes, boolean wantMultiline, boolean wantNumber) {
         if (!(context instanceof Activity)) {
             return;
         }
         nativeDepth++;
         try {
             ensureEditor(context);
-            configureEditor(wantMultiline);
+            configureEditor(wantMultiline, wantNumber);
             Activity activity = (Activity) context;
             ViewGroup root = (ViewGroup) activity.getWindow().getDecorView();
             if (editor.getParent() == null) {

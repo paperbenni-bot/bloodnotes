@@ -3285,3 +3285,120 @@ test "hiding chrome does not shift width-limited single, horizontal or vertical 
     assert std.f32.abs(v2.x - v0.x) < 0.001 && std.f32.abs(v2.y - v0.y) < 0.001
     assert std.f32.abs(v2.scale - v0.scale) < 0.0001
 }
+
+test "page jump dialog filters digits, clamps and jumps across layouts" {
+    let s = new_editor()
+    for i in 0..4u64 { fire(mut s, Msg.AddPage) }
+    s.page_ix = 0u64
+    fire(mut s, Msg.OpenPageJump)
+    assert s.overlay == Overlay.PageJump && s.overlay_text == "1"
+    fire(mut s, Msg.SetDialogText("12x"))
+    assert s.overlay_text == "12"
+    fire(mut s, Msg.ConfirmPageJump)
+    assert s.overlay == Overlay.Closed && s.page_ix == 4u64
+    assert s.zoom_hint_visible
+    fire(mut s, Msg.OpenPageJump)
+    fire(mut s, Msg.SetDialogText("abc"))
+    assert s.overlay_text == ""
+    fire(mut s, Msg.ConfirmPageJump)
+    assert s.overlay == Overlay.PageJump
+    fire(mut s, Msg.SetDialogText("2"))
+    fire(mut s, Msg.ConfirmPageJump)
+    assert s.overlay == Overlay.Closed && s.page_ix == 1u64
+    assert page_jump_digits("1a234567") == "123456"
+    // Continuous layouts scroll to the chosen page and show the page/zoom pill again.
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 0u64)
+    fire(mut s, Msg.OpenPageJump)
+    fire(mut s, Msg.SetDialogText("3"))
+    fire(mut s, Msg.ConfirmPageJump)
+    assert s.overlay == Overlay.Closed && s.page_ix == 2u64
+    let g2 = continuous_page_geom(s, 2u64, s.view.width, s.view.height)
+    assert g2.y >= editor_chrome_top(s) - 0.5
+}
+
+test "document context menu wires export, rename, move and delete" {
+    let s = new_editor()
+    let doc_id = s.open_id
+    fire(mut s, Msg.OpenDocMenu)
+    assert s.overlay == Overlay.DocMenu && s.overlay_id == doc_id
+    fire(mut s, Msg.ExportPdf)
+    assert s.host.export_requested && s.overlay == Overlay.Closed
+    s.host.export_requested = false
+    fire(mut s, Msg.OpenDocMenu)
+    fire(mut s, Msg.OpenRenameNote(doc_id))
+    assert s.overlay == Overlay.RenameNote && s.overlay_id == doc_id
+    fire(mut s, Msg.SetDialogText("Renamed note"))
+    fire(mut s, Msg.SaveNoteTitle)
+    assert s.doc.notebooks[0].title == "Renamed note" && s.overlay == Overlay.Closed
+    let fid = add_folder_at(mut s.doc, "Work", 0u32, 0u64)
+    fire(mut s, Msg.OpenDocMenu)
+    fire(mut s, Msg.OpenMoveNote(doc_id))
+    assert s.overlay == Overlay.MoveNote && s.overlay_id == doc_id
+    fire(mut s, Msg.MoveNoteTo(fid))
+    assert s.doc.notebooks[0].folder == fid && s.host.library_dirty
+    assert s.overlay == Overlay.Closed
+    fire(mut s, Msg.OpenDocMenu)
+    fire(mut s, Msg.OpenDeleteNote(doc_id))
+    assert s.overlay == Overlay.DeleteNote && s.overlay_id == doc_id
+    fire(mut s, Msg.ConfirmDeleteNote)
+    assert s.screen == Screen.Home && s.open_id == 0u64
+    assert s.doc.notebooks.len() == 0u64 && s.host.delete_requested
+    assert s.overlay == Overlay.Closed
+}
+
+test "page manager add-page menu inserts ruled, blank and duplicate pages at chosen positions" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 220.0, 150.0)
+    // Default: ruled page at end.
+    fire(mut s, Msg.OpenAddPageMenu)
+    assert s.overlay == Overlay.AddPage
+    assert s.page_mgr.add_pos == .End && s.page_mgr.add_kind == .Ruled
+    fire(mut s, Msg.SetAddPageKind(.Blank))
+    fire(mut s, Msg.ConfirmAddPage)
+    assert s.overlay == Overlay.Closed && s.page_ix == 1u64
+    assert s.doc.notebooks[0].pages.len() == 2u64
+    assert s.doc.notebooks[0].pages[1].template == TEMPLATE_BLANK
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 0u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 1u64
+    // Beginning: ruled page inserted at index 0 and old pages shift right.
+    fire(mut s, Msg.OpenAddPageMenu)
+    fire(mut s, Msg.SetAddPagePosition(.Beginning))
+    fire(mut s, Msg.SetAddPageKind(.Ruled))
+    fire(mut s, Msg.ConfirmAddPage)
+    let nb = s.doc.notebooks[0]
+    assert nb.pages.len() == 3u64 && s.page_ix == 0u64
+    assert nb.pages[0].template == TEMPLATE_RULED && nb.pages[0].strokes.len() == 0u64
+    assert nb.pages[1].strokes.len() == 1u64
+    assert nb.pages[2].template == TEMPLATE_BLANK
+    // Before current: duplicate page 1 (the original ink page) at index 1.
+    s.page_ix = 1u64
+    reset_history(mut s)
+    fire(mut s, Msg.OpenAddPageMenu)
+    fire(mut s, Msg.SetAddPagePosition(.BeforeCurrent))
+    fire(mut s, Msg.SetAddPageKind(.Duplicate))
+    fire(mut s, Msg.ConfirmAddPage)
+    let nb2 = s.doc.notebooks[0]
+    assert nb2.pages.len() == 4u64 && s.page_ix == 1u64
+    assert nb2.pages[1].strokes.len() == 1u64 && nb2.pages[1].texts.len() == 0u64
+    assert nb2.pages[2].strokes.len() == 1u64
+    assert std.f32.abs(nb2.pages[1].strokes[0].points[0].x - 100.0) < 0.001
+    assert s.history.undo.len() == 0u64
+    // Lazy pages are loaded first; the menu stays open until the host retry succeeds.
+    let lazy = new_editor()
+    fire(mut lazy, Msg.AddPage)
+    lazy.doc.notebooks[0].pages[1].loaded = false
+    fire(mut lazy, Msg.OpenAddPageMenu)
+    fire(mut lazy, Msg.SetAddPagePosition(.Beginning))
+    fire(mut lazy, Msg.SetAddPageKind(.Blank))
+    fire(mut lazy, Msg.ConfirmAddPage)
+    assert lazy.overlay == Overlay.AddPage && lazy.doc.notebooks[0].pages.len() == 2u64
+    assert lazy.host.load_all_pages_requested && lazy.host.pending_add_page
+    lazy.host.load_all_pages_requested = false
+    lazy.host.pending_add_page = false
+    lazy.doc.notebooks[0].pages[1].loaded = true
+    fire(mut lazy, Msg.ConfirmAddPage)
+    assert lazy.overlay == Overlay.Closed && lazy.doc.notebooks[0].pages.len() == 3u64
+    assert lazy.doc.notebooks[0].pages[0].template == TEMPLATE_BLANK
+}
