@@ -943,19 +943,27 @@ test "zoom pill shows after scroll/zoom activity and hides at its deadline" {
 test "finger drags pan while taps toggle chrome; two-finger pans still work" {
     let s = new_editor()
     set_pointer_sample(mut s, 0.5, PointerKind.Finger)
-    // A still finger tap in scroll mode toggles chrome instead of flinging/panning.
+    // A still finger tap waits briefly (for a possible double tap) before toggling chrome.
     fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 320.0, p: 0.55, t_ns: 1_000_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 1_100_000_000u64 })
-    assert s.chrome_hidden
-    assert !s.zoom_hint_visible && !s.input.fling_active && s.input.gesture == Gesture.Idle
-    // Tapping again shows the UI.
+    assert !s.chrome_hidden && s.input.tap_pending && !s.input.fling_active
+    assert s.input.gesture == Gesture.Idle
+    let tap1 = s.input.tap_seq
+    fire(mut s, Msg.CanvasTapTick { seq: tap1 })
+    assert s.chrome_hidden && !s.input.tap_pending
+    assert !s.zoom_hint_visible && !s.input.fling_active
+    // Tapping again shows the UI after the confirm delay.
     fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 320.0, p: 0.55, t_ns: 1_200_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 1_280_000_000u64 })
+    assert s.chrome_hidden && s.input.tap_pending
+    let tap2 = s.input.tap_seq
+    fire(mut s, Msg.CanvasTapTick { seq: tap2 })
     assert !s.chrome_hidden
     // Moving past the tap slop pans normally instead of toggling.
     s.view.zoom = 2.0
     fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 320.0, p: 0.55, t_ns: 2_000_000_000u64 })
     fire(mut s, Msg.Move { x: 180.0, y: 300.0, p: 0.55, t_ns: 2_020_000_000u64 })
+    assert !s.input.tap_pending
     fire(mut s, Msg.ReleaseAt { t_ns: 2_020_000_000u64 })
     assert !s.chrome_hidden && s.input.gesture_moved
     // Two-finger pan works independently of the active tool.
@@ -3095,4 +3103,110 @@ test "pie closes on back, tool changes and selection clear without losing the se
     assert s2.pie.trigger_down
     clear_selection(mut s2)
     assert !s2.pie.trigger_down && !s2.pie.active && selection_count(s2) == 0u64
+}
+
+test "canvas hold opens a single-entry paste pie and pastes clipboard at the press point" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 220.0, 150.0)
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 260.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Paste me"))
+    fire(mut s, Msg.CommitText)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 50.0, y: 80.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 360.0, y: 420.0, p: 0.55, t_ns: 2_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_200_000u64 })
+    assert selection_copy(mut s)
+    clear_selection(mut s)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    let undo_before = s.history.undo.len()
+    set_pointer_sample(mut s, 0.5, PointerKind.Finger)
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 205.0, y: 430.0, p: 0.55, t_ns: 3_000_000_000u64 })
+    assert s.input.pointer_down && s.input.press_finger_gesture
+    let seq = s.input.hold_seq
+    fire(mut s, Msg.CanvasHoldTick { seq })
+    assert s.pie.active && s.pie.menu == .Context && s.pie.mode == .Tap
+    assert s.pie.items.len() == 1u64 && s.pie.items[0].action == .PasteClipboard
+    assert s.pie.items[0].label == "Paste" && s.pie.items[0].icon == ICON_PASTE
+    assert !s.input.pointer_down && s.input.gesture == Gesture.Idle
+    let g = pie_layout(s)
+    assert g.radius == 0.0
+    assert std.f32.abs(g.center_x - 205.0) < 0.01 && std.f32.abs(g.center_y - 430.0) < 0.01
+    // Lifting the finger after the long press does not toggle chrome or start a tap.
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_400_000_000u64 })
+    assert !s.chrome_hidden && !s.input.tap_pending
+    // Activating Paste inserts both objects centered on the press point, selected, as one undo.
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    let (tpx, tpy) = screen_to_page(pg, 205.0, 430.0)
+    fire(mut s, Msg.PieActivate(0u64))
+    assert !s.pie.active
+    let pasted = page_of(s)
+    assert pasted.strokes.len() == 2u64 && pasted.texts.len() == 2u64
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 1u64
+    assert s.input.text_selection.len() == 1u64 && s.input.text_selection[0] == 1u64
+    assert s.history.undo.len() == undo_before + 1u64
+    let sb = stroke_page_bbox(pasted.strokes[1])
+    let tb = text_box_aabb_in(s, pasted.texts[1])
+    let cx = std.num.min<f32>(sb.x0, tb.x0) + (std.num.max<f32>(sb.x1, tb.x1) - std.num.min<f32>(sb.x0, tb.x0)) * 0.5
+    let cy = std.num.min<f32>(sb.y0, tb.y0) + (std.num.max<f32>(sb.y1, tb.y1) - std.num.min<f32>(sb.y0, tb.y0)) * 0.5
+    let (pw, ph) = s.page_size()
+    assert std.f32.abs(cx - std.num.clamp<f32>(tpx, 0.0, pw)) < 0.5
+    assert std.f32.abs(cy - std.num.clamp<f32>(tpy, 0.0, ph)) < 0.5
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    assert selection_count(s) == 0u64
+    // Pasting an empty clipboard is a no-op.
+    s.clipboard.strokes.clear()
+    s.clipboard.texts.clear()
+    assert !selection_paste_at(mut s, 200.0, 300.0)
+}
+
+test "canvas single tap waits, double tap zooms at the tapped point, and movement cancels hold" {
+    let s = new_editor()
+    set_pointer_sample(mut s, 0.5, PointerKind.Finger)
+    // Single tap toggles chrome only after the confirm delay.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 150.0, y: 350.0, p: 0.55, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_080_000_000u64 })
+    assert s.input.tap_pending && !s.chrome_hidden
+    let single_seq = s.input.tap_seq
+    fire(mut s, Msg.CanvasTapTick { seq: single_seq })
+    assert s.chrome_hidden
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden
+    // Double tap toggles 2x zoom anchored on the tapped page point, without toggling chrome.
+    let g0 = editor_page_geom(s, s.view.width, s.view.height)
+    let (px0, py0) = screen_to_page(g0, 150.0, 350.0)
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 150.0, y: 350.0, p: 0.55, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_080_000_000u64 })
+    assert s.input.tap_pending
+    let first_seq = s.input.tap_seq
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 154.0, y: 352.0, p: 0.55, t_ns: 2_150_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_200_000_000u64 })
+    assert !s.input.tap_pending
+    assert std.f32.abs(s.view.zoom - 2.0) < 0.001
+    let g1 = editor_page_geom(s, s.view.width, s.view.height)
+    assert std.f32.abs((g1.x + px0 * g1.scale) - 150.0) < 1.0
+    assert std.f32.abs((g1.y + py0 * g1.scale) - 350.0) < 1.0
+    fire(mut s, Msg.CanvasTapTick { seq: first_seq })
+    assert !s.chrome_hidden
+    // A second double tap zooms back out to fit.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 150.0, y: 350.0, p: 0.55, t_ns: 2_500_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_560_000_000u64 })
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 150.0, y: 350.0, p: 0.55, t_ns: 2_620_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_680_000_000u64 })
+    assert std.f32.abs(s.view.zoom - 1.0) < 0.001
+    assert s.view.pan_x == 0.0 && s.view.pan_y == 0.0
+    // Moving cancels the pending hold timer; sliding off the press does not open the menu.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 400.0, p: 0.55, t_ns: 3_000_000_000u64 })
+    let hold_seq = s.input.hold_seq
+    fire(mut s, Msg.Move { x: 230.0, y: 400.0, p: 0.55, t_ns: 3_050_000_000u64 })
+    fire(mut s, Msg.CanvasHoldTick { seq: hold_seq })
+    assert !s.pie.active
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_060_000_000u64 })
+    assert !s.pie.active
+    // Holding past tap time without moving opens the paste menu even if the timer raced release.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 400.0, p: 0.55, t_ns: 4_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_400_000_000u64 })
+    assert s.pie.active && s.pie.menu == .Context && s.pie.mode == .Tap
 }

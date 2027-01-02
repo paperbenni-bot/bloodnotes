@@ -4,7 +4,7 @@
 namespace bn
 
 pub const ICON_PX: u64 = 64u64
-pub const ICON_COUNT: u64 = 39u64
+pub const ICON_COUNT: u64 = 40u64
 
 pub const ICON_PEN: u64 = 0u64
 pub const ICON_HIGHLIGHTER: u64 = 1u64
@@ -45,6 +45,7 @@ pub const ICON_STYLUS: u64 = 35u64
 pub const ICON_COPY: u64 = 36u64
 pub const ICON_DUPLICATE: u64 = 37u64
 pub const ICON_CUT: u64 = 38u64
+pub const ICON_PASTE: u64 = 39u64
 
 /// Image handle of icon `index`; `light` selects the white tint used on accent buttons.
 pub fn State.icon_image(s: State, index: u64, light: bool) -> ui.ImageId {

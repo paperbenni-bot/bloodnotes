@@ -98,6 +98,7 @@ pub enum SelectionHandle {
 pub enum PieMenu {
     Closed
     Selection
+    Context
 }
 
 /// How an open pie menu is being driven: hold-drag-release or persistent tap-to-click.
@@ -118,6 +119,7 @@ pub enum PieAction {
     CopySelection
     DuplicateSelection
     CutSelection
+    PasteClipboard
 }
 
 /// Sentinel for `PieState.held` when no directional item is highlighted.
@@ -317,6 +319,9 @@ pub enum Msg {
     PieHoldTick { seq: u64 }
     PieActivate(u64)
     PieDismiss
+    // --- full-screen canvas gesture recognition -----------------------------
+    CanvasHoldTick { seq: u64 }
+    CanvasTapTick { seq: u64 }
 }
 
 /// Full-page low-res PDF preview for a visible non-active page in continuous layout.
@@ -414,9 +419,25 @@ pub struct InputState {
     /// Pointer-down anchor/timestamp and movement slop for tap-to-toggle-chrome detection.
     pub press_x: f32 = 0.0
     pub press_y: f32 = 0.0
+    /// Logical screen-space position of the active canvas press (for tap/context gestures).
+    pub press_screen_x: f32 = 0.0
+    pub press_screen_y: f32 = 0.0
     pub press_t_ns: u64 = 0u64
     pub gesture_slop: f32 = 8.0
     pub gesture_moved: bool = false
+    /// True while a canvas press is physically down (cleared on release/cancel/long-press).
+    pub pointer_down: bool = false
+    /// This press belongs to a finger full-screen gesture (tap-toggles, long-press context).
+    pub press_finger_gesture: bool = false
+    /// Token for the long-press context-menu timer.
+    pub hold_seq: u64 = 0u64
+    /// Delayed single-tap-to-toggle-chrome recognizer state.
+    pub tap_pending: bool = false
+    pub tap_x: f32 = 0.0
+    pub tap_y: f32 = 0.0
+    pub tap_release_ns: u64 = 0u64
+    pub tap_seq: u64 = 0u64
+    pub tap_timer_armed: bool = false
     /// True while the side scroll pill is being dragged.
     pub scroll_drag_active: bool = false
     /// Bottom pill horizontal drag state (start offset is captured on press).

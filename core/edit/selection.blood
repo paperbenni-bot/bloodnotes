@@ -465,6 +465,102 @@ pub fn selection_cut(mut s: State) -> bool {
     true
 }
 
+
+/// Computes the page-space bounding box of the in-memory clipboard, or None when empty.
+fn clipboard_bbox(s: State) -> Option<InkBBox> {
+    let found = false
+    let x0: f32 = 0.0
+    let y0: f32 = 0.0
+    let x1: f32 = 0.0
+    let y1: f32 = 0.0
+    for i in 0..s.clipboard.strokes.len() {
+        let st = s.clipboard.strokes[i]
+        if st.points.len() == 0u64 { continue }
+        let b = stroke_page_bbox(st)
+        if !found {
+            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1; found = true
+        } else {
+            if b.x0 < x0 { x0 = b.x0 }
+            if b.y0 < y0 { y0 = b.y0 }
+            if b.x1 > x1 { x1 = b.x1 }
+            if b.y1 > y1 { y1 = b.y1 }
+        }
+    }
+    for i in 0..s.clipboard.texts.len() {
+        let b = text_box_aabb_in(s, s.clipboard.texts[i])
+        if !found {
+            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1; found = true
+        } else {
+            if b.x0 < x0 { x0 = b.x0 }
+            if b.y0 < y0 { y0 = b.y0 }
+            if b.x1 > x1 { x1 = b.x1 }
+            if b.y1 > y1 { y1 = b.y1 }
+        }
+    }
+    if !found { return .None }
+    .Some(InkBBox { x0, y0, x1, y1 })
+}
+
+/// Pastes the clipboard onto the active page, centering its bounding box on page point
+/// `(x, y)` (clamped so the whole pasted selection stays on the page). The new objects become
+/// the selection and one undo step; the clipboard is kept for repeated pastes.
+pub fn selection_paste_at(mut s: State, x: f32, y: f32) -> bool {
+    if s.input.gesture != Gesture.Idle { return false }
+    if s.clipboard.strokes.len() == 0u64 && s.clipboard.texts.len() == 0u64 { return false }
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    let .Some(cb) = clipboard_bbox(s) else { return false }
+    let (pw, ph) = s.page_size()
+    let bw = cb.x1 - cb.x0
+    let bh = cb.y1 - cb.y0
+    let tx = std.num.clamp<f32>(x, 0.0, pw)
+    let ty = std.num.clamp<f32>(y, 0.0, ph)
+    let dx = tx - (cb.x0 + cb.x1) * 0.5
+    let dy = ty - (cb.y0 + cb.y1) * 0.5
+    if bw <= pw { dx = std.num.clamp<f32>(dx, -cb.x0, pw - cb.x1) } else { dx = -cb.x0 }
+    if bh <= ph { dy = std.num.clamp<f32>(dy, -cb.y0, ph - cb.y1) } else { dy = -cb.y0 }
+    let new_strokes: Vec<Stroke> = []
+    for i in 0..s.clipboard.strokes.len() {
+        let st = s.clipboard.strokes[i].clone()
+        for j in 0..st.points.len() {
+            st.points[j].x += dx
+            st.points[j].y += dy
+        }
+        new_strokes.push(move st)
+    }
+    let new_texts: Vec<TextBox> = []
+    for i in 0..s.clipboard.texts.len() {
+        let tb = s.clipboard.texts[i].clone()
+        new_texts.push(TextBox {
+            x: tb.x + dx
+            y: tb.y + dy
+            w: tb.w
+            text: tb.text.clone()
+            size: tb.size
+            color: tb.color
+            rot: tb.rot
+        })
+    }
+    if new_strokes.len() == 0u64 && new_texts.len() == 0u64 { return false }
+    snapshot_page(mut s)
+    let base_s = s.doc.notebooks[ni].pages[pi].strokes.len()
+    let base_t = s.doc.notebooks[ni].pages[pi].texts.len()
+    for i in 0..new_strokes.len() {
+        s.doc.notebooks[ni].pages[pi].strokes.push(new_strokes[i].clone())
+    }
+    for i in 0..new_texts.len() {
+        s.doc.notebooks[ni].pages[pi].texts.push(new_texts[i].clone())
+    }
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    commit_pending(mut s)
+    clear_selection(mut s)
+    for i in 0..new_strokes.len() { s.input.selection.push(base_s + i) }
+    for i in 0..new_texts.len() { s.input.text_selection.push(base_t + i) }
+    s.content_rev += 1u64
+    true
+}
+
 /// Selection-tool palette tap: applies a color to the selection, or opens the picker when the
 /// swatch representing the selection's current color is tapped again.
 pub fn selection_palette_tap(mut s: State, kind: PaletteKind, ix: u64) {

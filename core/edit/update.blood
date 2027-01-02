@@ -16,6 +16,13 @@ pub const ZOOM_HINT_SHOW_NS: u64 = 1_200_000_000u64;
 pub const SIDE_HINT_SHOW_NS: u64 = 2_500_000_000u64;
 const TAP_MAX_NS: u64 = 300_000_000u64;
 const TAP_SLOP_DP: f32 = 8.0;
+/// Canvas finger gesture timing: long-press opens the context pie, single tap waits briefly so
+/// a second tap can be recognized as a double-tap zoom.
+const CANVAS_HOLD_NS: u64 = 320_000_000u64;
+const CANVAS_TAP_NS: u64 = 340_000_000u64;
+const DOUBLE_TAP_NS: u64 = 300_000_000u64;
+const DOUBLE_TAP_SLOP: f32 = 32.0;
+const DOUBLE_TAP_ZOOM: f32 = 2.0;
 
 /// Marks scroll or zoom activity so the zoom pill becomes visible and its fade-out timer
 /// restarts. Suppressed while the entire chrome is hidden.
@@ -95,6 +102,157 @@ pub fn toggle_chrome(mut s: State) {
     }
 }
 
+fn cancel_pending_tap(mut s: State) {
+    if s.input.tap_pending || s.input.tap_timer_armed {
+        s.input.tap_pending = false
+        s.input.tap_timer_armed = false
+        s.input.tap_seq += 1u64
+    }
+}
+
+/// Cancels the active canvas gesture without committing any edit or fling.
+fn cancel_canvas_gesture(mut s: State) {
+    if s.input.gesture == Gesture.Draw || s.input.gesture == Gesture.Shape {
+        s.input.current = Stroke {}
+        s.input.pending_valid = false
+        s.input.pending_page = Page {}
+    } else if s.input.gesture == Gesture.Select {
+        s.input.select_path.clear()
+    } else if s.input.gesture == Gesture.Erase {
+        s.input.erase_targets.clear()
+        if s.input.pending_valid {
+            s.input.pending_valid = false
+            s.input.pending_page = Page {}
+        }
+    } else if s.input.gesture == Gesture.MoveSelection {
+        finish_selection_transform(mut s, false)
+    } else if s.input.gesture == Gesture.Pan {
+        stop_fling_for_touch(mut s)
+        s.input.pan_gesture_active = false
+        s.input.pan_samples.clear()
+        sync_active_page(mut s)
+    }
+    s.input.gesture = Gesture.Idle
+    s.input.pointer_down = false
+    s.input.press_finger_gesture = false
+}
+
+/// Opens the single-entry context pie at the current press point and cancels the gesture that
+/// was capturing that press.
+fn open_canvas_context_menu(mut s: State) {
+    let sx = s.input.press_screen_x
+    let sy = s.input.press_screen_y
+    let allowed = s.screen == Screen.Editor && s.overlay == Overlay.Closed
+        && !s.pages_open && !s.search.open && !s.pie.active
+        && (s.chrome_hidden || (sy >= editor_chrome_top(s)
+            && sy <= s.view.height - editor_chrome_bottom(s)))
+    cancel_canvas_gesture(mut s)
+    cancel_pending_tap(mut s)
+    if !allowed { return }
+    pie_open_context(mut s, .Context, sx, sy)
+}
+
+/// Double-tap zoom: toggle between fit (1x) and 2x anchored at the tapped point (Android-style).
+fn double_tap_zoom_at(mut s: State, sx: f32, sy: f32) {
+    if s.screen != Screen.Editor || s.input.gesture != Gesture.Idle { return }
+    stop_fling_for_touch(mut s)
+    s.input.pan_samples.clear()
+    let old_z = s.view.zoom
+    let old_x = s.view.pan_x
+    let old_y = s.view.pan_y
+    if old_z > 1.05 {
+        s.view.zoom = 1.0
+        if is_continuous_layout(s) {
+            let (px, py) = scroll_pan_for_page(s, s.page_ix, canvas_area_w(s), canvas_area_h(s))
+            s.view.pan_x = px
+            s.view.pan_y = py
+            clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+        } else {
+            s.view.pan_x = 0.0
+            s.view.pan_y = 0.0
+        }
+    } else {
+        let aw = std.num.max<f32>(1.0, s.view.width)
+        let ah = std.num.max<f32>(1.0, s.view.height)
+        let target_page = s.page_ix
+        let px: f32 = 0.0
+        let py: f32 = 0.0
+        let anchor_x = sx
+        let anchor_y = sy
+        if page_at_screen(s, sx, sy, aw, ah) is .Some((hit, ppx, ppy)) {
+            target_page = hit
+            px = ppx
+            py = ppy
+        } else {
+            let (pw, ph) = s.page_size()
+            px = pw * 0.5
+            py = ph * 0.5
+        }
+        s.view.zoom = DOUBLE_TAP_ZOOM
+        s.view.pan_x = 0.0
+        s.view.pan_y = 0.0
+        let g1 = if is_continuous_layout(s) {
+            continuous_page_geom(s, target_page, aw, ah)
+        } else {
+            editor_page_geom(s, aw, ah)
+        }
+        s.view.pan_x = anchor_x - (g1.x + px * g1.scale)
+        s.view.pan_y = anchor_y - (g1.y + py * g1.scale)
+        clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+        if is_continuous_layout(s) {
+            if target_page != s.page_ix && target_page < layout_page_count(s) {
+                s.page_ix = target_page
+                reset_history(mut s)
+            }
+            sync_active_page(mut s)
+        }
+    }
+    if s.view.zoom != old_z || s.view.pan_x != old_x || s.view.pan_y != old_y {
+        note_zoom_activity(mut s)
+    }
+}
+
+/// Quick finger tap release: a second nearby tap in time becomes a double-tap zoom; otherwise
+/// the tap is held pending briefly so a later CanvasTapTick can toggle the UI chrome.
+fn register_canvas_tap(mut s: State, t_ns: u64) {
+    let up = if t_ns > 0u64 { t_ns } else { std.perf.now_ns() }
+    let sx = s.input.press_screen_x
+    let sy = s.input.press_screen_y
+    if s.input.tap_pending {
+        let dt = if up >= s.input.tap_release_ns { up - s.input.tap_release_ns } else { 0u64 }
+        let dx = sx - s.input.tap_x
+        let dy = sy - s.input.tap_y
+        if dt <= DOUBLE_TAP_NS && dx * dx + dy * dy <= DOUBLE_TAP_SLOP * DOUBLE_TAP_SLOP {
+            let tap_x = s.input.tap_x
+            let tap_y = s.input.tap_y
+            s.input.tap_pending = false
+            s.input.tap_timer_armed = false
+            s.input.tap_seq += 1u64
+            double_tap_zoom_at(mut s, tap_x, tap_y)
+            return
+        }
+    }
+    s.input.tap_pending = true
+    s.input.tap_x = sx
+    s.input.tap_y = sy
+    s.input.tap_release_ns = up
+    s.input.tap_seq += 1u64
+    s.input.tap_timer_armed = true
+}
+
+fn arm_canvas_hold_timer(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.input.pointer_down && s.input.press_finger_gesture && s.input.gesture != Gesture.Idle {
+        cmds.after(std.time.nanos(CANVAS_HOLD_NS), Msg.CanvasHoldTick { seq: s.input.hold_seq })
+    }
+}
+
+fn arm_canvas_tap_timer(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.input.tap_timer_armed {
+        s.input.tap_timer_armed = false
+        cmds.after(std.time.nanos(CANVAS_TAP_NS), Msg.CanvasTapTick { seq: s.input.tap_seq })
+    }
+}
+
 fn is_finger_tap(s: State, t_ns: u64) -> bool {
     if s.input.tool_kind != PointerKind.Finger || s.input.gesture_moved { return false }
     if s.input.press_t_ns == 0u64 { return false }
@@ -109,6 +267,7 @@ fn track_gesture_move(mut s: State, x: f32, y: f32) {
     let dy = y - s.input.press_y
     if dx * dx + dy * dy > s.input.gesture_slop * s.input.gesture_slop {
         s.input.gesture_moved = true
+        cancel_pending_tap(mut s)
     }
 }
 
@@ -709,10 +868,14 @@ fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -
     s.input.gesture_moved = false
     s.input.scroll_drag_active = false
     s.input.wheel_accum_y = 0.0
+    s.input.pointer_down = true
+    s.input.press_finger_gesture = false
     stop_fling_for_touch(mut s)
     if mode == Gesture.Text {
+        s.input.pointer_down = false
         s.input.gesture = Gesture.Idle
         s.input.pan_gesture_active = false
+        cancel_pending_tap(mut s)
         return open_text_at(mut s, x, y)
     }
     if s.text.active { finish_text_edit(mut s, true) }
@@ -724,10 +887,27 @@ fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -
         s.input.pan_last_y = y
         s.input.gesture_accum_y = 0.0
         s.input.pan_samples.clear()
+        s.input.press_screen_x = x
+        s.input.press_screen_y = y
+        s.input.press_finger_gesture = s.input.tool_kind == PointerKind.Finger
+        if s.input.press_finger_gesture {
+            s.input.hold_seq += 1u64
+        } else {
+            cancel_pending_tap(mut s)
+        }
         pan_record(mut s, t_ns)
         return false
     }
     let pg = editor_page_geom(s, s.view.width, s.view.height)
+    s.input.press_screen_x = pg.x + x * pg.scale
+    s.input.press_screen_y = pg.y + y * pg.scale
+    s.input.press_finger_gesture = s.input.tool_kind == PointerKind.Finger
+        && (mode == Gesture.Draw || mode == Gesture.Erase || mode == Gesture.Shape)
+    if s.input.press_finger_gesture {
+        s.input.hold_seq += 1u64
+    } else {
+        cancel_pending_tap(mut s)
+    }
     s.input.gesture_slop = TAP_SLOP_DP / std.num.max<f32>(pg.scale, 0.05)
     s.input.pan_gesture_active = false
     if s.page_slot() is .None { return false }
@@ -779,14 +959,23 @@ fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -
 }
 
 fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
+    let finger_gesture = s.input.press_finger_gesture
+    s.input.pointer_down = false
+    s.input.press_finger_gesture = false
+    if finger_gesture && !s.input.gesture_moved && s.input.gesture != Gesture.Idle
+        && s.input.gesture != Gesture.MoveSelection && !is_finger_tap(s, t_ns) {
+        // Held past a tap without moving (timer raced the release): treat as long-press context.
+        open_canvas_context_menu(mut s)
+        return false
+    }
     if s.input.gesture == Gesture.Draw {
         if is_finger_tap(s, t_ns) {
-            // A finger single-tap in draw mode toggles chrome instead of leaving a dot.
+            // A finger single-tap in draw mode is a full-screen tap candidate, not a dot.
             s.input.current = Stroke {}
             s.input.pending_valid = false
             s.input.pending_page = Page {}
             s.input.gesture = Gesture.Idle
-            toggle_chrome(mut s)
+            register_canvas_tap(mut s, t_ns)
             return false
         }
         finish_stroke(mut s)
@@ -805,7 +994,7 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
         }
         s.input.gesture = Gesture.Idle
         if tap {
-            toggle_chrome(mut s)
+            register_canvas_tap(mut s, t_ns)
             return false
         }
         return false
@@ -816,7 +1005,7 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
             s.input.pending_valid = false
             s.input.pending_page = Page {}
             s.input.gesture = Gesture.Idle
-            toggle_chrome(mut s)
+            register_canvas_tap(mut s, t_ns)
             return false
         }
         if s.input.current.points.len() > 0u64 {
@@ -864,10 +1053,10 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
     if s.input.gesture == Gesture.Pan {
         s.input.gesture = Gesture.Idle
         if is_finger_tap(s, t_ns) {
-            // A finger single-tap in scroll mode toggles the entire UI chrome.
+            // A finger single-tap in scroll mode is a full-screen tap / double-tap candidate.
             s.input.pan_gesture_active = false
             s.input.pan_samples.clear()
-            toggle_chrome(mut s)
+            register_canvas_tap(mut s, t_ns)
             return false
         }
         let started = start_fling_from_samples(mut s, t_ns)
@@ -1255,6 +1444,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if start_press(mut s, mode, x, y, p, t_ns) {
                 cmds.focus(page_text_editor_id(s.page_ix))
             }
+            arm_canvas_hold_timer(mut s, mut cmds)
         }
         .PressAt { page, mode, x, y, p, t_ns } => {
             // Touch-down on another visible page in continuous layout: make that page active
@@ -1275,6 +1465,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if start_press(mut s, mode, x, y, p, t_ns) {
                 cmds.focus(page_text_editor_id(s.page_ix))
             }
+            arm_canvas_hold_timer(mut s, mut cmds)
         }
         .Move { x, y, p, t_ns } => {
             s.input.last_x = x
@@ -1326,10 +1517,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Release => {
             let started = finish_pointer_release(mut s, 0u64)
             if started { schedule_fling_tick(mut s, mut cmds) }
+            arm_canvas_tap_timer(mut s, mut cmds)
         }
         .ReleaseAt { t_ns } => {
             let started = finish_pointer_release(mut s, t_ns)
             if started { schedule_fling_tick(mut s, mut cmds) }
+            arm_canvas_tap_timer(mut s, mut cmds)
         }
         .FlingTick => {
             s.input.fling_tick_pending = false
@@ -1430,6 +1623,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let _ = update_editor_hints(mut s, std.perf.now_ns())
         }
         .Cancel => {
+            s.input.pointer_down = false
+            s.input.press_finger_gesture = false
+            cancel_pending_tap(mut s)
             if s.input.scroll_drag_active {
                 s.input.scroll_drag_active = false
                 s.input.pan_gesture_active = false
@@ -1786,6 +1982,20 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 }
             }
             schedule_scroll_tick(mut s, area, mut cmds)
+        }
+        .CanvasHoldTick { seq } => {
+            if seq == s.input.hold_seq && s.input.pointer_down && s.input.press_finger_gesture
+                && !s.input.gesture_moved && s.input.gesture != Gesture.Idle {
+                open_canvas_context_menu(mut s)
+            }
+        }
+        .CanvasTapTick { seq } => {
+            if seq != s.input.tap_seq || !s.input.tap_pending { return move cmds }
+            s.input.tap_pending = false
+            if s.screen == Screen.Editor && s.overlay == Overlay.Closed && !s.pages_open
+                && !s.search.open && !s.pie.active && !s.text.active && s.input.gesture == Gesture.Idle {
+                toggle_chrome(mut s)
+            }
         }
         .PieTriggerDown { menu, x, y } => {
             pie_trigger_down(mut s, menu, x, y, mut cmds)

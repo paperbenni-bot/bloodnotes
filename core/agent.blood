@@ -185,6 +185,14 @@ fn run_cmd(mut s: State, cmd: str) {
         let _ = selection_duplicate(mut s)
     } else if cmd == "selection-cut" {
         let _ = selection_cut(mut s)
+    } else if cmd == "selection-paste" {
+        let (pw, ph) = s.page_size()
+        let _ = selection_paste_at(mut s, pw * 0.5, ph * 0.5)
+    } else if cmd.starts_with("context-pie ") {
+        let vals = parse_f32_list(cmd[12u64..cmd.len])
+        if vals.len() >= 2u64 {
+            pie_open_context(mut s, .Context, vals[0] * s.view.width, vals[1] * s.view.height)
+        }
     } else if cmd == "pie" || cmd == "pie-tap" || cmd.starts_with("pie-hold") {
         if selection_count(s) > 0u64 && s.input.gesture == Gesture.Idle {
             let pg = editor_page_geom(s, s.view.width, s.view.height)

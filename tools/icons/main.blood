@@ -1,10 +1,10 @@
-/// Rasterises the 39 Lucide icons used by the UI (ISC License, see third_party/lucide/LICENSE)
+/// Rasterises the 40 Lucide icons used by the UI (ISC License, see third_party/lucide/LICENSE)
 /// and writes them to stdout as a Blood constant; `blood run gen_icons.main >
 /// core/ui/icon_masks.blood` refreshes the baked masks.
 namespace gen_icons
 
 const ICON_PX: u64 = 64u64
-const ICON_COUNT: u64 = 39u64
+const ICON_COUNT: u64 = 40u64
 
 priv fn base64_encode(bytes: [u8]) -> str {
     let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -76,6 +76,7 @@ fn icon_body(index: u64) -> str {
     else if index == 36u64 { "<rect width='14' height='14' x='8' y='8' rx='2' ry='2'/> <path d='M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'/>" }
     else if index == 37u64 { "<line x1='15' x2='15' y1='12' y2='18'/> <line x1='12' x2='18' y1='15' y2='15'/> <rect width='14' height='14' x='8' y='8' rx='2' ry='2'/> <path d='M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'/>" }
     else if index == 38u64 { "<circle cx='6' cy='6' r='3'/> <path d='M8.12 8.12 12 12'/> <path d='M20 4 8.12 15.88'/> <circle cx='6' cy='18' r='3'/> <path d='M14.8 14.8 20 20'/>" }
+    else if index == 39u64 { "<rect width='8' height='4' x='8' y='2' rx='1' ry='1'/> <path d='M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2'/>" }
     else { "" }
 }
 

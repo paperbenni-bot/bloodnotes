@@ -349,13 +349,15 @@ pub fn pie_item_hit(s: State, x: f32, y: f32) -> u64 {
     PIE_NO_ITEM
 }
 
-/// Item catalog for each reusable menu. Selection uses the copy/duplicate/cut pilot actions.
+/// Item catalog for each reusable menu.
 pub fn pie_menu_items(menu: PieMenu) -> Vec<PieItem> {
     let items: Vec<PieItem> = []
     if menu == .Selection {
         items.push(PieItem { icon: ICON_COPY, label: "Copy", action: .CopySelection })
         items.push(PieItem { icon: ICON_DUPLICATE, label: "Duplicate", action: .DuplicateSelection })
         items.push(PieItem { icon: ICON_CUT, label: "Cut", action: .CutSelection })
+    } else if menu == .Context {
+        items.push(PieItem { icon: ICON_PASTE, label: "Paste", action: .PasteClipboard })
     }
     move items
 }
@@ -417,8 +419,24 @@ fn pie_apply_action(mut s: State, action: PieAction) {
         .CopySelection => { let _ = selection_copy(mut s) }
         .DuplicateSelection => { let _ = selection_duplicate(mut s) }
         .CutSelection => { let _ = selection_cut(mut s) }
+        .PasteClipboard => {
+            let g = editor_page_geom(s, s.view.width, s.view.height)
+            let (px, py) = screen_to_page(g, s.pie.anchor_x, s.pie.anchor_y)
+            let _ = selection_paste_at(mut s, px, py)
+        }
         .Noop => ()
     }
+}
+
+/// Opens a menu directly in persistent tap mode at screen point `(x, y)`, used by full-screen
+/// long-press context menus that do not go through the selection trigger button.
+pub fn pie_open_context(mut s: State, menu: PieMenu, x: f32, y: f32) {
+    if menu == .Closed || s.screen != Screen.Editor || s.pie.active { return }
+    stop_fling_for_touch(mut s)
+    s.pie.trigger_down = false
+    s.pie.trigger_menu = .Closed
+    s.pie.trigger_seq += 1u64
+    pie_open_menu(mut s, menu, x, y, .Tap)
 }
 
 pub fn pie_trigger_down(mut s: State, menu: PieMenu, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
