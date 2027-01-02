@@ -36,7 +36,7 @@ fn pie_bubble_node(
             }
             let label = pie_bubble_index_label(s, i)
             if label.len() > 0u64 { v.describe_label(label) }
-            v.stack("disc", ui.Box {
+            v.col("disc", ui.Box {
                 w: .Fixed(size), h: .Fixed(size), style: disc_st, align: .Center, justify: .Center
             }) { mut v =>
                 v.decorative()
@@ -152,6 +152,27 @@ fn pie_overlay(
             v.on_click(Msg.PieDismiss)
         }
         pie_overflow_list(mut v, s, g, label_alpha, area_w, area_h)
+        let hub_st = v.style(ui.Style {
+            bg: .Some(COL_SURFACE)
+            radius: PIE_HUB_RADIUS
+            border_w: 1.6
+            border: .Some(COL_ACCENT)
+            shadow_blur: 10.0
+            shadow_dy: 3.0
+            shadow_alpha: 0.16
+            opacity: std.num.clamp<f32>(k * 1.5, 0.0, 1.0)
+            scale: k
+        })
+        let hub_dot_st = v.style(ui.Style { bg: .Some(COL_ACCENT), radius: 3.0 })
+        place_screen_element(mut v, "pie_hub", area_w, area_h, g.center_x, g.center_y, PIE_HUB_SIZE, PIE_HUB_SIZE) { mut v =>
+            v.col("hub", ui.Box {
+                w: .Fixed(PIE_HUB_SIZE), h: .Fixed(PIE_HUB_SIZE), style: hub_st,
+                align: .Center, justify: .Center
+            }) { mut v =>
+                v.decorative()
+                v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: hub_dot_st })
+            }
+        }
         for i in 0..g.pie_count {
             let a = pie_slot_angle(i, n)
             let bcx = g.center_x + std.f32.cos(a) * g.radius * k
@@ -193,7 +214,7 @@ fn pie_selection_trigger(mut v: ui.View<Msg>, s: State, area_w: f32, area_h: f32
         opacity: hidden
     })
     place_screen_element(mut v, "sel_pie_trigger", area_w, area_h, tx, ty, PIE_TRIGGER_HIT, PIE_TRIGGER_HIT) { mut v =>
-        v.stack("hit", ui.Box {
+        v.col("hit", ui.Box {
             w: .Fixed(PIE_TRIGGER_HIT), h: .Fixed(PIE_TRIGGER_HIT), style: hit_st,
             align: .Center, justify: .Center
         }) { mut v =>
@@ -206,7 +227,7 @@ fn pie_selection_trigger(mut v: ui.View<Msg>, s: State, area_w: f32, area_h: f32
                 }
             })
             v.describe_label("Selection actions")
-            v.stack("disc", ui.Box {
+            v.col("disc", ui.Box {
                 w: .Fixed(PIE_TRIGGER_SIZE), h: .Fixed(PIE_TRIGGER_SIZE), style: circle_st,
                 align: .Center, justify: .Center
             }) { mut v =>

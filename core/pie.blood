@@ -17,7 +17,11 @@ pub const PIE_LABEL_PAD_X: f32 = 8.0
 pub const PIE_LABEL_FONT: f32 = 12.5
 /// Label alpha spring target switches on once the bubbles have expanded far enough.
 pub const PIE_LABEL_FADE_AT: f32 = 0.82
-pub const PIE_LIST_TOP: f32 = 12.0
+/// Small decorative circle at the pie center; the menu bounds always include it.
+pub const PIE_HUB_SIZE: f32 = 22.0
+pub const PIE_HUB_RADIUS: f32 = 11.0
+/// Overflow list starts below the center hub with a little breathing room.
+pub const PIE_LIST_TOP: f32 = 25.0
 pub const PIE_LIST_ROW_H: f32 = 42.0
 pub const PIE_LIST_PAD_Y: f32 = 6.0
 pub const PIE_LIST_PAD_X: f32 = 6.0
@@ -129,12 +133,11 @@ pub fn pie_layout_items(
     let pie_count = if overflow { 3u64 } else { n }
     let radius = pie_radius_for(pie_count, overflow)
     let r = PIE_ITEM_RADIUS
-    // Bounds relative to the unshifted menu center.
-    let bx0: f32 = -r
-    let by0: f32 = -r
-    let bx1: f32 = r
-    let by1: f32 = r
-    let found = false
+    // Bounds relative to the unshifted menu center, including the center hub circle.
+    let bx0: f32 = -PIE_HUB_RADIUS
+    let by0: f32 = -PIE_HUB_RADIUS
+    let bx1: f32 = PIE_HUB_RADIUS
+    let by1: f32 = PIE_HUB_RADIUS
     for i in 0..pie_count {
         let a = pie_slot_angle(i, n)
         let dx = std.f32.cos(a) * radius
@@ -143,15 +146,10 @@ pub fn pie_layout_items(
         let iy0 = dy - r
         let ix1 = dx + r
         let iy1 = dy + r
-        if !found {
-            bx0 = ix0; by0 = iy0; bx1 = ix1; by1 = iy1
-            found = true
-        } else {
-            if ix0 < bx0 { bx0 = ix0 }
-            if iy0 < by0 { by0 = iy0 }
-            if ix1 > bx1 { bx1 = ix1 }
-            if iy1 > by1 { by1 = iy1 }
-        }
+        if ix0 < bx0 { bx0 = ix0 }
+        if iy0 < by0 { by0 = iy0 }
+        if ix1 > bx1 { bx1 = ix1 }
+        if iy1 > by1 { by1 = iy1 }
         let item = items[i]
         if item.label.len() > 0u64 {
             let lx0 = dx + r + PIE_LABEL_GAP
