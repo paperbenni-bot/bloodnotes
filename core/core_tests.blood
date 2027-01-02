@@ -2282,17 +2282,11 @@ test "selection transform moves, scales and rotates strokes without per-frame pa
     assert std.f32.abs(b1s.x0 - b1.x0) < 0.05 && std.f32.abs(b1s.y0 - b1.y0) < 0.05
     assert std.f32.abs((b1s.x1 - b1s.x0) - (b1.x1 - b1.x0) * 1.5) < 0.5
     assert std.f32.abs((b1s.y1 - b1s.y0) - (b1.y1 - b1.y0) * 1.5) < 0.5
-    // Rotate from the knob above the box by 90 degrees clockwise.
-    let b2 = selection_bbox(s) ?? return
-    let c2x = (b2.x0 + b2.x1) * 0.5
-    let c2y = (b2.y0 + b2.y1) * 0.5
-    let pg = editor_page_geom(s, s.view.width, s.view.height)
-    let kx = c2x
-    let ky = b2.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
-    let kdist = std.f32.sqrt((kx - c2x) * (kx - c2x) + (ky - c2y) * (ky - c2y))
+    // Rotate from the top-right corner knob by 90 degrees clockwise.
+    let (kx, ky, tx, ty) = selection_rotate_90_pts(s)
     fire(mut s, Msg.Press { mode: Gesture.Select, x: kx, y: ky, p: 0.55, t_ns: 5_000_000u64 })
     assert s.input.sel_action == .Rotate
-    fire(mut s, Msg.Move { x: c2x + kdist, y: c2y, p: 0.55, t_ns: 5_100_000u64 })
+    fire(mut s, Msg.Move { x: tx, y: ty, p: 0.55, t_ns: 5_100_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 5_200_000u64 })
     let rotated = page_of(s)
     let rb = selection_bbox(s) ?? return
@@ -2333,8 +2327,9 @@ test "selection exposes 8 resize handles plus rotate and supports free, snapped 
     assert selection_handle_hit(s, cx, b.y1, pg.scale) == .ScaleBottom
     assert selection_handle_hit(s, b.x0, b.y1, pg.scale) == .ScaleBottomLeft
     assert selection_handle_hit(s, b.x0, cy, pg.scale) == .ScaleLeft
-    let knob_y = b.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
-    assert selection_handle_hit(s, cx, knob_y, pg.scale) == .Rotate
+    let (knob_x, knob_y) = selection_knob_point(b, pg.scale)
+    assert knob_x > b.x1 && knob_y < b.y0
+    assert selection_handle_hit(s, knob_x, knob_y, pg.scale) == .Rotate
     // Visual handles are compact.
     assert SEL_CORNER_SIZE <= 15.0 && SEL_KNOB_SIZE <= 26.0
     let orig = page_of(s)
@@ -2497,14 +2492,9 @@ test "rotated text fallback specs cover committed boxes and live selection previ
     fire(mut s, Msg.Press { mode: Gesture.Select, x: ob.x0 - 12.0, y: ob.y0 - 12.0, p: 0.55, t_ns: 2_000_000u64 })
     fire(mut s, Msg.Move { x: ob.x1 + 12.0, y: ob.y1 + 12.0, p: 0.55, t_ns: 2_500_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
-    let b = selection_bbox(s) ?? return
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
-    let pg = editor_page_geom(s, s.view.width, s.view.height)
-    let ky = b.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
-    let dist = cy - ky
-    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: ky, p: 0.55, t_ns: 4_000_000u64 })
-    fire(mut s, Msg.Move { x: cx + dist, y: cy, p: 0.55, t_ns: 4_100_000u64 })
+    let (kx, ky, tx, ty) = selection_rotate_90_pts(s)
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: kx, y: ky, p: 0.55, t_ns: 4_000_000u64 })
+    fire(mut s, Msg.Move { x: tx, y: ty, p: 0.55, t_ns: 4_100_000u64 })
     assert s.input.sel_action == .Rotate && s.input.pending_valid
     let mid = rot_text_collect(s)
     assert mid.len() == 1u64 && mid[0].slot == rot_text_sel_slot(0u64)
@@ -2554,15 +2544,13 @@ test "mixed ink and text selections rotate together with live preview and undo" 
     fire(mut s, Msg.Move { x: 450.0, y: 450.0, p: 0.55, t_ns: 2_500_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
     assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    let (kx, ky, tx, ty) = selection_rotate_90_pts(s)
     let b = selection_bbox(s) ?? return
     let cx = (b.x0 + b.x1) * 0.5
     let cy = (b.y0 + b.y1) * 0.5
-    let pg = editor_page_geom(s, s.view.width, s.view.height)
-    let ky = b.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
-    let dist = cy - ky
-    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: ky, p: 0.55, t_ns: 4_000_000u64 })
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: kx, y: ky, p: 0.55, t_ns: 4_000_000u64 })
     assert s.input.sel_action == .Rotate
-    fire(mut s, Msg.Move { x: cx + dist, y: cy, p: 0.55, t_ns: 4_100_000u64 })
+    fire(mut s, Msg.Move { x: tx, y: ty, p: 0.55, t_ns: 4_100_000u64 })
     // Mid-drag preview transforms both object kinds without mutating page data yet.
     assert s.input.pending_valid
     let preview = selection_transform_text(s, s.input.pending_page.texts[0])
@@ -2762,6 +2750,18 @@ test "selection recolor and refill apply to strokes, shapes and text with undo" 
     assert page_of(s).texts[0].color == 0x23262D
 }
 
+/// Rotation knob press point and the point 90 degrees clockwise around the selection centre.
+fn selection_rotate_90_pts(s: State) -> (f32, f32, f32, f32) {
+    let .Some(b) = selection_bbox(s) else { return (0.0, 0.0, 0.0, 0.0) }
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let (kx, ky) = selection_knob_point(b, pg.scale)
+    let dx = kx - cx
+    let dy = ky - cy
+    (kx, ky, cx - dy, cy + dx)
+}
+
 fn new_selection_editor() -> State {
     let s = new_editor()
     fire(mut s, Msg.SetTool(TOOL_PEN))
@@ -2906,15 +2906,50 @@ test "pie layout fits up to eight items around the center, clamps near edges and
     let (tx, ty) = pie_trigger_pos(ts, pg, ts.view.width, ts.view.height)
     assert tx >= PIE_TRIGGER_HIT * 0.5 && tx <= ts.view.width - PIE_TRIGGER_HIT * 0.5
     assert ty >= PIE_TRIGGER_HIT * 0.5 && ty <= ts.view.height - PIE_TRIGGER_HIT * 0.5
+    // The trigger sits above the middle of the selection (where the rotate knob used to be),
+    // and the rotate knob is at the top-right corner instead.
+    let tb = selection_bbox(ts) ?? return
+    let scx = pg.x + (tb.x0 + tb.x1) * 0.5 * pg.scale
+    let scy0 = pg.y + tb.y0 * pg.scale
+    assert std.f32.abs(tx - scx) < 0.01
+    assert std.f32.abs(ty - (scy0 - PIE_TRIGGER_RISE)) < 0.01
+    let (knx, kny) = selection_knob_point(tb, pg.scale)
+    assert knx > tb.x1 && kny < tb.y0
+}
+
+test "three-item pies use equal angles and single-entry pies center their entry" {
+    let a0 = pie_slot_angle(0u64, 3u64)
+    let a1 = pie_slot_angle(1u64, 3u64)
+    let a2 = pie_slot_angle(2u64, 3u64)
+    let third = 6.28318530718 / 3.0
+    assert std.f32.abs((a1 - a0) - third) < 0.0001
+    assert std.f32.abs((a2 - a1) - third) < 0.0001
+    assert std.f32.abs((a0 + 6.28318530718 - a2) - third) < 0.0001
+    // Single-entry menus place their only entry at the center (radius zero).
+    let one: Vec<PieItem> = []
+    one.push(PieItem { icon: ICON_COPY, label: "Paste", action: .Noop })
+    let og = pie_layout_items(one, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert og.pie_count == 1u64 && og.radius == 0.0
+    assert std.f32.abs(og.center_x - 205.5) < 0.01 && std.f32.abs(og.center_y - 430.0) < 0.01
+    let s = new_editor()
+    s.pie.items = one
+    s.pie.active = true
+    s.pie.mode = .Tap
+    s.pie.anchor_x = 205.5
+    s.pie.anchor_y = 430.0
+    assert pie_item_hit(s, 205.5, 430.0) == 0u64
+    assert pie_item_hit(s, 205.5, 360.0) == PIE_NO_ITEM
 }
 
 test "pie tap mode needs an explicit item click while hold mode triggers from drag direction" {
     let s = new_selection_editor()
     assert selection_count(s) == 1u64
     assert s.clipboard.strokes.len() == 0u64
-    // Short press + release opens a persistent tap-mode menu; stale hold ticks are ignored.
+    // Pressing the trigger opens the menu immediately in pending mode; a quick release
+    // commits persistent tap mode, and stale hold ticks are ignored.
     fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
-    assert s.pie.trigger_down && !s.pie.active
+    assert s.pie.trigger_down && s.pie.active && s.pie.mode == .Pending
+    assert s.pie.menu == .Selection && s.pie.items.len() == 3u64
     let seq_tap = s.pie.trigger_seq
     fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
     assert s.pie.active && s.pie.mode == .Tap && s.pie.menu == .Selection
@@ -2934,9 +2969,11 @@ test "pie tap mode needs an explicit item click while hold mode triggers from dr
     fire(mut s, Msg.PieActivate(0u64))
     assert !s.pie.active && s.pie.mode == .Idle && s.pie.items.len() == 0u64
     assert s.clipboard.strokes.len() == 1u64 && selection_count(s) == 1u64
-    // Hold: opening on the timer, highlighting the dragged direction and releasing triggers it.
+    // Hold: the visible pending menu switches to hold mode on the hold timer (or as soon as
+    // the finger slides off the trigger); releasing in a direction triggers that entry.
     let undo_before = s.history.undo.len()
     fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Pending
     let seq_hold = s.pie.trigger_seq
     fire(mut s, Msg.PieHoldTick { seq: seq_hold })
     assert s.pie.active && s.pie.mode == .Hold && s.pie.held == PIE_NO_ITEM
@@ -2957,7 +2994,18 @@ test "pie tap mode needs an explicit item click while hold mode triggers from dr
     assert std.f32.abs(after_dup.strokes[1].points[0].x - (before_dup.strokes[0].points[0].x + SELECTION_DUPLICATE_OFFSET)) < 0.001
     assert s.input.selection.len() == 1u64 && s.input.selection[0] == 1u64
     assert s.history.undo.len() == undo_before + 1u64
-    // Cancel aborts a pending hold and invalidates its timer.
+    // Sliding off the trigger while still pending switches to hold immediately, without
+    // waiting for the hold timer.
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Pending
+    let seq_slide = s.pie.trigger_seq
+    fire(mut s, Msg.PieTriggerMove { x: 235.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Hold
+    fire(mut s, Msg.PieHoldTick { seq: seq_slide })
+    assert s.pie.mode == .Hold
+    fire(mut s, Msg.PieTriggerCancel)
+    assert !s.pie.trigger_down && !s.pie.active
+    // Cancel aborts a pending press and invalidates its timer too.
     fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
     let seq_cancel = s.pie.trigger_seq
     fire(mut s, Msg.PieTriggerCancel)

@@ -216,25 +216,27 @@ fn pie_overlay(
             pie_item_node(mut v, s, i, bcx, bcy, k, label_alpha, area_w, area_h)
         }
         pie_hold_cone(mut v, s, g, k, area_w, area_h)
-        let hub_st = v.style(ui.Style {
-            bg: .Some(COL_SURFACE)
-            radius: PIE_HUB_RADIUS
-            border_w: 1.6
-            border: .Some(COL_ACCENT)
-            shadow_blur: 10.0
-            shadow_dy: 3.0
-            shadow_alpha: 0.16
-            opacity: std.num.clamp<f32>(k * 1.5, 0.0, 1.0)
-            scale: k
-        })
-        let hub_dot_st = v.style(ui.Style { bg: .Some(COL_ACCENT), radius: 3.0 })
-        place_screen_element(mut v, "pie_hub", area_w, area_h, g.center_x, g.center_y, PIE_HUB_SIZE, PIE_HUB_SIZE) { mut v =>
-            v.col("hub", ui.Box {
-                w: .Fixed(PIE_HUB_SIZE), h: .Fixed(PIE_HUB_SIZE), style: hub_st,
-                align: .Center, justify: .Center
-            }) { mut v =>
-                v.decorative()
-                v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: hub_dot_st })
+        if n > 1u64 {
+            let hub_st = v.style(ui.Style {
+                bg: .Some(COL_SURFACE)
+                radius: PIE_HUB_RADIUS
+                border_w: 1.6
+                border: .Some(COL_ACCENT)
+                shadow_blur: 10.0
+                shadow_dy: 3.0
+                shadow_alpha: 0.16
+                opacity: std.num.clamp<f32>(k * 1.5, 0.0, 1.0)
+                scale: k
+            })
+            let hub_dot_st = v.style(ui.Style { bg: .Some(COL_ACCENT), radius: 3.0 })
+            place_screen_element(mut v, "pie_hub", area_w, area_h, g.center_x, g.center_y, PIE_HUB_SIZE, PIE_HUB_SIZE) { mut v =>
+                v.col("hub", ui.Box {
+                    w: .Fixed(PIE_HUB_SIZE), h: .Fixed(PIE_HUB_SIZE), style: hub_st,
+                    align: .Center, justify: .Center
+                }) { mut v =>
+                    v.decorative()
+                    v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: hub_dot_st })
+                }
             }
         }
     }

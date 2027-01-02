@@ -7,7 +7,7 @@ namespace bn
 /// bubbles and the remaining items become a normal context-menu list below them.
 pub const PIE_MAX_ITEMS: u64 = 8u64
 /// Hold duration before a trigger press switches from tap mode to hold/drag mode.
-pub const PIE_HOLD_NS: u64 = 260_000_000u64
+pub const PIE_HOLD_NS: u64 = 300_000_000u64
 pub const PIE_ITEM_RADIUS: f32 = 24.0
 /// Item height (also the diameter of an icon-only entry's circle).
 pub const PIE_ITEM_SIZE: f32 = 48.0
@@ -51,6 +51,8 @@ pub const PIE_OVERFLOW_SIDE_ANGLE: f32 = 0.82030475
 /// Trigger button visuals (selection context-menu dots).
 pub const PIE_TRIGGER_SIZE: f32 = 32.0
 pub const PIE_TRIGGER_HIT: f32 = 44.0
+/// Screen gap from the selection's top edge to the trigger centre.
+pub const PIE_TRIGGER_RISE: f32 = 38.0
 
 /// Final screen-space layout of an open pie menu, after shifting it inside safe screen bounds.
 @derive(Copy)
@@ -164,28 +166,22 @@ pub fn pie_slot_angle(index: u64, total_items: u64) -> f32 {
 }
 
 
-/// Screen-space center of the selection context-menu trigger button. Prefers just outside the
-/// selection's top-right corner, choosing left/bottom when the screen edge leaves no room, and
-/// always stays inside the stage between the editor bars.
+/// Screen-space center of the selection context-menu trigger button, above the middle of the
+/// selection's top edge (where the rotate knob used to sit) so the pie opens around the finger
+/// without shifting to a corner. Clamped inside the stage between the editor bars.
 pub fn pie_trigger_pos(s: State, g: PageGeom, area_w: f32, area_h: f32) -> (f32, f32) {
     let .Some(b) = selection_bbox(s) else { return (area_w * 0.5, area_h * 0.5) }
     let x0 = g.x + b.x0 * g.scale
     let x1 = g.x + b.x1 * g.scale
     let y0 = g.y + b.y0 * g.scale
-    let y1 = g.y + b.y1 * g.scale
     let half = PIE_TRIGGER_HIT * 0.5
     let l = s.view.safe_left + half + 4.0
     let r = std.num.max<f32>(l, area_w - s.view.safe_right - half - 4.0)
     let top = editor_chrome_top(s) + half + 4.0
     let bot = std.num.max<f32>(top, area_h - editor_chrome_bottom(s) - half - 4.0)
-    let gap = 28.0
-    let tx = if r - x1 >= gap { x1 + gap }
-        else if x0 - l >= gap { x0 - gap }
-        else { std.num.clamp<f32>(x1 - gap, l, r) }
-    let ty = if y0 - top >= gap { y0 - gap }
-        else if bot - y1 >= gap { y1 + gap }
-        else { std.num.clamp<f32>(y0 + gap, top, bot) }
-    (std.num.clamp<f32>(tx, l, r), std.num.clamp<f32>(ty, top, bot))
+    let tx = std.num.clamp<f32>((x0 + x1) * 0.5, l, r)
+    let ty = std.num.clamp<f32>(y0 - PIE_TRIGGER_RISE, top, bot)
+    (tx, ty)
 }
 
 /// Computes physical bounds and the final shifted layout for any pie item list.
@@ -202,7 +198,9 @@ pub fn pie_layout_items(
     }
     let overflow = n > PIE_MAX_ITEMS
     let pie_count = if overflow { 3u64 } else { n }
-    let radius = pie_fit_radius(items, pie_count, n, pie_radius_for(pie_count, overflow))
+    // A single-entry menu sits in the middle (radius zero) and omits the center hub.
+    let base_radius = pie_radius_for(pie_count, overflow)
+    let radius = if n == 1u64 { 0.0 } else { pie_fit_radius(items, pie_count, n, base_radius) }
     // Bounds relative to the unshifted menu center, including the center hub circle.
     let bx0: f32 = -PIE_HUB_RADIUS
     let by0: f32 = -PIE_HUB_RADIUS
@@ -405,6 +403,15 @@ fn pie_open_menu(mut s: State, menu: PieMenu, ax: f32, ay: f32, mode: PieInputMo
     s.content_rev += 1u64
 }
 
+/// Switches a pending trigger press into hold/drag mode once the pointer has moved far enough
+/// or the press has lasted longer than a tap.
+fn pie_enter_hold(mut s: State) {
+    if !s.pie.active || s.pie.mode != .Pending { return }
+    s.pie.mode = .Hold
+    s.pie.held = pie_hold_index(s, s.pie.pointer_x, s.pie.pointer_y)
+    s.content_rev += 1u64
+}
+
 fn pie_apply_action(mut s: State, action: PieAction) {
     match action {
         .CopySelection => { let _ = selection_copy(mut s) }
@@ -428,15 +435,28 @@ pub fn pie_trigger_down(mut s: State, menu: PieMenu, x: f32, y: f32, mut cmds: u
     s.pie.mode = .Idle
     s.pie.menu = .Closed
     s.pie.trigger_seq += 1u64
+    // Open immediately on press; tap vs. hold is decided retrospectively from the release
+    // timing/movement while the same menu stays visible.
+    pie_open_menu(mut s, menu, x, y, .Pending)
+    if !s.pie.active {
+        s.pie.trigger_down = false
+        s.pie.trigger_menu = .Closed
+        return
+    }
     cmds.after(std.time.nanos(PIE_HOLD_NS), Msg.PieHoldTick { seq: s.pie.trigger_seq })
-    s.content_rev += 1u64
 }
 
 pub fn pie_trigger_move(mut s: State, x: f32, y: f32) {
     if !s.pie.trigger_down { return }
     s.pie.pointer_x = x
     s.pie.pointer_y = y
-    if s.pie.active && s.pie.mode == .Hold {
+    if s.pie.active && s.pie.mode == .Pending {
+        let dx = x - s.pie.trigger_x
+        let dy = y - s.pie.trigger_y
+        if dx * dx + dy * dy >= PIE_HOLD_MOVE * PIE_HOLD_MOVE {
+            pie_enter_hold(mut s)
+        }
+    } else if s.pie.active && s.pie.mode == .Hold {
         let h = pie_hold_index(s, x, y)
         if h != s.pie.held {
             s.pie.held = h
@@ -459,12 +479,21 @@ pub fn pie_trigger_up(mut s: State, x: f32, y: f32) {
         s.content_rev += 1u64
         return
     }
+    if s.pie.active && s.pie.mode == .Pending {
+        // Quick release without sliding off: the already-visible menu becomes persistent
+        // click-to-choose tap mode. Any stale hold tick is invalidated.
+        s.pie.trigger_down = false
+        s.pie.trigger_seq += 1u64
+        s.pie.mode = .Tap
+        s.pie.held = PIE_NO_ITEM
+        s.content_rev += 1u64
+        return
+    }
     if s.pie.active && s.pie.mode == .Tap {
         s.pie.trigger_down = false
         return
     }
-    // Short press + release opens the persistent tap-mode menu. It must be a new click on an
-    // item to activate; releasing the trigger itself never activates an item.
+    // Fallback if the menu never opened: open it in tap mode on release.
     let menu = s.pie.trigger_menu
     let ax = s.pie.trigger_x
     let ay = s.pie.trigger_y
@@ -479,10 +508,8 @@ pub fn pie_trigger_cancel(mut s: State) {
 }
 
 pub fn pie_hold_tick(mut s: State, seq: u64) {
-    if seq != s.pie.trigger_seq || !s.pie.trigger_down || s.pie.active { return }
-    let menu = s.pie.trigger_menu
-    pie_open_menu(mut s, menu, s.pie.trigger_x, s.pie.trigger_y, .Hold)
-    if s.pie.active { s.pie.held = pie_hold_index(s, s.pie.pointer_x, s.pie.pointer_y) }
+    if seq != s.pie.trigger_seq || !s.pie.trigger_down || !s.pie.active { return }
+    if s.pie.mode == .Pending { pie_enter_hold(mut s) }
 }
 
 pub fn pie_activate(mut s: State, index: u64) {

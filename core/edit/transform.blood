@@ -7,8 +7,8 @@ namespace bn
 /// Screen-space sizes of the transform handles (logical dp).
 pub const SEL_CORNER_SIZE: f32 = 14.0
 pub const SEL_KNOB_SIZE: f32 = 24.0
-/// Distance from the selection top edge to the rotation knob centre (logical dp).
-pub const SEL_KNOB_GAP: f32 = 32.0
+/// Diagonal screen offset from the selection's top-right corner to the rotation knob centre.
+pub const SEL_KNOB_CORNER_OFFSET: f32 = 24.0
 /// Touch hit radius of resize handles and rotate knob (logical dp); larger than the drawn
 /// handles so they stay easy to grab without looking oversized.
 pub const SEL_HANDLE_HIT: f32 = 12.0
@@ -40,6 +40,12 @@ pub fn selection_handle_is_scale(h: SelectionHandle) -> bool {
 
 fn selection_handle_is_corner(h: SelectionHandle) -> bool {
     h == .ScaleTopLeft || h == .ScaleTopRight || h == .ScaleBottomRight || h == .ScaleBottomLeft
+}
+
+/// Page-space position of the rotation knob, just outside the selection's top-right corner.
+pub fn selection_knob_point(b: InkBBox, scale: f32) -> (f32, f32) {
+    let sc = std.num.max<f32>(scale, 0.05)
+    (b.x1 + SEL_KNOB_CORNER_OFFSET / sc, b.y0 - SEL_KNOB_CORNER_OFFSET / sc)
 }
 
 /// Position of a scaling handle in page coordinates.
@@ -80,9 +86,7 @@ pub fn selection_handle_anchor(b: InkBBox, h: SelectionHandle) -> (f32, f32) {
 pub fn selection_handle_hit(s: State, x: f32, y: f32, scale: f32) -> SelectionHandle {
     let .Some(b) = selection_bbox(s) else { return .Miss }
     let sc = std.num.max<f32>(scale, 0.05)
-    let cx = (b.x0 + b.x1) * 0.5
-    let knot_x = cx
-    let knot_y = b.y0 - SEL_KNOB_GAP / sc
+    let (knot_x, knot_y) = selection_knob_point(b, sc)
     let kr = SEL_KNOB_HIT / sc
     let dx = x - knot_x
     let dy = y - knot_y
@@ -721,8 +725,7 @@ pub fn agent_selection_rotate(mut s: State, degrees: f32) {
     let pg = editor_page_geom(s, s.view.width, s.view.height)
     let cx = (b.x0 + b.x1) * 0.5
     let cy = (b.y0 + b.y1) * 0.5
-    let kx = cx
-    let ky = b.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
+    let (kx, ky) = selection_knob_point(b, pg.scale)
     let rad = std.f32.sqrt((kx - cx) * (kx - cx) + (ky - cy) * (ky - cy))
     let a0 = std.f32.atan2(ky - cy, kx - cx)
     let a1 = a0 + degrees * 3.14159265 / 180.0

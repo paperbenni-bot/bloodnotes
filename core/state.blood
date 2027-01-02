@@ -104,6 +104,9 @@ pub enum PieMenu {
 @derive(Copy, Eq, Show)
 pub enum PieInputMode {
     Idle
+    /// Trigger is down and the menu is already visible; a quick release commits Tap mode,
+    /// while dragging off the trigger or holding longer switches to Hold mode.
+    Pending
     Hold
     Tap
 }

@@ -1482,8 +1482,8 @@ fn selection_overlay_top(mut v: ui.View<Msg>, s: State, page: Page, g: PageGeom,
             shadow_dy: 2.0
             shadow_alpha: 0.18
         })
-        let kx = cx
-        let ky = y0 - SEL_KNOB_GAP
+        let kx = x1 + SEL_KNOB_CORNER_OFFSET
+        let ky = y0 - SEL_KNOB_CORNER_OFFSET
         place_screen_element(mut v, "sel_knob", area_w, area_h, kx, ky, SEL_KNOB_SIZE, SEL_KNOB_SIZE) { mut v =>
             v.stack("k", ui.Box { w: .Fixed(SEL_KNOB_SIZE), h: .Fixed(SEL_KNOB_SIZE), style: knob_st }) { mut v =>
                 v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
