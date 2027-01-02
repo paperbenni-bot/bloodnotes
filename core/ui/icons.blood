@@ -4,7 +4,7 @@
 namespace bn
 
 pub const ICON_PX: u64 = 64u64
-pub const ICON_COUNT: u64 = 35u64
+pub const ICON_COUNT: u64 = 36u64
 
 pub const ICON_PEN: u64 = 0u64
 pub const ICON_HIGHLIGHTER: u64 = 1u64
@@ -23,24 +23,25 @@ pub const ICON_FILE_TEXT: u64 = 13u64
 pub const ICON_ROWS: u64 = 14u64
 pub const ICON_COLUMNS: u64 = 15u64
 pub const ICON_SINGLE_PAGE: u64 = 16u64
-pub const ICON_HAND: u64 = 17u64
-pub const ICON_PENCIL: u64 = 18u64
-pub const ICON_SETTINGS: u64 = 19u64
-pub const ICON_SEARCH: u64 = 20u64
-pub const ICON_FOLDER: u64 = 21u64
-pub const ICON_FOLDER_PLUS: u64 = 22u64
-pub const ICON_MORE: u64 = 23u64
-pub const ICON_TRASH: u64 = 24u64
-pub const ICON_HOUSE: u64 = 25u64
-pub const ICON_CHECK: u64 = 26u64
-pub const ICON_LASSO: u64 = 27u64
-pub const ICON_SELECT_RECT: u64 = 28u64
-pub const ICON_LINE: u64 = 29u64
-pub const ICON_ELLIPSE: u64 = 30u64
-pub const ICON_RECTANGLE: u64 = 31u64
-pub const ICON_TEXT: u64 = 32u64
-pub const ICON_ROTATE: u64 = 33u64
-pub const ICON_TRIANGLE: u64 = 34u64
+pub const ICON_PENCIL: u64 = 17u64
+pub const ICON_SETTINGS: u64 = 18u64
+pub const ICON_SEARCH: u64 = 19u64
+pub const ICON_FOLDER: u64 = 20u64
+pub const ICON_FOLDER_PLUS: u64 = 21u64
+pub const ICON_MORE: u64 = 22u64
+pub const ICON_TRASH: u64 = 23u64
+pub const ICON_HOUSE: u64 = 24u64
+pub const ICON_CHECK: u64 = 25u64
+pub const ICON_LASSO: u64 = 26u64
+pub const ICON_SELECT_RECT: u64 = 27u64
+pub const ICON_LINE: u64 = 28u64
+pub const ICON_ELLIPSE: u64 = 29u64
+pub const ICON_RECTANGLE: u64 = 30u64
+pub const ICON_TEXT: u64 = 31u64
+pub const ICON_ROTATE: u64 = 32u64
+pub const ICON_TRIANGLE: u64 = 33u64
+pub const ICON_POINTER: u64 = 34u64
+pub const ICON_STYLUS: u64 = 35u64
 
 /// Image handle of icon `index`; `light` selects the white tint used on accent buttons.
 pub fn State.icon_image(s: State, index: u64, light: bool) -> ui.ImageId {

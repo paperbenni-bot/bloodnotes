@@ -357,7 +357,7 @@ fn apply_load_all_pages(mut s: bn.State) needs { std.sys.Fs } {
 /// `on` callback runs, so the host patches those messages here with the latest tablet sample
 /// (pressure, eraser tip, barrel button) before handing them to shared `bn.on`.
 fn linux_pointer_mode(s: bn.State, fallback: bn.Gesture) -> bn.Gesture {
-    if bn.hand_or_finger_pan(s) { return bn.Gesture.Pan }
+    if bn.pointer_scrolls(s) { return bn.Gesture.Pan }
     let eraser = s.tool == bn.TOOL_ERASER || s.input.tool_kind == bn.PointerKind.Eraser || s.input.stylus_button_down
     if eraser { return bn.Gesture.Erase }
     if s.tool == bn.TOOL_TEXT { return bn.Gesture.Text }

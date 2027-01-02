@@ -19,7 +19,7 @@ pub const TIP_SHAPES: u8 = 8u8
 pub const TIP_SELECT: u8 = 9u8
 pub const TIP_UNDO: u8 = 10u8
 pub const TIP_REDO: u8 = 11u8
-pub const TIP_HAND: u8 = 12u8
+pub const TIP_FINGER_MODE: u8 = 12u8
 pub const TIP_LINE: u8 = 13u8
 pub const TIP_ELLIPSE: u8 = 14u8
 pub const TIP_RECT: u8 = 15u8
@@ -31,6 +31,7 @@ pub const TIP_DELETE_TEXT: u8 = 20u8
 pub const TIP_DONE_TEXT: u8 = 21u8
 pub const TIP_ERASER_WHOLE: u8 = 22u8
 pub const TIP_ERASER_PARTIAL: u8 = 23u8
+pub const TIP_STYLUS_MODE: u8 = 24u8
 
 @derive(Copy, Eq, Show)
 pub enum Screen {
@@ -97,6 +98,7 @@ pub enum SelectionHandle {
 pub enum PointerKind {
     Unknown
     Finger
+    Stylus
     Eraser
 }
 
@@ -158,12 +160,18 @@ pub enum Msg {
     TogglePdfEmbed
     CycleLayout
     SetLayout(PageLayout)
-    ToggleHandTool
+    ToggleFingerMode
+    ToggleStylusMode
     /// Press-and-hold tooltip lifecycle: `Start` anchors the tooltip to the pressed button's
     /// screen rect; the button's own action message (or `HoldTipCancel` when dragged away)
     /// dismisses it. Every other message clears the tip, so stale tips cannot survive actions.
     HoldTipStart { tip: u8, x: f32, y: f32, w: f32, h: f32 }
     HoldTipCancel
+    /// Bottom toolbar horizontal drag lifecycle; drag deltas are cumulative from the press.
+    ToolbarDragStart { tip: u8, x: f32, y: f32, w: f32, h: f32 }
+    ToolbarDrag { dx: f32, dy: f32 }
+    ToolbarDragEnd
+    ToolbarDragCancel
     EditorWheel { dx: f32 = 0.0, dy: f32 = 0.0 }
     ZoomBy { factor: f32 }
     ScrollDrag { ratio: f32 }
@@ -297,6 +305,9 @@ pub struct ViewState {
 pub struct InputState {
     pub pressure: f32 = 0.55
     pub tool_kind: PointerKind = .Unknown
+    /// True once a real stylus (or stylus eraser) has been seen by the host. Gates the
+    /// bottom-bar stylus draw/scroll toggle so phones without a stylus save that space.
+    pub stylus_seen: bool = false
     /// True while a stylus barrel button is held: drawing temporarily erases and releasing
     /// returns to the selected tool (normally pen).
     pub stylus_button_down: bool = false
@@ -317,6 +328,10 @@ pub struct InputState {
     pub gesture_moved: bool = false
     /// True while the side scroll pill is being dragged.
     pub scroll_drag_active: bool = false
+    /// Bottom toolbar horizontal drag state (start offset is captured on press).
+    pub toolbar_drag_active: bool = false
+    pub toolbar_drag_moved: bool = false
+    pub toolbar_drag_start_offset: f32 = 0.0
     /// Two-finger gesture state: zoom gestures transform the cached texture; pan gestures
     /// re-render at reduced resolution and refresh at full resolution on release.
     pub zoom_gesture_active: bool = false
@@ -683,9 +698,13 @@ pub struct State {
     // --- editor chrome / input mode -----------------------------------------
     /// All editor UI (bars, pills, banners, scroll handle) hidden by a middle tap.
     pub chrome_hidden: bool = false
-    /// Hand tool: drag with any pointer (stylus, finger, mouse) to scroll/pan; tapping again
-    /// returns to the previously active drawing/selection tool (which stays in `tool`).
-    pub hand_active: bool = false
+    /// Input modes: each pointer source independently draws with the active tool or pans.
+    /// Fingers default to scroll (phones/touch can flip this so finger drawing is available);
+    /// styluses default to draw.
+    pub finger_draw: bool = false
+    pub stylus_draw: bool = true
+    /// Horizontal scroll offset of the bottom toolbar on narrow viewports.
+    pub toolbar_scroll: ScrollState = ScrollState {}
     /// Transient zoom-level pill visibility after scroll/zoom activity.
     pub zoom_hint_visible: bool = false
     pub zoom_hint_until_ns: u64 = 0u64
@@ -834,8 +853,10 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.zoom_hint_until_ns = 0u64
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
-    s.hand_active = false
     s.hold_tip = TIP_NONE
+    scroll_reset(mut s.toolbar_scroll, 0.0)
+    s.input.toolbar_drag_active = false
+    s.input.toolbar_drag_moved = false
     s.home_folder = 0u64
     s.search_text = ""
     s.search = SearchState {}
@@ -909,13 +930,21 @@ pub fn set_notice(mut s: State, text: str) {
     s.host.notice = "${text}"
 }
 
-/// Maps Android `MotionEvent.TOOL_TYPE_*` codes to the runtime pointer kind enum.
+/// Maps Android `MotionEvent.TOOL_TYPE_*` codes (1 finger, 2 stylus, 3 mouse, 4 eraser)
+/// to the runtime pointer kind enum.
 pub fn pointer_kind_from_android(tool: u32) -> PointerKind {
-    if tool == 1u32 { .Finger } else if tool == 4u32 { .Eraser } else { .Unknown }
+    if tool == 1u32 { .Finger }
+    else if tool == 2u32 { .Stylus }
+    else if tool == 4u32 { .Eraser }
+    else { .Unknown }
 }
 
 /// Hosts call this when the platform delivered a new stylus pressure/tool sample.
+/// Seeing a real stylus (pen or eraser tip) permanently reveals the stylus mode toggle.
 pub fn set_pointer_sample(mut s: State, pressure: f32, tool_kind: PointerKind) {
     s.input.pressure = std.num.clamp<f32>(pressure, 0.0, 1.0)
     s.input.tool_kind = tool_kind
+    if tool_kind == .Stylus || tool_kind == .Eraser {
+        s.input.stylus_seen = true
+    }
 }

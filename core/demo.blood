@@ -189,7 +189,8 @@ pub fn reset_doc_state(mut s: State) {
     s.view.page_layout = PageLayout.Single
     s.view.page_layout_auto = true
     s.chrome_hidden = false
-    s.hand_active = false
+    s.finger_draw = false
+    s.stylus_draw = true
     s.hold_tip = TIP_NONE
     s.zoom_hint_visible = false
     s.zoom_hint_until_ns = 0u64
@@ -204,6 +205,10 @@ pub fn reset_doc_state(mut s: State) {
     s.search_text = ""
     s.input.pressure = 0.55
     s.input.tool_kind = PointerKind.Unknown
+    s.input.stylus_seen = false
+    s.input.toolbar_drag_active = false
+    s.input.toolbar_drag_moved = false
+    s.input.toolbar_drag_start_offset = 0.0
     s.input.gesture = Gesture.Idle
     s.input.gesture_moved = false
     s.input.scroll_drag_active = false
@@ -227,6 +232,7 @@ pub fn reset_doc_state(mut s: State) {
     s.input.last_y = 0.0
     s.input.move_changed = false
     reset_page_scroll(mut s)
+    scroll_reset(mut s.toolbar_scroll, 0.0)
     s.history.undo.clear()
     s.history.redo.clear()
     s.host.dirty = false

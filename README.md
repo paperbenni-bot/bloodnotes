@@ -38,10 +38,11 @@ is needed or moved around. CI also builds a versioned AppImage
 launcher/cache wrapper, and the in-app updater replaces the original `.AppImage` file (not
 the read-only mount) when an update is installed.
 
-> **Unreleased after v0.17.0 — AppImage release + inline text editing on pkg/ui's real multiline editor.**
+> **Unreleased after v0.17.0 — AppImage release, inline text editing on pkg/ui's real multiline editor, independent finger/stylus draw-scroll modes and a scrollable bottom toolbar.**
 > - **AppImage CI release.** CI packages the real Linux binary + `libpdfium.so` into `bloodnotes-<version>-linux-x86_64.AppImage` with an `AppRun` and no self-extracting launcher/cache wrapper, smoke-tests it in isolation, and publishes it with continuous and tag releases. The in-app updater downloads `.AppImage` assets and replaces the original `APPIMAGE` file.
 > - **Real pkg/ui multiline text editor.** Inline page text boxes now use pkg/ui's `View.editor`/`SharedDocument`: native 2D caret and selection painting, Shift/Ctrl/Word/line selection shortcuts, clipboard, undo/redo, IME preedit and Enter newlines replace the custom hidden 1×1 field/manual caret. Android's hidden EditText bridge gains a multiline mode and keeps UTF-16 selection snapshots in sync with the shared document.
 > - **Shared measured text layout.** Host font measurements feed one wrapping/layout model used by the editor, selection bbox/hit-testing/transforms, page thumbnails/previews and PDF text export; hostless CLI export falls back to pkg/ui's deterministic headless metrics.
+> - **Finger/stylus modes + scrollable bottom toolbar.** The single hand tool is replaced by separate **finger draws / finger scrolls** and **stylus draws / stylus scrolls** toggles. Fingers still scroll by default but can draw/erase with the active tool on phones without a stylus; the stylus toggle is shown only after a real stylus (or eraser tip) is detected on Android or Linux and independently controls whether the stylus draws or pans. On narrow screens the bottom toolbar clips and scrolls horizontally by drag or wheel, with clamped offsets, kinetic fling, live hover-tooltip anchors and accessible button hit targets. Press-and-hold tooltips work on both toggles (`G` toggles finger mode; `Shift+G` toggles stylus mode when detected).
 
 > **Status: v0.17.0 — Linux X11/XWayland input bridge (tablet pressure, touchscreen pan/pinch, touchpad pinch and horizontal scroll), Linux tool shortcuts with hover shortcut tooltips, `--size`-friendly 1280×720 desktop windows, fixed text drag previews, scroll-view wheel fixes, and a Native Wayland settings toggle.**
 > - **Linux X11/XWayland input.** Desktop sessions now default to X11/XWayland, so the window manager draws minimize/maximize/close decorations. A second XCB connection with XInput 2.4 supplies graphics-tablet pressure, eraser tip and barrel buttons without needing raw `/dev/input` permissions; raw touch events provide touchscreen two-finger pan/pinch (single-finger touch uses X11 pointer emulation), XI 2.4 pinch gestures drive trackpad zoom, horizontal scroll valuators drive two-finger horizontal panning, and raw evdev remains a fallback for native Wayland/older X servers. X11 ignores non-left button releases so releasing a stylus barrel button mid-stroke no longer ends the stroke.
@@ -50,7 +51,7 @@ the read-only mount) when an update is installed.
 > - **Text drag preview + scroll views.** Dragged/scaled/rotated text previews stay inside the page transform box so they track the selection bounding box, and rotation previews add the selection angle. Wheel input now reaches the kinetic home/editor search result lists too (not just the page manager and standard scroll views), and Ctrl/Cmd+wheel or pinch zooms smoothly.
 > - **Linux window defaults.** Interactive windows open at 1280×720 (16:9) unless `--size` is passed; headless renders keep the 411×860 default. Delete/Backspace removes selections in selection mode.
 > - **Text-editing status.** Inline page text editing is still a custom hidden 1×1 field with app-drawn wrapping, caret and bbox instead of `pkg/ui`'s standard multiline field/editor; its caret/bbox metrics and standard field selection shortcuts are intentionally left for a future migration rather than more custom tuning.
-> - **Quality.** 74 pure-Blood tests, lint/dead-code clean, 35 Lucide icons bundled, signed APK and Linux build.
+> - **Quality.** 76 pure-Blood tests, lint/dead-code clean, 36 Lucide icons bundled, signed APK and Linux build.
 
 > **v0.15.1 — self-contained Linux binary (PDFium embedded), plus v0.15.0's hand tool, compact 8-handle anchored scaling, inline text keyboard fix, anchored tooltips, full-resolution ink on visible pages and PDF rendering during kinetic scrolling.**
 > - **Self-contained Linux binary.** `build/bloodnotes-linux` is now a small launcher with the real
@@ -456,29 +457,35 @@ refreshed only for major visual releases, not for every app release.
   pages list a snippet and tapping one jumps to that page. Home and editor result lists share
   pure-Blood kinetic scrolling with the page manager, so touch drags/flings coast smoothly.
   Extraction is incremental on host ticks with per-notebook caches keyed by revision.
-- **Touch modes and chrome.** The bottom toolbar has a hand tool: dragging with a stylus, finger
-  or left mouse button scrolls/pans the page; tapping it again restores the previous tool.
-  Holding any tool button (hand, pen, highlighter, eraser, text, shapes, select, undo/redo,
-  subtools, Delete and top-bar actions) shows a reusable hold tooltip anchored at that button,
-  and desktop hover tooltips include the keyboard shortcut. Linux tool shortcuts: P/H/E/T/S/V/G,
-  L/O/R/Y, Q/W, Shift+E, Ctrl+F, Ctrl+Z/Ctrl+Shift+Z and Delete/Backspace.
-  Fingers otherwise pan
-  by default for non-text tools; two-finger pan/zoom always works. A single finger tap toggles
-  all editor chrome; on Android hiding chrome also enters immersive fullscreen (status and
-  navigation bars hidden); 100% fit uses the newly available content area while chrome is
+- **Touch modes, toolbar scrolling and chrome.** The bottom toolbar's **finger toggle** switches
+  fingers between scrolling (default) and drawing/erasing with the active tool, so phones
+  without a stylus can draw with a finger again. The **stylus toggle** appears only after a
+  real stylus or eraser tip is detected and independently switches the stylus between drawing
+  (default) and scrolling. When the toolbar contents no longer fit a narrow screen (including
+  after the stylus toggle appears) the pill clips and scrolls horizontally by drag or wheel
+  with clamped offsets and kinetic fling; hover/hold tooltips follow the scrolled buttons and
+  button hit targets remain accurate. Holding any tool button (finger, stylus, pen, highlighter,
+  eraser, text, shapes, select, undo/redo, subtools, Delete and top-bar actions) shows a
+  reusable hold tooltip anchored at that button, and desktop hover tooltips include the
+  keyboard shortcut. Linux tool shortcuts: P/H/E/T/S/V/G (G toggles finger draw/scroll,
+  Shift+G toggles stylus draw/scroll), L/O/R/Y, Q/W, Shift+E, Ctrl+F, Ctrl+Z/Ctrl+Shift+Z and
+  Delete/Backspace. Fingers scroll by default for non-text tools (the text tool still lets a
+  scrolling finger tap/edit text boxes); two-finger pan/zoom always works. A single finger tap
+  toggles all editor chrome; on Android hiding chrome also enters immersive fullscreen (status
+  and navigation bars hidden); 100% fit uses the newly available content area while chrome is
   hidden and shrinks back when it returns, with ink/camera staying aligned to the same
-  geometry. Continuous layouts get a full-height right-edge page scrubber (top = first page, bottom = last) that fades out 2.5 s
-  after activity. The page indicator opens a **Pages** sheet for jumping to, renaming and
-  deleting pages (paper or PDF, with stable PDF page mapping) and grows for 100+ pages instead
-  of truncating.
+  geometry. Continuous layouts get a full-height right-edge page scrubber (top = first page,
+  bottom = last) that fades out 2.5 s after activity. The page indicator opens a **Pages**
+  sheet for jumping to, renaming and deleting pages (paper or PDF, with stable PDF page
+  mapping) and grows for 100+ pages instead of truncating.
 - **Stylus support.** On Android the patched host forwards `MotionEvent` pressure/tool type,
   consumes every coalesced historical sample in time order, pressure changes pen width, the
   stylus eraser button erases, and a stylus landing while a finger/palm is down cancels the
   finger stroke. Holding the stylus barrel button (primary or secondary) temporarily turns the
   pen into an eraser (even mid-stroke) and releasing it returns to the selected pen/highlighter.
-  Palm touches reported as `TOOL_TYPE_PALM` are ignored. Fingers pan by default; the hand
-  tool makes stylus, finger and left mouse drags pan, while stylus input always draws/erases
-  when the hand tool is off. On Linux, desktops default to X11/XWayland (Settings has a Native Wayland
+  Palm touches reported as `TOOL_TYPE_PALM` are ignored. Fingers scroll by default and can be
+  switched to draw/erase with the finger toggle; the stylus draws/erases by default and its
+  toggle (revealed only after a real stylus is detected) switches it to scroll. On Linux, desktops default to X11/XWayland (Settings has a Native Wayland
   toggle, grayed out on Android, that warns native Wayland touch/tablet/pinch is still upstream
   issue [anomalyco/blood#14968](https://github.com/anomalyco/blood/issues/14968)). Under X11,
   `linux/host_linux.c` uses XInput 2.4 raw events for tablet pressure, pen/eraser tool type

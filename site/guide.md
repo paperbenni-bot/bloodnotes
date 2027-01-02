@@ -74,9 +74,9 @@
    On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit;
    plain mouse wheel scrolls continuous layouts, pans a zoomed page, or turns pages at fit zoom.
    Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z undo/redo, Esc goes back and Delete/Backspace removes the
-   selection. Drag with a finger to pan by default, or enable the
-   hand tool to pan with a stylus, finger or mouse when zoomed; with a stylus and the hand tool
-   off, drag on paper to write. On Linux X11/XWayland, touchscreens pan with one finger (X11
+   selection. Fingers scroll by default; tap the finger toggle (`G`) to draw with a finger, or
+   the stylus toggle (`Shift+G`, shown only after a stylus is detected) to switch the stylus
+   between drawing (default) and scrolling. On Linux X11/XWayland, touchscreens pan with one finger (X11
    pointer emulation) and pan/pinch with two fingers, trackpad two-finger pinch zooms, and
    two-finger horizontal swipes pan horizontally; desktop mouse wheel scrolls home/template
    scroll views, home/editor search results, the page manager and the editor canvas. Native
@@ -92,20 +92,23 @@
    with inertia — single-finger and two-finger pans both coast, stop at the strip edges, and
    cancel as soon as you touch again. Holding still before lifting does not fling; reduce-motion
    disables inertia.
-   The **hand tool** at the right of the bottom toolbar turns dragging with a stylus, finger or
-   left mouse button into scrolling/panning; tap it again to return to whichever tool you were
-   using before (pen, eraser, selection, text, shapes). Press and hold the hand button to see a
-   tooltip anchored directly above (or below) the button itself — the same reusable hold
-   tooltip works on every toolbar tool, subtool, mode chip, Delete and top-bar action. Fingers otherwise pan by
-   default while a stylus draws, and two fingers always pan and zoom simultaneously (pinch
-   deadzone filtering keeps two-finger scrolling from jittering the zoom). A single finger tap
-   in the editor hides or shows all UI chrome. On Android hiding chrome also enters immersive
-   fullscreen and hides the status and navigation bars; hiding chrome frees the top/bottom
-   editor bars so 100% fit fills the newly available content area and showing chrome shrinks it
-   back, with ink and camera kept aligned to the same geometry (shrinking/hiding chrome or
-   Android keyboard insets invalidate the PDF camera too, so PDF and ink can never drift apart).
-   Stylus taps always draw or erase
-   when the hand tool is off. The search button at the left of the top bar, immediately right of
+   The bottom toolbar has separate **finger** and **stylus** draw/scroll toggles. Fingers scroll
+   by default and can be switched to draw/erase with the active tool (so phones without a
+   stylus can draw with a finger); the stylus draws by default and its toggle appears only
+   after a stylus or eraser tip is actually detected, then independently switches it between
+   drawing and scrolling. On narrow screens the toolbar scrolls horizontally by dragging it or
+   using the mouse wheel, so every button stays reachable without shrinking hit targets. Press
+   and hold either toggle (or any tool) to see a tooltip anchored directly above (or below) the
+   button — the same reusable hold tooltip works on every toolbar tool, toggle, subtool, mode
+   chip, Delete and top-bar action. Fingers scroll by default while a stylus draws, and two
+   fingers always pan and zoom simultaneously (pinch deadzone filtering keeps two-finger
+   scrolling from jittering the zoom). A single finger tap in the editor hides or shows all UI
+   chrome. On Android hiding chrome also enters immersive fullscreen and hides the status and
+   navigation bars; hiding chrome frees the top/bottom editor bars so 100% fit fills the newly
+   available content area and showing chrome shrinks it back, with ink and camera kept aligned
+   to the same geometry (shrinking/hiding chrome or Android keyboard insets invalidate the PDF
+   camera too, so PDF and ink can never drift apart). Stylus taps draw or erase when the stylus
+   mode is set to draw (the default). The search button at the left of the top bar, immediately right of
    Back, opens an in-notebook search panel: matches in page titles, typed text boxes
    and PDF text show snippets, tapping a result jumps to that page, and dragging the result
    list scrolls it with kinetic fling instead of drawing on the page.
@@ -260,11 +263,12 @@ Commands: `demo <name>` (`home`, `editor`, `highlight`, `eraser`, `zoom`, `page2
 `size <i>`, `zoom <f>`, `pan <x> <y>`, `layout <single|vertical|horizontal>`,
 `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`, `stroke x,y,p ...` (normalized page
 coordinates), `erase x,y`, `text <nx> <ny> <content...>` (places a committed text box),
-`search <query>`, `search-open` (editor search panel), `hand` (toggle hand tool),
-`hand-hold` (show the anchored hand tooltip), `text-edit <nx> <ny> <content...>` (edit
+`search <query>`, `search-open` (editor search panel), `finger` (toggle finger draw/scroll;
+alias `hand`), `stylus` (toggle stylus draw/scroll), `stylus-seen` (simulate stylus detection),
+`finger-hold` / `stylus-hold` (show the anchored toggle tooltips), `text-edit <nx> <ny> <content...>` (edit
 inline), `select-rect <nx0> <ny0> <nx1> <ny1>`, `selection-move <dx> <dy>`,
 `selection-move-preview <dx> <dy>`, `selection-scale <k>`, `selection-rotate <deg>`,
-`selection-cancel`, `scroll <pages|home-search|editor-search> <dy>`, `folder-inside <name>`,
+`selection-cancel`, `scroll <pages|home-search|editor-search|toolbar> <dy>`, `folder-inside <name>`,
 `folder-move <from> <to|root>`, `folder-open <name>`, `folder-root`. `--save` persists the
 changed notebook, `--export-pdf` writes the annotated PDF into the folder, `--import-pdf FILE`
 copies a PDF into the folder, `--embed-pdf` embeds it in the note, and `--dump` prints the

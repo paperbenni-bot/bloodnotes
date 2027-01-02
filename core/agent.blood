@@ -286,13 +286,20 @@ fn run_cmd(mut s: State, cmd: str) {
             let dy = parse_f32(std.text.trim(rest[sp + 1u64..rest.len]))
             let area = if which == "pages" { ScrollArea.PageManager }
                 else if which == "home-search" { ScrollArea.HomeSearch }
+                else if which == "toolbar" { ScrollArea.Toolbar }
                 else { ScrollArea.EditorSearch }
             fire(mut s, Msg.ScrollBy { area, dy, t_ns: std.perf.now_ns() })
         }
-    } else if cmd == "hand" {
-        fire(mut s, Msg.ToggleHandTool)
-    } else if cmd == "hand-hold" {
-        fire(mut s, Msg.HoldTipStart { tip: TIP_HAND, x: 330.0, y: 800.0, w: 36.0, h: 36.0 })
+    } else if cmd == "finger" || cmd == "hand" {
+        fire(mut s, Msg.ToggleFingerMode)
+    } else if cmd == "finger-hold" || cmd == "hand-hold" {
+        fire(mut s, Msg.HoldTipStart { tip: TIP_FINGER_MODE, x: 330.0, y: 800.0, w: 36.0, h: 36.0 })
+    } else if cmd == "stylus" {
+        fire(mut s, Msg.ToggleStylusMode)
+    } else if cmd == "stylus-seen" {
+        set_pointer_sample(mut s, 0.7, PointerKind.Stylus)
+    } else if cmd == "stylus-hold" {
+        fire(mut s, Msg.HoldTipStart { tip: TIP_STYLUS_MODE, x: 370.0, y: 800.0, w: 36.0, h: 36.0 })
     } else if cmd == "settings" {
         s.overlay = Overlay.Settings
     } else if cmd == "chrome" {

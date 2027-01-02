@@ -415,7 +415,7 @@ pub fn create_notebook(mut s: State, template: u8) {
     s.zoom_hint_until_ns = 0u64
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
-    s.hand_active = false
+    reset_toolbar_scroll(mut s)
     s.hold_tip = TIP_NONE
     s.screen = Screen.Editor
     if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(ni_f) {
@@ -448,7 +448,7 @@ pub fn open_notebook(mut s: State, id: u64) {
         s.zoom_hint_until_ns = 0u64
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
-        s.hand_active = false
+        reset_toolbar_scroll(mut s)
         s.hold_tip = TIP_NONE
         s.pages_open = false
         s.overlay = Overlay.Closed
@@ -518,7 +518,7 @@ pub fn go_back(mut s: State) {
         s.zoom_hint_until_ns = 0u64
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
-        s.hand_active = false
+        reset_toolbar_scroll(mut s)
         s.hold_tip = TIP_NONE
         s.pages_open = false
         s.overlay = Overlay.Closed
@@ -638,6 +638,7 @@ pub fn fire(mut s: State, move msg: Msg) {
 pub fn set_stylus_button(mut s: State, down: bool) {
     if s.input.stylus_button_down == down { return }
     s.input.stylus_button_down = down
+    if down { s.input.stylus_seen = true }
     if down && s.screen == Screen.Editor {
         if s.input.gesture == Gesture.Draw || s.input.gesture == Gesture.Shape {
             let x = if s.input.current.points.len() > 0u64 {
@@ -663,25 +664,36 @@ pub fn set_stylus_button(mut s: State, down: bool) {
     }
 }
 
-/// Toggles the hand (pan/scroll) tool. The active drawing/selection tool stays in `tool`, so
-/// tapping the hand button again restores exactly what was active before (pen, eraser, text,
-/// shape, selection, ...).
-fn toggle_hand_tool(mut s: State) {
+/// Toggles whether fingers draw with the active tool (false = fingers pan/scroll).
+/// The active tool stays selected and is shared by any pointer source set to draw.
+fn toggle_finger_mode(mut s: State) {
     if s.input.gesture != Gesture.Idle { return }
-    if !s.hand_active {
-        if s.text.active { finish_text_edit(mut s, true) }
-        s.hand_active = true
-    } else {
-        s.hand_active = false
+    s.finger_draw = !s.finger_draw
+}
+
+/// Toggles whether a detected stylus draws with the active tool (false = stylus pans/scrolls).
+fn toggle_stylus_mode(mut s: State) {
+    if s.input.gesture != Gesture.Idle || !s.input.stylus_seen { return }
+    s.stylus_draw = !s.stylus_draw
+}
+
+/// True when a pointer-down on the page should start a pan/scroll gesture instead of using
+/// the active tool. Fingers follow `finger_draw` (scrolling by default; the text tool still
+/// lets a scrolling finger tap/edit text boxes), while a detected stylus/eraser follows
+/// `stylus_draw` (drawing by default). Mouse/unknown pointers always use the active tool.
+pub fn pointer_scrolls(s: State) -> bool {
+    match s.input.tool_kind {
+        .Finger => !s.finger_draw && s.tool != TOOL_TEXT
+        .Stylus | .Eraser => !s.stylus_draw
+        .Unknown => false
     }
 }
 
-/// True when a pointer-down on the page should start a pan/scroll gesture instead of the
-/// active tool: the hand tool always pans (stylus, mouse and finger), and fingers pan by
-/// default for non-text tools.
-pub fn hand_or_finger_pan(s: State) -> bool {
-    if s.hand_active { return true }
-    s.input.tool_kind == PointerKind.Finger && s.tool != TOOL_TEXT
+fn reset_toolbar_scroll(mut s: State) {
+    scroll_reset(mut s.toolbar_scroll, 0.0)
+    s.input.toolbar_drag_active = false
+    s.input.toolbar_drag_moved = false
+    s.input.toolbar_drag_start_offset = 0.0
 }
 
 /// Shared press handling for Msg.Press and Msg.PressAt.
@@ -868,12 +880,27 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    // Any action dismisses a held tooltip; only the press-start message keeps/opens one.
+    // Any action dismisses a held tooltip; only press-start messages keep/opens one.
     let keep_tip = match msg {
-        .HoldTipStart { .. } => true,
+        .HoldTipStart { .. } | .ToolbarDragStart { .. } | .ToolbarDrag { .. } => true,
         _ => false
     }
     if !keep_tip { s.hold_tip = TIP_NONE }
+    let keep_toolbar_drag = match msg {
+        .ToolbarDragStart { .. } | .ToolbarDrag { .. } | .ToolbarDragEnd | .ToolbarDragCancel => true,
+        _ => false
+    }
+    if !keep_toolbar_drag {
+        if s.input.toolbar_drag_active && s.input.toolbar_drag_moved {
+            // A drag that scrolled the toolbar must never activate a button as a stale tap.
+            s.input.toolbar_drag_active = false
+            s.input.toolbar_drag_moved = false
+            s.hold_tip = TIP_NONE
+            return move cmds
+        }
+        s.input.toolbar_drag_active = false
+        s.input.toolbar_drag_moved = false
+    }
     match move msg {
         .NewNotebook => {
             s.plus_menu_open = false
@@ -892,7 +919,6 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .SetTool(tool) => {
             if tool <= TOOL_MAX && s.input.gesture == Gesture.Idle {
-                s.hand_active = false
                 s.hold_tip = TIP_NONE
                 if s.text.active && tool != TOOL_TEXT { finish_text_edit(mut s, true) }
                 if tool != s.tool {
@@ -905,9 +931,13 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.tool = tool
             }
         }
-        .ToggleHandTool => {
+        .ToggleFingerMode => {
             s.hold_tip = TIP_NONE
-            toggle_hand_tool(mut s)
+            toggle_finger_mode(mut s)
+        }
+        .ToggleStylusMode => {
+            s.hold_tip = TIP_NONE
+            toggle_stylus_mode(mut s)
         }
         .HoldTipStart { tip, x, y, w, h } => {
             if !s.chrome_hidden && tip != TIP_NONE {
@@ -920,6 +950,54 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .HoldTipCancel => {
             s.hold_tip = TIP_NONE
+        }
+        .ToolbarDragStart { tip, x, y, w, h } => {
+            if !s.chrome_hidden && tip != TIP_NONE {
+                s.hold_tip = tip
+                s.hold_tip_x = x
+                s.hold_tip_y = y
+                s.hold_tip_w = w
+                s.hold_tip_h = h
+            }
+            scroll_cancel(mut s.toolbar_scroll)
+            s.input.toolbar_drag_active = true
+            s.input.toolbar_drag_moved = false
+            s.input.toolbar_drag_start_offset = toolbar_scroll_offset(s)
+        }
+        .ToolbarDrag { dx, dy } => {
+            if !s.input.toolbar_drag_active { return move cmds }
+            let adx = std.f32.abs(dx)
+            let ady = std.f32.abs(dy)
+            if !s.input.toolbar_drag_moved {
+                if adx > TOOLBAR_DRAG_SLOP && adx >= ady {
+                    s.input.toolbar_drag_moved = true
+                    s.hold_tip = TIP_NONE
+                }
+            }
+            if s.input.toolbar_drag_moved {
+                let max = toolbar_scroll_max(s)
+                let cur = std.num.clamp<f32>(s.toolbar_scroll.offset, 0.0, max)
+                let target = std.num.clamp<f32>(s.input.toolbar_drag_start_offset - dx, 0.0, max)
+                scroll_by(mut s.toolbar_scroll, target - cur, max, 0u64)
+            }
+        }
+        .ToolbarDragEnd => {
+            let moved = s.input.toolbar_drag_active && s.input.toolbar_drag_moved
+            s.input.toolbar_drag_active = false
+            s.input.toolbar_drag_moved = false
+            s.hold_tip = TIP_NONE
+            if moved {
+                let max = toolbar_scroll_max(s)
+                if scroll_end(mut s.toolbar_scroll, max, 0u64, s.view.reduce_motion) {
+                    schedule_scroll_tick(mut s, .Toolbar, mut cmds)
+                }
+            }
+        }
+        .ToolbarDragCancel => {
+            s.input.toolbar_drag_active = false
+            s.input.toolbar_drag_moved = false
+            s.hold_tip = TIP_NONE
+            scroll_cancel(mut s.toolbar_scroll)
         }
         .SetColor(ix) => {
             if s.tool == TOOL_HIGHLIGHT {
@@ -1586,6 +1664,15 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                         let _ = scroll_tick(mut s.search.home_scroll, 0u64, max)
                     } else {
                         scroll_cancel(mut s.search.home_scroll)
+                    }
+                }
+                .Toolbar => {
+                    s.toolbar_scroll.fling_tick_pending = false
+                    if s.screen == Screen.Editor && !s.chrome_hidden {
+                        let max = toolbar_scroll_max(s)
+                        let _ = scroll_tick(mut s.toolbar_scroll, 0u64, max)
+                    } else {
+                        scroll_cancel(mut s.toolbar_scroll)
                     }
                 }
             }

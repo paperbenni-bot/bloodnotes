@@ -189,9 +189,7 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
     v.row("opts", ui.Box {
         w: .Hug, h: .Fixed(pill_h), style: st, align: .Center, gap, pad: ui.Insets.xy(padx, 0.0)
     }) { mut v =>
-        if s.hand_active {
-            v.text("hint", "Hand tool — drag to scroll", hint_st)
-        } else if s.tool == TOOL_ERASER || s.input.stylus_button_down {
+        if s.tool == TOOL_ERASER || s.input.stylus_button_down {
             eraser_mode_chip(mut v, s, "erase_whole", "Whole", TIP_ERASER_WHOLE, !s.eraser_partial, Msg.SetEraserPartial(false))
             eraser_mode_chip(mut v, s, "erase_part", "Partial", TIP_ERASER_PARTIAL, s.eraser_partial, Msg.SetEraserPartial(true))
         } else if is_select_tool(s.tool) {
@@ -305,27 +303,29 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// Bottom-bar hand tool: drag with a stylus, finger or mouse to scroll/pan. Tapping toggles
-/// it on/off and restores whichever drawing/selection tool was active before. Holding shows
-/// its reusable anchored tooltip above the button.
-fn hand_tool_button(mut v: ui.View<Msg>, s: State) {
-    let active = s.hand_active
+/// Bottom-bar mode toggle: accent = this pointer source draws with the active tool, plain =
+/// it pans/scrolls. Press-and-hold shows the anchored tooltip; dragging horizontally scrolls
+/// the toolbar instead of activating the button.
+fn mode_toggle_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, draws: bool, tip: u8, label: str, move msg: Msg) {
     let action_st = v.style(ui.Style {
-        bg: .Some(if active { COL_ACCENT } else { rgba(0xFFFFFF, 0.0) })
-        hover_bg: .Some(if active { COL_ACCENT_PRESSED } else { COL_HOVER })
-        pressed_bg: .Some(if active { COL_ACCENT_PRESSED } else { COL_PRESSED })
+        bg: .Some(if draws { COL_ACCENT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(if draws { COL_ACCENT_PRESSED } else { COL_HOVER })
+        pressed_bg: .Some(if draws { COL_ACCENT_PRESSED } else { COL_PRESSED })
         radius: 18.0
         animate: true
         transition: .Curve(motion.SETTLE.enter)
     })
-    v.row("hand_tool", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), style: action_st, align: .Center, justify: .Center }) { mut v =>
-        v.on_click(Msg.ToggleHandTool)
-        attach_hold_tip(mut v, TIP_HAND, Msg.ToggleHandTool)
-        v.describe_label(if active { "Hand tool active" } else { "Hand tool" })
-        v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(ICON_HAND, active))
+    v.row(key, ui.Box { w: .Fixed(TOOLBAR_BTN), h: .Fixed(TOOLBAR_BTN), style: action_st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        attach_toolbar_action(mut v, tip, move msg, s.input.toolbar_drag_moved)
+        v.describe_label(label)
+        v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(icon, draws))
     }
 }
 
+/// Bottom tool palette. The pill is clipped to the viewport and scrolls horizontally when
+/// its wider content (e.g. after the stylus-only toggle appears, or on narrow phones) no
+/// longer fits; drags anywhere on the toolbar and wheel deltas both scroll it.
 fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
     let st = v.style(ui.Style {
         bg: .Some(COL_SURFACE)
@@ -333,30 +333,58 @@ fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
         shadow_blur: 18.0
         shadow_dy: 6.0
         shadow_alpha: 0.10
+        clip_children: true
     })
+    let content_w = toolbar_content_w(s)
+    let view_w = toolbar_view_w(s)
+    let offset = toolbar_scroll_offset(s)
     let can_undo = s.history.undo.len() > 0u64 && s.input.gesture == Gesture.Idle
     let can_redo = s.history.redo.len() > 0u64 && s.input.gesture == Gesture.Idle
     let held_erase = s.input.stylus_button_down
-    v.row("toolbar", ui.Box {
-        w: .Hug, h: .Fixed(50.0), style: st, align: .Center, gap: 1.0, pad: ui.Insets.xy(5.0, 0.0)
+    v.stack("toolbar_view", ui.Box {
+        w: .Fixed(view_w), h: .Fixed(TOOLBAR_H), style: st, align: .Start, justify: .Center
     }) { mut v =>
-        tool_button(mut v, s, "pen", ICON_PEN, if !s.hand_active && !held_erase && s.tool == TOOL_PEN { .Active } else { .Idle }, TIP_PEN, Msg.SetTool(TOOL_PEN))
-        tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if !s.hand_active && !held_erase && s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, TIP_HIGHLIGHTER, Msg.SetTool(TOOL_HIGHLIGHT))
-        tool_button(mut v, s, "er", ICON_ERASER, if !s.hand_active && (held_erase || s.tool == TOOL_ERASER) { .Active } else { .Idle }, TIP_ERASER, Msg.SetTool(TOOL_ERASER))
-        tool_button(mut v, s, "text", ICON_TEXT, if !s.hand_active && !held_erase && s.tool == TOOL_TEXT { .Active } else { .Idle }, TIP_TEXT_TOOL, Msg.SetTool(TOOL_TEXT))
-        let shape_icon = if is_shape_tool(s.tool) { shape_tool_icon(s.tool) } else { shape_tool_icon(s.last_shape_tool) }
-        tool_button(mut v, s, "shapes", shape_icon, if !s.hand_active && !held_erase && is_shape_tool(s.tool) { .Active } else { .Idle }, TIP_SHAPES, Msg.SetTool(s.last_shape_tool))
-        let sel_icon = if is_select_tool(s.tool) { select_tool_icon(s.tool) } else { select_tool_icon(s.last_select_tool) }
-        tool_button(mut v, s, "select", sel_icon, if !s.hand_active && !held_erase && is_select_tool(s.tool) { .Active } else { .Idle }, TIP_SELECT, Msg.SetTool(s.last_select_tool))
-        v.spacer("g1", .Fixed(2.0), .Fixed(1.0))
-        vdivider(mut v, "sep1", 22.0)
-        v.spacer("g2", .Fixed(2.0), .Fixed(1.0))
-        tool_button(mut v, s, "undo", ICON_UNDO, if can_undo { .Idle } else { .Disabled }, TIP_UNDO, Msg.Undo)
-        tool_button(mut v, s, "redo", ICON_REDO, if can_redo { .Idle } else { .Disabled }, TIP_REDO, Msg.Redo)
-        v.spacer("g3", .Fixed(2.0), .Fixed(1.0))
-        vdivider(mut v, "sep2", 22.0)
-        v.spacer("g4", .Fixed(2.0), .Fixed(1.0))
-        hand_tool_button(mut v, s)
+        v.row("toolbar", ui.Box {
+            w: .Fixed(content_w), h: .Fixed(TOOLBAR_H), align: .Center, gap: TOOLBAR_GAP,
+            pad: ui.Insets.xy(TOOLBAR_PAD_X, 0.0)
+        }) { mut v =>
+            tool_button(mut v, s, "pen", ICON_PEN, if !held_erase && s.tool == TOOL_PEN { .Active } else { .Idle }, TIP_PEN, Msg.SetTool(TOOL_PEN))
+            tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if !held_erase && s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, TIP_HIGHLIGHTER, Msg.SetTool(TOOL_HIGHLIGHT))
+            tool_button(mut v, s, "er", ICON_ERASER, if held_erase || s.tool == TOOL_ERASER { .Active } else { .Idle }, TIP_ERASER, Msg.SetTool(TOOL_ERASER))
+            tool_button(mut v, s, "text", ICON_TEXT, if !held_erase && s.tool == TOOL_TEXT { .Active } else { .Idle }, TIP_TEXT_TOOL, Msg.SetTool(TOOL_TEXT))
+            let shape_icon = if is_shape_tool(s.tool) { shape_tool_icon(s.tool) } else { shape_tool_icon(s.last_shape_tool) }
+            tool_button(mut v, s, "shapes", shape_icon, if !held_erase && is_shape_tool(s.tool) { .Active } else { .Idle }, TIP_SHAPES, Msg.SetTool(s.last_shape_tool))
+            let sel_icon = if is_select_tool(s.tool) { select_tool_icon(s.tool) } else { select_tool_icon(s.last_select_tool) }
+            tool_button(mut v, s, "select", sel_icon, if !held_erase && is_select_tool(s.tool) { .Active } else { .Idle }, TIP_SELECT, Msg.SetTool(s.last_select_tool))
+            v.spacer("g1", .Fixed(2.0), .Fixed(1.0))
+            vdivider(mut v, "sep1", 22.0)
+            v.spacer("g2", .Fixed(2.0), .Fixed(1.0))
+            tool_button(mut v, s, "undo", ICON_UNDO, if can_undo { .Idle } else { .Disabled }, TIP_UNDO, Msg.Undo)
+            tool_button(mut v, s, "redo", ICON_REDO, if can_redo { .Idle } else { .Disabled }, TIP_REDO, Msg.Redo)
+            v.spacer("g3", .Fixed(2.0), .Fixed(1.0))
+            vdivider(mut v, "sep2", 22.0)
+            v.spacer("g4", .Fixed(2.0), .Fixed(1.0))
+            mode_toggle_button(
+                mut v, s, "finger_toggle", ICON_POINTER, s.finger_draw, TIP_FINGER_MODE,
+                if s.finger_draw { "Finger draws" } else { "Finger scrolls" },
+                Msg.ToggleFingerMode
+            )
+            if s.input.stylus_seen {
+                mode_toggle_button(
+                    mut v, s, "stylus_toggle", ICON_STYLUS, s.stylus_draw, TIP_STYLUS_MODE,
+                    if s.stylus_draw { "Stylus draws" } else { "Stylus scrolls" },
+                    Msg.ToggleStylusMode
+                )
+            }
+        }
+        v.margin_x(-offset, 0.0)
+    }
+    attach_toolbar_scroll_drag(mut v)
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dx, dy, .. } => .Send(Msg.ScrollBy { area: .Toolbar, dy: dx + dy, t_ns: ev.time_ns })
+            _ => .Pass
+        }
     }
 }
 
@@ -438,7 +466,8 @@ fn tip_label(s: State, tip: u8) -> str {
         TIP_SELECT => "Select"
         TIP_UNDO => "Undo"
         TIP_REDO => "Redo"
-        TIP_HAND => if s.hand_active { "Hand tool active — tap to switch back" } else { "Hand tool — drag to scroll" }
+        TIP_FINGER_MODE => if s.finger_draw { "Finger draws — tap so fingers scroll" } else { "Finger scrolls — tap so fingers draw" }
+        TIP_STYLUS_MODE => if s.stylus_draw { "Stylus draws — tap so the stylus scrolls" } else { "Stylus scrolls — tap so the stylus draws" }
         TIP_LINE => "Line"
         TIP_ELLIPSE => "Ellipse"
         TIP_RECT => "Rectangle"
@@ -467,7 +496,8 @@ fn tip_shortcut(tip: u8) -> str {
         TIP_SELECT => "V"
         TIP_UNDO => "Ctrl+Z"
         TIP_REDO => "Ctrl+Shift+Z"
-        TIP_HAND => "G"
+        TIP_FINGER_MODE => "G"
+        TIP_STYLUS_MODE => "Shift+G"
         TIP_LINE => "L"
         TIP_ELLIPSE => "O"
         TIP_RECT => "R"
@@ -553,14 +583,13 @@ fn hover_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
     let root = ui.key("editor_root")
     let topbar = root.child("top_wrap").child("topbar")
     let bottombar = root.child("bottom_wrap").child("bottombar")
-    let toolbar = bottombar.child("toolbar")
+    let toolbar = bottombar.child("toolbar_view").child("toolbar")
     let opts = bottombar.child("opts")
     let tip: u8 = TIP_NONE
     let center_x: f32 = vp.w * 0.5
     let anchor_top: f32 = 0.0
     let anchor_bottom: f32 = 0.0
-    let pill_left = (vp.w - 358.0) * 0.5
-    let toolbar_top = vp.h - s.view.safe_bottom - 8.0 - 50.0
+    let toolbar_top = vp.h - s.view.safe_bottom - 8.0 - TOOLBAR_H
     let btn_y = toolbar_top + 7.0
     if h == topbar.child("back") {
         tip = TIP_BACK
@@ -577,27 +606,26 @@ fn hover_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
         center_x = vp.w - 12.0 - 21.0
         anchor_top = s.view.safe_top + 9.0
         anchor_bottom = anchor_top + 42.0
-    } else if h == toolbar.child("hand_tool") {
-        tip = TIP_HAND
-        center_x = pill_left + 5.0 + 312.0 + 18.0
-        anchor_top = btn_y
-        anchor_bottom = btn_y + 36.0
     } else if h == toolbar.child("pen") {
-        tip = TIP_PEN; center_x = pill_left + 5.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+        tip = TIP_PEN; center_x = toolbar_item_center_x(s, TOOLBAR_X_PEN); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
     } else if h == toolbar.child("hl") {
-        tip = TIP_HIGHLIGHTER; center_x = pill_left + 5.0 + 37.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+        tip = TIP_HIGHLIGHTER; center_x = toolbar_item_center_x(s, TOOLBAR_X_HL); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
     } else if h == toolbar.child("er") {
-        tip = TIP_ERASER; center_x = pill_left + 5.0 + 74.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+        tip = TIP_ERASER; center_x = toolbar_item_center_x(s, TOOLBAR_X_ER); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
     } else if h == toolbar.child("text") {
-        tip = TIP_TEXT_TOOL; center_x = pill_left + 5.0 + 111.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+        tip = TIP_TEXT_TOOL; center_x = toolbar_item_center_x(s, TOOLBAR_X_TEXT); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
     } else if h == toolbar.child("shapes") {
-        tip = TIP_SHAPES; center_x = pill_left + 5.0 + 148.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+        tip = TIP_SHAPES; center_x = toolbar_item_center_x(s, TOOLBAR_X_SHAPES); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
     } else if h == toolbar.child("select") {
-        tip = TIP_SELECT; center_x = pill_left + 5.0 + 185.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+        tip = TIP_SELECT; center_x = toolbar_item_center_x(s, TOOLBAR_X_SELECT); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
     } else if h == toolbar.child("undo") {
-        tip = TIP_UNDO; center_x = pill_left + 5.0 + 230.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+        tip = TIP_UNDO; center_x = toolbar_item_center_x(s, TOOLBAR_X_UNDO); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
     } else if h == toolbar.child("redo") {
-        tip = TIP_REDO; center_x = pill_left + 5.0 + 267.0 + 18.0; anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+        tip = TIP_REDO; center_x = toolbar_item_center_x(s, TOOLBAR_X_REDO); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("finger_toggle") {
+        tip = TIP_FINGER_MODE; center_x = toolbar_item_center_x(s, TOOLBAR_X_FINGER); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
+    } else if h == toolbar.child("stylus_toggle") {
+        tip = TIP_STYLUS_MODE; center_x = toolbar_item_center_x(s, TOOLBAR_X_STYLUS); anchor_top = btn_y; anchor_bottom = btn_y + 36.0
     } else {
         let compact_opt = is_shape_tool(s.tool) || s.tool == TOOL_TEXT
         let pill_h = if compact_opt { 38.0 } else { 40.0 }
@@ -636,7 +664,8 @@ fn editor_shortcuts(mut v: ui.View<Msg>, s: State) {
     v.key(ui.KeyIn.Char { ch: 116u32 }, ui.Mods {}, Msg.SetTool(TOOL_TEXT))
     v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods {}, Msg.SetTool(s.last_shape_tool))
     v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods {}, Msg.SetTool(s.last_select_tool))
-    v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods {}, Msg.ToggleHandTool)
+    v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods {}, Msg.ToggleFingerMode)
+    v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods { shift: true }, Msg.ToggleStylusMode)
     v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods {}, Msg.SetTool(TOOL_LINE))
     v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods {}, Msg.SetTool(TOOL_ELLIPSE))
     v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods {}, Msg.SetTool(TOOL_RECT))
@@ -1684,7 +1713,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             match ev.kind {
                 ui.InputKind.Down { button, clicks: _ } => {
                     if button != ui.Button.Left { return .Pass }
-                    if hand_or_finger_pan(s) {
+                    if pointer_scrolls(s) {
                         return .Send(Msg.Press { mode: Gesture.Pan, x: ev.x, y: ev.y, p: 0.55, t_ns: ev.time_ns })
                     }
                     let eraser = s.tool == TOOL_ERASER || s.input.tool_kind == PointerKind.Eraser || s.input.stylus_button_down

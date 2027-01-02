@@ -26,6 +26,7 @@ pub enum ScrollArea {
     PageManager
     HomeSearch
     EditorSearch
+    Toolbar
 }
 
 pub fn scroll_reset(mut st: ScrollState, max: f32) {
@@ -266,6 +267,7 @@ pub fn home_search_scroll_max(s: State) -> f32 {
 pub fn any_scroll_fling_active(s: State) -> bool {
     if s.screen == Screen.Editor && s.pages_open && s.page_mgr.scroll.fling_active { return true }
     if s.screen == Screen.Editor && s.search.open && s.search.editor_scroll.fling_active { return true }
+    if s.screen == Screen.Editor && !s.chrome_hidden && s.toolbar_scroll.fling_active { return true }
     if s.screen == Screen.Home && std.text.trim(s.search_text).len() > 0u64
         && s.search.home_scroll.fling_active { return true }
     false
@@ -282,7 +284,11 @@ pub fn scroll_tick_all(mut s: State, now_ns: u64) -> bool {
         let max = home_search_scroll_max(s)
         scroll_tick(mut s.search.home_scroll, now_ns, max)
     } else { false }
-    changed || es || hs
+    let ts = if s.screen == Screen.Editor && !s.chrome_hidden {
+        let max = toolbar_scroll_max(s)
+        scroll_tick(mut s.toolbar_scroll, now_ns, max)
+    } else { false }
+    changed || es || hs || ts
 }
 
 /// Routes a direct scroll delta (wheel / Android touch scroll conversion) to the target list.
@@ -298,6 +304,11 @@ pub fn scroll_area_by(mut s: State, area: ScrollArea, dy: f32, t_ns: u64) {
             if s.screen != Screen.Editor || !s.search.open { return }
             let max = editor_search_scroll_max(s)
             scroll_by(mut s.search.editor_scroll, dy, max, t_ns)
+        }
+        .Toolbar => {
+            if s.screen != Screen.Editor || s.chrome_hidden { return }
+            let max = toolbar_scroll_max(s)
+            scroll_by(mut s.toolbar_scroll, dy, max, t_ns)
         }
     }
 }
@@ -347,6 +358,13 @@ pub fn schedule_scroll_tick(mut s: State, area: ScrollArea, mut cmds: ui.Cmds<Ms
             if s.screen == Screen.Home && s.search.home_scroll.fling_active
                 && !s.search.home_scroll.fling_tick_pending {
                 s.search.home_scroll.fling_tick_pending = true
+                cmds.after(std.time.millis(8), Msg.ScrollTick { area })
+            }
+        }
+        .Toolbar => {
+            if s.screen == Screen.Editor && !s.chrome_hidden && s.toolbar_scroll.fling_active
+                && !s.toolbar_scroll.fling_tick_pending {
+                s.toolbar_scroll.fling_tick_pending = true
                 cmds.after(std.time.millis(8), Msg.ScrollTick { area })
             }
         }

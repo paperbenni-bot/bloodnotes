@@ -54,6 +54,7 @@
 #define BN_PINCH_THRESHOLD 0.010
 #define BN_PAD_SCROLL_THRESHOLD 1.2
 #define BN_TOUCH_LATCH_NS 200000000ULL
+#define BN_TABLET_LATCH_NS 500000000ULL
 #define BN_HSCROLL_LATCH_NS 250000000ULL
 // XI2 event mask bits are (1 << event_type); event types 27..29 are XI 2.4 pinch gestures
 // (libxcb 1.15's header exposes the event structs but not these mask constants).
@@ -175,10 +176,11 @@ typedef struct {
 static atomic_int g_thread_started = 0;
 static atomic_uint_fast64_t g_host = 0;
 static atomic_int g_pressure_q12 = BN_TABLET_DEFAULT_Q12;
-static atomic_int g_tool_kind = 0; /* 0 = pen/unknown, 2 = eraser (PointerKind) */
+static atomic_int g_tool_kind = 0; /* 0 = none/mouse, 1 = stylus pen, 2 = stylus eraser */
 static atomic_int g_barrel = 0;
 static atomic_int g_touch_marked = 0;
 static atomic_uint_fast64_t g_touch_last_ns = 0;
+static atomic_uint_fast64_t g_tablet_last_ns = 0;
 static atomic_int g_view_w_q4 = 0;
 static atomic_int g_view_h_q4 = 0;
 static int g_debug = 0;
@@ -416,7 +418,8 @@ static void xi_publish_tablet(BnXiDev *d) {
     if (q < 1) q = 1;
     if (q > 4096) q = 4096;
     atomic_store(&g_pressure_q12, q);
-    atomic_store(&g_tool_kind, d->is_eraser ? 2 : 0);
+    atomic_store(&g_tool_kind, d->is_eraser ? 2 : 1);
+    atomic_store(&g_tablet_last_ns, mono_ns());
     atomic_store(&g_barrel, d->barrel_down ? 1 : 0);
     if (g_debug) {
         fprintf(stderr, "bloodnotes xi: tablet %u%s tip=%d pressure=%d/4096 barrel=%d\n",
@@ -878,6 +881,9 @@ static void xi_handle_raw_motion(BnX11 *x, const xcb_input_raw_button_press_even
     if (d->is_tablet) {
         if (have_pressure) xi_update_pressure(d, pressure_val);
         xi_publish_tablet(d);
+    } else if (!xi_any_tablet_tip_down(x)) {
+        // Mouse/touchpad movement is not stylus input; clear any lingering tablet tool state.
+        xi_publish_tablet(NULL);
     }
     if (have_hscroll && d->hscroll_axis >= 0 && d->hscroll_increment != 0.0) {
         if (d->hscroll_prev_valid) {
@@ -1123,7 +1129,8 @@ static void publish_tablets(BnDev *devs, int n) {
     if (q < 1) q = 1;
     if (q > 4096) q = 4096;
     atomic_store(&g_pressure_q12, q);
-    atomic_store(&g_tool_kind, d->prox_rubber ? 2 : 0);
+    atomic_store(&g_tool_kind, d->prox_rubber ? 2 : 1);
+    atomic_store(&g_tablet_last_ns, d->last_ns);
     atomic_store(&g_barrel, (d->stylus1 || d->stylus2) ? 1 : 0);
 }
 
@@ -1467,7 +1474,21 @@ void bn_linux_tablet_start(uint64_t host) {
 }
 
 int bn_linux_tablet_pressure_q12(void) { return atomic_load(&g_pressure_q12); }
-int bn_linux_tablet_tool_kind(void) { return atomic_load(&g_tool_kind); }
+int bn_linux_tablet_tool_kind(void) {
+    int kind = atomic_load(&g_tool_kind);
+    if (kind == 0) return 0;
+    uint64_t now = mono_ns();
+    uint64_t last = (uint64_t)atomic_load(&g_tablet_last_ns);
+    if (last == 0uLL || now > last + BN_TABLET_LATCH_NS) return 0;
+    // A touchscreen finger event newer than the last tablet event wins; this keeps a
+    // hovering/previous stylus from classifying the next finger touch as stylus input.
+    uint64_t touch_last = (uint64_t)atomic_load(&g_touch_last_ns);
+    if (atomic_load(&g_touch_marked) && touch_last > last
+        && now <= touch_last + BN_TOUCH_LATCH_NS) {
+        return 0;
+    }
+    return kind;
+}
 int bn_linux_tablet_barrel(void) { return atomic_load(&g_barrel); }
 int bn_linux_touch_active(void) { return touch_active_now(); }
 

@@ -21,7 +21,9 @@ extern service LinuxHost {
 fn sync_linux_input(mut s: bn.State) needs { LinuxHost } {
     let q = LinuxHost.tablet_pressure_q12()
     let pressure = if q > 0i32 { q.to_f32() / 4096.0 } else { 0.55 }
-    let kind = if LinuxHost.tablet_tool_kind() == 2i32 { bn.PointerKind.Eraser }
+    let tool = LinuxHost.tablet_tool_kind()
+    let kind = if tool == 1i32 { bn.PointerKind.Stylus }
+        else if tool == 2i32 { bn.PointerKind.Eraser }
         else if LinuxHost.touch_active() > 0i32 { bn.PointerKind.Finger }
         else { bn.PointerKind.Unknown }
     bn.set_pointer_sample(mut s, pressure, kind)

@@ -3294,6 +3294,9 @@ static int blood_android_handle_motion(
             if (host->active_pointer_id >= 0 || count == 0) return 0;
             float x_dp = AMotionEvent_getX(ev, 0) / scale;
             float y_dp = AMotionEvent_getY(ev, 0) / scale;
+            // Hovering a real stylus also reports its tool type, revealing the stylus toggle
+            // before the first contact; mouse hover stays Unknown.
+            blood_android_dispatch_pointer_sample(host, token, queue, qgen, ev, 0, now_ns);
             if (!blood_android_dispatch_pinned(
                     host,
                     BLOOD_ANDROID_EV_MOVE,
