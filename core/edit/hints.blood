@@ -1,0 +1,80 @@
+/// Transient editor hint timers (zoom pill, scrubber) and chrome toggling.
+namespace bn
+
+/// Marks scroll or zoom activity so the zoom pill becomes visible and its fade-out timer
+/// restarts. Suppressed while the entire chrome is hidden.
+pub fn note_zoom_activity(mut s: State) {
+    if s.screen != Screen.Editor || s.chrome_hidden { return }
+    let now = std.perf.now_ns()
+    s.zoom_hint_visible = true
+    s.zoom_hint_until_ns = now + ZOOM_HINT_SHOW_NS
+    if is_continuous_layout(s) && layout_page_count(s) > 1u64 {
+        s.side_hint_visible = true
+        s.side_hint_until_ns = now + SIDE_HINT_SHOW_NS
+    }
+}
+
+/// Briefly reveals the page scrubber (used when a continuous notebook opens or chrome returns).
+pub fn show_side_hint(mut s: State) {
+    if s.screen != Screen.Editor || s.chrome_hidden { return }
+    if !is_continuous_layout(s) || layout_page_count(s) <= 1u64 { return }
+    s.side_hint_visible = true
+    s.side_hint_until_ns = std.perf.now_ns() + SIDE_HINT_SHOW_NS
+}
+
+/// Called by hosts on frame/timer ticks: hides the zoom pill after its inactivity deadline.
+/// Returns true when visibility changed (hosts should redraw).
+pub fn update_zoom_hint(mut s: State, now_ns: u64) -> bool {
+    if !s.zoom_hint_visible { return false }
+    if s.chrome_hidden {
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        return true
+    }
+    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
+    if now >= s.zoom_hint_until_ns {
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        return true
+    }
+    false
+}
+
+/// Called by hosts on frame/timer ticks: hides the transient page scrubber once idle.
+pub fn update_side_hint(mut s: State, now_ns: u64) -> bool {
+    if !s.side_hint_visible { return false }
+    if s.chrome_hidden || !is_continuous_layout(s) || layout_page_count(s) <= 1u64 {
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
+        return true
+    }
+    if s.input.scroll_drag_active { return false }
+    let now = if now_ns > 0u64 { now_ns } else { std.perf.now_ns() }
+    if now >= s.side_hint_until_ns {
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
+        return true
+    }
+    false
+}
+
+/// Advances both transient editor hints (zoom pill + page scrubber).
+pub fn update_editor_hints(mut s: State, now_ns: u64) -> bool {
+    let a = update_zoom_hint(mut s, now_ns)
+    let b = update_side_hint(mut s, now_ns)
+    a || b
+}
+
+/// Toggles hidden editor chrome (all bars, pills, banners and the side scroll handle).
+pub fn toggle_chrome(mut s: State) {
+    s.chrome_hidden = !s.chrome_hidden
+    if s.chrome_hidden {
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
+        s.hold_tip = TIP_NONE
+    } else {
+        show_side_hint(mut s)
+    }
+}

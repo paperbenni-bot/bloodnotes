@@ -1,0 +1,515 @@
+/// Library/folder metadata, page manager, fling and shapes.
+namespace bn
+
+test "library folders create, rename, move notes and persist through library.json" {
+    let s = new_editor()
+    let nb_id = s.doc.notebooks[0].id
+    fire(mut s, Msg.OpenNewFolder)
+    assert s.overlay == Overlay.NewFolder && s.overlay_text == "New folder"
+    fire(mut s, Msg.SetDialogText("School"))
+    fire(mut s, Msg.ChooseFolderColor(2u64))
+    fire(mut s, Msg.CreateFolder)
+    assert s.doc.folders.len() == 1u64
+    let fid = s.doc.folders[0].id
+    assert s.doc.folders[0].name == "School" && s.doc.folders[0].color == 2u32
+    assert s.host.library_dirty
+    fire(mut s, Msg.OpenMoveNote(nb_id))
+    fire(mut s, Msg.MoveNoteTo(fid))
+    assert s.doc.notebooks[0].folder == fid
+    fire(mut s, Msg.OpenRenameFolder(fid))
+    fire(mut s, Msg.SetDialogText("Work"))
+    fire(mut s, Msg.ChooseFolderColor(4u64))
+    fire(mut s, Msg.SaveFolderName)
+    assert s.doc.folders[0].name == "Work" && s.doc.folders[0].color == 4u32
+    let json = library_index_json(s.doc)
+    let idx = library_index_from_json(json) ?? return
+    let d = Doc {}
+    let nb = s.doc.notebooks[0].clone()
+    add_library_notebook(mut d, move nb, "x.bnote")
+    apply_library_index(mut d, idx)
+    assert d.folders.len() == 1u64 && d.folders[0].id == fid
+    assert d.folders[0].name == "Work" && d.notebooks[0].folder == fid
+    // Removing the folder moves its note back to the root.
+    fire(mut s, Msg.OpenDeleteFolder(fid))
+    fire(mut s, Msg.ConfirmDeleteFolder)
+    assert s.doc.folders.len() == 0u64 && s.doc.notebooks[0].folder == 0u64
+}
+
+test "nested folders parent correctly and delete recursively" {
+    let s = new_editor()
+    let nb_id = s.doc.notebooks[0].id
+    let school = add_folder_at(mut s.doc, "School", 0u32, 0u64)
+    s.home_folder = school
+    fire(mut s, Msg.OpenNewFolder)
+    fire(mut s, Msg.SetDialogText("Physics"))
+    fire(mut s, Msg.CreateFolder)
+    assert s.doc.folders.len() == 2u64
+    let physics = s.doc.folders[1].id
+    assert s.doc.folders[1].parent == school
+    assert folder_path(s.doc, physics) == "School / Physics"
+    assert folder_parent(s.doc, physics) == school
+    fire(mut s, Msg.OpenMoveNote(nb_id))
+    fire(mut s, Msg.MoveNoteTo(physics))
+    assert s.doc.notebooks[0].folder == physics
+    let idx = library_index_from_json(library_index_json(s.doc)) ?? return
+    let d = Doc {}
+    let nb = s.doc.notebooks[0].clone()
+    add_library_notebook(mut d, move nb, "x.bnote")
+    apply_library_index(mut d, idx)
+    assert d.folders.len() == 2u64 && d.folders[1].parent == school
+    assert d.notebooks[0].folder == physics
+    // Deleting School removes School and its nested Physics; the note moves to root.
+    assert remove_folder(mut s.doc, school)
+    assert s.doc.folders.len() == 0u64
+    assert s.doc.notebooks[0].folder == 0u64
+}
+
+test "two-finger zoom and pan combine and settle without a fling" {
+    let s = new_editor()
+    s.view.zoom = 2.0
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
+    s.input.zoom_gesture_active = true
+    gesture_zoom(mut s, 1.25)
+    assert s.view.zoom == 2.5
+    let px = s.view.pan_x
+    let py = s.view.pan_y
+    gesture_pan_at(mut s, -24.0, -36.0, 1_000_000_000u64)
+    assert s.view.pan_x == px - 24.0 && s.view.pan_y == py - 36.0
+    assert s.input.zoom_gesture_active && s.input.pan_gesture_active
+    end_gesture_at(mut s, 1_010_000_000u64)
+    assert !s.input.zoom_gesture_active && !s.input.pan_gesture_active && !s.input.fling_active
+    assert s.view.zoom == 2.5
+}
+
+test "page manager previews use smaller aspect-preserving dims and keyed lookup" {
+    let d1 = page_thumb_dims(595.0, 842.0)
+    let d2 = library_thumb_dims(595.0, 842.0)
+    assert d1.h == 180u32 && d1.w < d1.h && d1.w < d2.w
+    let s = new_editor()
+    assert s.page_thumb_image(1u64, 0u64, 0u64) == 0u32
+    assert !s.page_thumb_known(1u64, 0u64, 0u64)
+}
+
+test "note menu renames and deletes notebooks with host cleanup flags" {
+    let s = new_editor()
+    let nb = s.doc.notebooks[0]
+    let nb_id = nb.id
+    let file = nb.file.clone()
+    fire(mut s, Msg.OpenRenameNote(nb_id))
+    assert s.overlay == Overlay.RenameNote
+    fire(mut s, Msg.SetDialogText("Algebra notes"))
+    fire(mut s, Msg.SaveNoteTitle)
+    assert s.doc.notebooks[0].title == "Algebra notes"
+    assert s.host.save_requested && s.host.save_id == nb_id
+    fire(mut s, Msg.OpenDeleteNote(nb_id))
+    fire(mut s, Msg.ConfirmDeleteNote)
+    assert s.doc.notebooks.len() == 0u64
+    assert s.host.delete_requested && s.host.delete_file == file
+    assert s.host.delete_thumb_id == nb_id
+    assert s.screen == Screen.Home && s.open_id == 0u64
+}
+
+test "pages can be renamed and deleted, and deleting a PDF page preserves remaining mapping" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.OpenRenamePage(1u64))
+    assert s.overlay == Overlay.RenamePage && s.overlay_id == 1u64
+    fire(mut s, Msg.SetDialogText("Scratch"))
+    fire(mut s, Msg.SavePageTitle)
+    assert s.doc.notebooks[0].pages[1].title == "Scratch"
+    fire(mut s, Msg.OpenDeletePage(0u64))
+    fire(mut s, Msg.ConfirmDeletePage)
+    assert s.doc.notebooks[0].pages.len() == 1u64
+    assert s.doc.notebooks[0].pages[0].title == "Scratch"
+    assert s.page_ix == 0u64
+    // PDF page deletion keeps the remaining pages mapped to their original PDF indices.
+    let s2 = State.new()
+    let pid = add_pdf_notebook(mut s2.doc, "paper.pdf", 3u32, 612.0, 792.0, false, 10u64)
+    s2.open_id = pid
+    s2.page_ix = 0u64
+    for i in 0..s2.doc.notebooks[0].pages.len() { s2.doc.notebooks[0].pages[i].loaded = true }
+    fire(mut s2, Msg.OpenDeletePage(0u64))
+    fire(mut s2, Msg.ConfirmDeletePage)
+    assert s2.doc.notebooks[0].pages.len() == 2u64
+    assert s2.doc.notebooks[0].pages[0].pdf_ix == 1i32
+    assert s2.doc.notebooks[0].pages[1].pdf_ix == 2i32
+    let nb = s2.doc.notebooks[0].clone()
+    assert page_has_pdf(nb, 0u64) && page_has_pdf(nb, 1u64)
+    let arch = notebook_to_archive(nb, [], []) ?? return
+    let reloaded = notebook_from_bnote(arch.view_of(), false) ?? return
+    assert reloaded.pages.len() == 2u64
+    assert reloaded.pages[0].pdf_ix == 1i32 && reloaded.pages[1].pdf_ix == 2i32
+    assert page_has_pdf(reloaded, 0u64) && page_has_pdf(reloaded, 1u64)
+    let idx = meta_from_notebook(reloaded)
+    assert idx.pdf_page_ids.len() == 2u64 && idx.pdf_page_ids[0] == 1u32 && idx.pdf_page_ids[1] == 2u32
+}
+
+test "library thumbnail cache round-trips and paper thumbnails render ink" {
+    let s = new_editor()
+    fire(mut s, Msg.SetColor(1u64))
+    draw_line(mut s, 80.0, 120.0, 420.0, 160.0)
+    let page = page_of(s)
+    let dims = library_thumb_dims(595.0, 842.0)
+    assert dims.w > 0u32 && dims.h > dims.w
+    let rgba = render_paper_thumbnail(TEMPLATE_RULED, page, 595.0, 842.0, dims.w, dims.h)
+    assert rgba.len() == dims.w.to_u64() * dims.h.to_u64() * 4u64
+    // The blue pen stroke must leave blue-ish pixels in the rendered thumbnail.
+    let blue = 0u64
+    for i in 0..(dims.w.to_u64() * dims.h.to_u64()) {
+        let o = i * 4u64
+        if rgba[o + 2u64].to_u64() > rgba[o].to_u64() + 40u64 { blue += 1u64 }
+    }
+    assert blue > 20u64
+    let enc = thumb_cache_encode(777u64, dims.w, dims.h, rgba.view_of())
+    let img = thumb_cache_decode(enc.view_of(), 777u64) ?? return
+    assert img.w == dims.w && img.h == dims.h && img.pixels.len() == rgba.len()
+    assert thumb_cache_decode(enc.view_of(), 778u64) is .None
+    let s2 = new_editor()
+    assert s2.library_thumb_image(1u64, 777u64) == 0u32
+    assert !s2.library_thumb_known(1u64, 777u64)
+}
+
+test "pure-Blood fling starts from a fast pan, decays, and stops at the edge" {
+    let s = new_editor()
+    s.view.zoom = 2.0
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
+    // fast flick left/up over 20 ms
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 250.0, y: 320.0, p: 0.55, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 220.0, y: 290.0, p: 0.55, t_ns: 1_010_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, t_ns: 1_020_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_020_000_000u64 })
+    assert s.input.gesture == Gesture.Idle
+    assert s.input.fling_active
+    assert s.input.pan_gesture_active
+    assert s.input.fling_vx < -500.0 && s.input.fling_vy < -500.0
+    let x_after_release = s.view.pan_x
+    let y_after_release = s.view.pan_y
+    // integrate 16 ms frames; inertia moves further in the flick direction, then decays
+    let t = 1_020_000_000u64
+    let guard = 0u64
+    while s.input.fling_active && guard < 500u64 {
+        t += 16_000_000u64
+        fling_tick(mut s, t)
+    }
+    assert !s.input.fling_active && !s.input.pan_gesture_active
+    assert s.view.pan_x < x_after_release && s.view.pan_y < y_after_release
+    // camera never leaves its clamped range
+    let vx0 = s.input.fling_vx
+    assert vx0 == 0.0 && s.input.pan_samples.len() == 0u64
+}
+
+test "fling uses Android OverScroller spline distances and durations" {
+    // Values from AOSP SplineOverScroller: friction 0.015, physicalCoeff 51890.2,
+    // deceleration ln(0.78)/ln(0.9), inflexion 0.35, dp coordinates.
+    let d1k = fling_spline_distance(1000.0)
+    assert d1k > 190.0 && d1k < 198.0
+    let d3k = fling_spline_distance(3000.0)
+    assert d3k > 1280.0 && d3k < 1340.0
+    let dmax = fling_spline_distance(8000.0)
+    assert dmax > 7000.0 && dmax < 7350.0
+    let t1k = fling_spline_duration_ms(1000.0)
+    assert t1k > 545.0 && t1k < 565.0
+    let tmax = fling_spline_duration_ms(8000.0)
+    assert tmax > 2500.0 && tmax < 2640.0
+}
+
+test "release velocity matches Android LSQ2 and clamps at 8000 dp/s" {
+    let s = new_editor()
+    s.view.zoom = 8.0
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 300.0, y: 500.0, p: 0.55, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 275.0, y: 500.0, p: 0.55, t_ns: 1_010_000_000u64 })
+    fire(mut s, Msg.Move { x: 250.0, y: 500.0, p: 0.55, t_ns: 1_020_000_000u64 })
+    fire(mut s, Msg.Move { x: 225.0, y: 500.0, p: 0.55, t_ns: 1_030_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_030_000_000u64 })
+    assert s.input.fling_active
+    assert s.input.fling_vx < -2400.0 && s.input.fling_vx > -2600.0
+    // Reset and flick at 10,000 dp/s: VelocityTracker clamps to max fling velocity 8000 dp/s.
+    let s2 = new_editor()
+    s2.view.zoom = 8.0
+    fire(mut s2, Msg.Press { mode: Gesture.Pan, x: 400.0, y: 500.0, p: 0.55, t_ns: 2_000_000_000u64 })
+    fire(mut s2, Msg.Move { x: 300.0, y: 500.0, p: 0.55, t_ns: 2_010_000_000u64 })
+    fire(mut s2, Msg.Move { x: 200.0, y: 500.0, p: 0.55, t_ns: 2_020_000_000u64 })
+    fire(mut s2, Msg.Move { x: 100.0, y: 500.0, p: 0.55, t_ns: 2_030_000_000u64 })
+    fire(mut s2, Msg.ReleaseAt { t_ns: 2_030_000_000u64 })
+    assert s2.input.fling_active
+    assert s2.input.fling_vx < -7900.0 && s2.input.fling_vx >= -8000.0
+    // A 40 ms pointer stop clears velocity history, matching Android's tracker.
+    let s3 = new_editor()
+    s3.view.zoom = 8.0
+    fire(mut s3, Msg.Press { mode: Gesture.Pan, x: 300.0, y: 500.0, p: 0.55, t_ns: 3_000_000_000u64 })
+    fire(mut s3, Msg.Move { x: 200.0, y: 500.0, p: 0.55, t_ns: 3_010_000_000u64 })
+    fire(mut s3, Msg.ReleaseAt { t_ns: 3_051_000_000u64 })
+    assert !s3.input.fling_active
+}
+
+test "a hold before lifting and slow drags do not fling; reduce_motion disables inertia" {
+    let s = new_editor()
+    s.view.zoom = 2.0
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 250.0, y: 320.0, p: 0.55, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 300.0, p: 0.55, t_ns: 2_010_000_000u64 })
+    // hold still for 180 ms before release -> release sample kills the velocity
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_190_000_000u64 })
+    assert !s.input.fling_active && !s.input.pan_gesture_active
+    // slow drag (< threshold) does not fling
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 300.0, p: 0.55, t_ns: 3_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 199.0, y: 300.0, p: 0.55, t_ns: 3_100_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_100_000_000u64 })
+    assert !s.input.fling_active
+    // accessibility reduce_motion wins over a fast flick
+    s.view.reduce_motion = true
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 250.0, y: 320.0, p: 0.55, t_ns: 4_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, t_ns: 4_020_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_020_000_000u64 })
+    assert !s.input.fling_active
+}
+
+test "touching during a fling cancels inertia; two-finger pan hands off to fling" {
+    let s = new_editor()
+    s.view.zoom = 2.0
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 250.0, y: 320.0, p: 0.55, t_ns: 5_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 250.0, p: 0.55, t_ns: 5_020_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 5_020_000_000u64 })
+    assert s.input.fling_active
+    // new stylus touch stops inertia and clears the pan-active flag
+    fire(mut s, Msg.Press { mode: Gesture.Draw, x: 100.0, y: 100.0, p: 0.5, t_ns: 5_030_000_000u64 })
+    assert !s.input.fling_active && !s.input.pan_gesture_active
+    fire(mut s, Msg.Cancel)
+    // two-finger gesture pan: tracked deltas hand off to fling on end_gesture_at
+    s.view.pan_x = 0.0
+    s.view.pan_y = 0.0
+    gesture_pan_at(mut s, -15.0, -20.0, 6_000_000_000u64)
+    gesture_pan_at(mut s, -25.0, -30.0, 6_020_000_000u64)
+    assert s.input.pan_gesture_active && !s.input.fling_active
+    end_gesture_at(mut s, 6_020_000_000u64)
+    assert s.input.fling_active && s.input.pan_gesture_active
+    assert s.input.fling_vx < 0.0 && s.input.fling_vy < 0.0
+    let t = 6_020_000_000u64
+    let guard = 0u64
+    while s.input.fling_active && guard < 500u64 {
+        t += 16_000_000u64
+        fling_tick(mut s, t)
+    }
+    assert !s.input.fling_active && !s.input.pan_gesture_active
+}
+
+test "continuous fling scrolls across pages and hosts choose timer vs frame ticks" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 0u64)
+    assert s.page_ix == 0u64
+    // Linux/timer host: release schedules a Cmds.after(FlingTick)
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 330.0, p: 0.55, t_ns: 7_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 250.0, p: 0.55, t_ns: 7_010_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 150.0, p: 0.55, t_ns: 7_020_000_000u64 })
+    let cmds = on(mut s, Msg.ReleaseAt { t_ns: 7_020_000_000u64 }, ui.Cmds.new<Msg>())
+    assert s.input.fling_active && s.input.pan_gesture_active
+    assert ui.Cmds.len(cmds) == 1u64 && s.input.fling_tick_pending
+    let y0 = s.view.pan_y
+    let t = 7_020_000_000u64
+    let guard = 0u64
+    while s.input.fling_active && guard < 600u64 {
+        t += 16_000_000u64
+        fling_tick(mut s, t)
+    }
+    assert !s.input.fling_active && !s.input.pan_gesture_active
+    assert s.view.pan_y < y0
+    assert s.page_ix == 1u64
+    // Android/frame-tick host: no timer is scheduled; EV_TICK calls fling_tick/tick function.
+    s.input.fling_host_ticks = true
+    scroll_to_page(mut s, 0u64)
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 330.0, p: 0.55, t_ns: 8_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 200.0, y: 230.0, p: 0.55, t_ns: 8_020_000_000u64 })
+    let cmds2 = on(mut s, Msg.ReleaseAt { t_ns: 8_020_000_000u64 }, ui.Cmds.new<Msg>())
+    assert s.input.fling_active && ui.Cmds.len(cmds2) == 0u64 && !s.input.fling_tick_pending
+    fling_tick(mut s, 8_050_000_000u64)
+    assert s.input.fling_active
+}
+
+test "shape tools commit sampled strokes with outline and fill colors" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_LINE))
+    fire(mut s, Msg.Press { mode: Gesture.Shape, x: 100.0, y: 100.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 300.0, y: 140.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 1u64
+    assert page_of(s).strokes[0].tool == TOOL_PEN
+    assert page_of(s).strokes[0].points.len() == 2u64
+    assert page_of(s).strokes[0].shape == SHAPE_LINE && page_of(s).strokes[0].fill == FILL_NONE
+    // Pick a fill swatch; closed shapes store both stroke and fill while lines stay unfilled.
+    fire(mut s, Msg.PaletteTap { kind: .Fill, ix: 2u64 })
+    assert s.fill_color == FILL_PALETTE[2] && s.fill_color_ix == 2u64
+    fire(mut s, Msg.SetTool(TOOL_ELLIPSE))
+    fire(mut s, Msg.Press { mode: Gesture.Shape, x: 100.0, y: 300.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 260.0, y: 420.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 2u64
+    assert page_of(s).strokes[1].points.len() == 65u64
+    assert page_of(s).strokes[1].shape == SHAPE_ELLIPSE
+    assert page_of(s).strokes[1].color == s.pen_color && page_of(s).strokes[1].fill == FILL_PALETTE[2]
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Shape, x: 320.0, y: 300.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 500.0, y: 460.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 3u64
+    assert page_of(s).strokes[2].points.len() > 50u64
+    assert page_of(s).strokes[2].shape == SHAPE_RECT && page_of(s).strokes[2].fill == FILL_PALETTE[2]
+    // No-fill removes the interior while preserving the outline.
+    fire(mut s, Msg.SelectFillNone)
+    assert s.fill_color == FILL_NONE
+    fire(mut s, Msg.Press { mode: Gesture.Shape, x: 320.0, y: 500.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 420.0, y: 580.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 4u64 && page_of(s).strokes[3].fill == FILL_NONE
+    // Degenerate rectangle drag (zero area) adds nothing.
+    fire(mut s, Msg.Press { mode: Gesture.Shape, x: 100.0, y: 100.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 101.0, y: 100.5, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 4u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 3u64
+    // Fill triangles are tessellated ahead of the outline and tinted with the stroke.
+    let pts = shape_points(TOOL_RECT, 20.0, 20.0, 120.0, 90.0)
+    let outline = Stroke { tool: TOOL_PEN, color: 0x2F5BFF, size: 3.2, points: pts.clone(), shape: SHAPE_RECT }
+    let filled = Stroke { fill: 0xFFF3B0, ..outline.clone() }
+    let xf = Xform { ox: 0.0, oy: 0.0, scale: 1.0, feather: 0.7 }
+    let plain_tris: Vec<InkTri> = []
+    let fill_tris: Vec<InkTri> = []
+    stroke_tris(mut plain_tris, outline, xf, false)
+    stroke_tris(mut fill_tris, filled, xf, false)
+    assert fill_tris.len() > plain_tris.len() + 20u64
+    // Snapshot/undo preserves shape and fill metadata, and JSON round-trips them.
+    fire(mut s, Msg.Undo)
+    fire(mut s, Msg.Redo)
+    assert page_of(s).strokes[2].shape == SHAPE_RECT && page_of(s).strokes[2].fill == FILL_PALETTE[2]
+    let enc = std.json.encode(page_of(s).strokes[2])
+    let dec: Stroke = std.json.decode<Stroke>(enc) ?? Stroke {}
+    assert dec.shape == SHAPE_RECT && dec.fill == FILL_PALETTE[2] && dec.color == s.pen_color
+    let old: Stroke = std.json.decode<Stroke>("{\"tool\":0,\"color\":3175602,\"size\":3.2,\"points\":[]}") ?? Stroke {}
+    assert old.fill == FILL_NONE && old.shape == SHAPE_NONE
+}
+
+test "rect and lasso selection, delete, undo and drag-move selected strokes" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 120.0)
+    draw_line(mut s, 400.0, 400.0, 500.0, 450.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 80.0, y: 80.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 250.0, y: 160.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 0u64
+    fire(mut s, Msg.DeleteSelection)
+    assert page_of(s).strokes.len() == 1u64 && s.input.selection.len() == 0u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 2u64
+    // Lasso around the first stroke selects it.
+    fire(mut s, Msg.SetTool(TOOL_LASSO))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 60.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 240.0, y: 60.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 240.0, y: 180.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 60.0, y: 180.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 60.0, y: 60.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 0u64
+    // Dragging inside the selection moves the stroke; undo restores it.
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 150.0, y: 110.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 180.0, y: 125.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    let moved = page_of(s).strokes[0]
+    assert moved.points[0].x == 130.0 && moved.points[0].y == 115.0
+    assert s.input.selection.len() == 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes[0].points[0].x == 100.0 && page_of(s).strokes[0].points[0].y == 100.0
+    assert s.input.selection.len() == 0u64
+}
+
+test "page manager virtualizes visible pages and flings its scroll offset" {
+    let s = new_editor()
+    for i in 0..20u64 { fire(mut s, Msg.AddPage) }
+    s.page_ix = 0u64
+    fire(mut s, Msg.OpenPageManager)
+    let m = page_grid_metrics(s)
+    assert m.total == 21u64 && m.cols == 3u64 && m.rows == 7u64
+    let (p0, p1) = page_grid_visible_pages(s)
+    assert p0 == 0u64 && p1 == 9u64
+    fire(mut s, Msg.ScrollBy { area: .PageManager, dy: 280.0, t_ns: 1_000_000_000u64 })
+    let (q0, q1) = page_grid_visible_pages(s)
+    assert q0 > 0u64 && q1 > p1
+    // Fling from recent scroll samples advances the offset then settles inside bounds.
+    s.page_mgr.scroll.offset = 0.0
+    s.page_mgr.scroll.samples.clear()
+    fire(mut s, Msg.ScrollBy { area: .PageManager, dy: 120.0, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.ScrollBy { area: .PageManager, dy: 240.0, t_ns: 2_016_000_000u64 })
+    fire(mut s, Msg.ScrollHostEnd { cancel: false, t_ns: 2_024_000_000u64 })
+    assert s.page_mgr.scroll.fling_active
+    let before = s.page_mgr.scroll.offset
+    fire(mut s, Msg.ScrollTick { area: .PageManager })
+    let t = 2_050_000_000u64
+    let guard = 0u64
+    while s.page_mgr.scroll.fling_active && guard < 500u64 {
+        t += 16_000_000u64
+        let _ = scroll_tick_all(mut s, t)
+        guard += 1u64
+    }
+    assert !s.page_mgr.scroll.fling_active && s.page_mgr.scroll.offset > before
+    assert s.page_mgr.scroll.offset <= m.max_scroll + 0.01 && s.page_mgr.scroll.offset >= 0.0
+    fire(mut s, Msg.ClosePageManager)
+    assert !s.page_mgr.scroll.fling_active && s.page_mgr.scroll.offset == 0.0
+}
+
+test "page thumbnail cache round-trips pixels and title and rejects stale keys" {
+    let rgba: [u8] = [1u8,2u8,3u8,4u8, 5u8,6u8,7u8,8u8, 9u8,10u8,11u8,12u8, 13u8,14u8,15u8,16u8]
+    let enc = page_thumb_cache_encode(555u64, 7u64, "Intro", 2u32, 2u32, rgba)
+    let img = page_thumb_cache_decode(enc.view_of(), 555u64, 7u64) ?? return
+    assert img.w == 2u32 && img.h == 2u32 && img.title == "Intro"
+    assert img.pixels.len() == 16u64 && img.pixels[0u64] == 1u8 && img.pixels[15u64] == 16u8
+    assert page_thumb_cache_decode(enc.view_of(), 556u64, 7u64) is .None
+    assert page_thumb_cache_decode(enc.view_of(), 555u64, 8u64) is .None
+    assert page_cache_name(12u64, 3u64) == "page-12-3.bt"
+}
+
+test "lazy page rename requests one page and delete waits for full archive load" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    s.doc.notebooks[0].pages[0].loaded = false
+    s.doc.notebooks[0].pages[1].loaded = false
+    fire(mut s, Msg.OpenPageManager)
+    fire(mut s, Msg.OpenRenamePage(0))
+    assert s.host.load_page_ix_plus1 == 1u64 && s.overlay == Overlay.Closed
+    // Host inflated the page and retries OpenRenamePage.
+    s.host.load_page_ix_plus1 = 0u64
+    s.doc.notebooks[0].pages[0].loaded = true
+    s.doc.notebooks[0].pages[0].title = "Old"
+    fire(mut s, Msg.OpenRenamePage(0))
+    assert s.overlay == Overlay.RenamePage && s.overlay_text == "Old"
+    fire(mut s, Msg.CloseOverlay)
+    fire(mut s, Msg.OpenDeletePage(0))
+    assert s.overlay == Overlay.DeletePage && s.overlay_id == 0u64
+    fire(mut s, Msg.ConfirmDeletePage)
+    assert s.host.pending_delete_confirm && s.host.load_all_pages_requested
+    assert s.doc.notebooks[0].pages.len() == 2u64
+    // Host finished loading all pages and retries the confirmed delete.
+    s.host.load_all_pages_requested = false
+    s.doc.notebooks[0].pages[1].loaded = true
+    fire(mut s, Msg.ConfirmDeletePage)
+    assert s.doc.notebooks[0].pages.len() == 1u64
+    assert !s.host.pending_delete_confirm && s.overlay == Overlay.Closed
+}
+
+test "side scrubber drag updates the live page indicator before release" {
+    let s = new_editor()
+    for i in 0..4u64 { fire(mut s, Msg.AddPage) }
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 0u64)
+    assert s.page_ix == 0u64
+    fire(mut s, Msg.ScrollDrag { ratio: 0.5 })
+    assert s.page_ix > 0u64
+    let mid = s.page_ix
+    fire(mut s, Msg.ScrollDrag { ratio: 1.0 })
+    assert s.page_ix > mid
+    fire(mut s, Msg.ScrollDragEnd)
+    assert s.page_ix > mid
+}
+

@@ -1,0 +1,285 @@
+/// Library, folder, note-overlay and dialog-close message handlers.
+namespace bn
+
+pub fn open_folder(mut s: State, id: u64) {
+    if id == 0u64 || folder_index(s.doc, id) is .Some(_) {
+        s.home_folder = id
+        s.search_text = ""
+        s.overlay = Overlay.Closed
+        s.plus_menu_open = false
+    }
+
+}
+
+pub fn leave_folder(mut s: State) {
+    s.home_folder = folder_parent(s.doc, s.home_folder)
+    s.search_text = ""
+    s.overlay = Overlay.Closed
+
+}
+
+pub fn open_settings(mut s: State) {
+    s.overlay = Overlay.Settings
+    s.overlay_id = 0u64
+    s.plus_menu_open = false
+
+}
+
+pub fn close_overlay_action(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let was_picker = s.overlay == Overlay.ColorPicker
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+    if was_picker && s.text.active {
+        cmds.focus(page_text_editor_id(s.page_ix))
+    }
+
+}
+
+pub fn open_note_menu(mut s: State, id: u64) {
+    if notebook_index(s.doc, id) is .Some(_) {
+        s.overlay = Overlay.NoteMenu
+        s.overlay_id = id
+        s.plus_menu_open = false
+    }
+
+}
+
+pub fn open_folder_menu(mut s: State, id: u64) {
+    if folder_index(s.doc, id) is .Some(_) {
+        s.overlay = Overlay.FolderMenu
+        s.overlay_id = id
+        s.plus_menu_open = false
+    }
+
+}
+
+pub fn open_rename_note(mut s: State, id: u64) {
+    if notebook_index(s.doc, id) is .Some(ni) {
+        s.overlay = Overlay.RenameNote
+        s.overlay_id = id
+        s.overlay_text = s.doc.notebooks[ni].title.clone()
+    }
+
+}
+
+pub fn open_move_note(mut s: State, id: u64) {
+    if notebook_index(s.doc, id) is .Some(_) {
+        s.overlay = Overlay.MoveNote
+        s.overlay_id = id
+    }
+
+}
+
+pub fn open_delete_note(mut s: State, id: u64) {
+    if notebook_index(s.doc, id) is .Some(_) {
+        s.overlay = Overlay.DeleteNote
+        s.overlay_id = id
+    }
+
+}
+
+pub fn open_move_folder(mut s: State, id: u64) {
+    if folder_index(s.doc, id) is .Some(_) {
+        s.overlay = Overlay.MoveFolder
+        s.overlay_id = id
+        s.plus_menu_open = false
+    }
+
+}
+
+pub fn move_folder_to(mut s: State, parent: u64) {
+    if move_folder(mut s.doc, s.overlay_id, parent) {
+        s.host.library_dirty = true
+    }
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+
+}
+
+pub fn open_new_folder(mut s: State) {
+    s.overlay = Overlay.NewFolder
+    s.overlay_id = 0u64
+    s.overlay_text = "New folder"
+    s.overlay_color = s.doc.folders.len() % 6u64
+    s.plus_menu_open = false
+
+}
+
+pub fn open_rename_folder(mut s: State, id: u64) {
+    if folder_index(s.doc, id) is .Some(fi) {
+        s.overlay = Overlay.RenameFolder
+        s.overlay_id = id
+        s.overlay_text = s.doc.folders[fi].name.clone()
+        s.overlay_color = s.doc.folders[fi].color.to_u64() % 6u64
+    }
+
+}
+
+pub fn open_delete_folder(mut s: State, id: u64) {
+    if folder_index(s.doc, id) is .Some(_) {
+        s.overlay = Overlay.DeleteFolder
+        s.overlay_id = id
+    }
+
+}
+
+pub fn choose_folder_color(mut s: State, ix: u64) {
+    s.overlay_color = ix % 6u64
+
+}
+
+pub fn create_folder(mut s: State) {
+    let raw = std.text.trim(s.overlay_text)
+    let name = if raw.len() > 0u64 { raw.clone() } else { "New folder" }
+    let parent = if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(_) { s.home_folder } else { 0u64 }
+    let _ = add_folder_at(mut s.doc, name, s.overlay_color.to_u32(), parent)
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+    s.host.library_dirty = true
+
+}
+
+pub fn save_folder_name(mut s: State) {
+    if folder_index(s.doc, s.overlay_id) is .Some(fi) {
+        let raw = std.text.trim(s.overlay_text)
+        if raw.len() > 0u64 { s.doc.folders[fi].name = raw.clone() }
+        s.doc.folders[fi].color = s.overlay_color.to_u32()
+        s.host.library_dirty = true
+    }
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+
+}
+
+pub fn confirm_delete_folder(mut s: State) {
+    if remove_folder(mut s.doc, s.overlay_id) {
+        s.host.library_dirty = true
+        if s.home_folder == s.overlay_id { s.home_folder = 0u64 }
+    }
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+
+}
+
+pub fn save_note_title(mut s: State) {
+    if notebook_index(s.doc, s.overlay_id) is .Some(ni) {
+        let raw = std.text.trim(s.overlay_text)
+        let title = if raw.len() > 0u64 { raw.clone() } else { "Untitled notebook" }
+        s.doc.notebooks[ni].title = title
+        s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+        mark_dirty(mut s)
+    }
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+
+}
+
+pub fn move_note_to(mut s: State, folder: u64) {
+    if notebook_index(s.doc, s.overlay_id) is .Some(ni) {
+        if folder == 0u64 || folder_index(s.doc, folder) is .Some(_) {
+            s.doc.notebooks[ni].folder = folder
+            s.host.library_dirty = true
+        }
+    }
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+
+}
+
+pub fn confirm_delete_note(mut s: State) {
+    if notebook_index(s.doc, s.overlay_id) is .Some(ni) {
+        let nb = s.doc.notebooks[ni]
+        let nid = nb.id
+        let file = nb.file.clone()
+        let _ = s.doc.notebooks.remove(ni) ?? Notebook {}
+        s.host.delete_requested = true
+        s.host.delete_file = file
+        s.host.delete_thumb_id = nid
+        s.host.library_dirty = true
+        if s.open_id == nid {
+            s.open_id = 0u64
+            s.page_ix = 0u64
+            s.screen = Screen.Home
+        }
+        if s.doc.last_open == nid { s.doc.last_open = 0u64 }
+        if s.host.save_id == nid {
+            s.host.save_id = 0u64
+            s.host.save_requested = false
+            s.host.dirty = false
+        }
+    }
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+
+}
+
+pub fn agent_cmd_library(mut s: State, cmd: str) -> bool {
+    if cmd == "folder-root" {
+        s.home_folder = 0u64
+        s.search_text = ""
+        s.overlay = Overlay.Closed
+    }
+    if cmd.starts_with("folder-open ") {
+        let name = std.text.trim(cmd[12u64..cmd.len])
+        for fi in 0..s.doc.folders.len() {
+            if s.doc.folders[fi].name == name {
+                s.home_folder = s.doc.folders[fi].id
+                s.search_text = ""
+                s.overlay = Overlay.Closed
+                s.plus_menu_open = false
+                break
+            }
+        }
+    }
+    if cmd.starts_with("folder-inside ") {
+        let name = std.text.trim(cmd[14u64..cmd.len])
+        if name.len() > 0u64 {
+            let parent = if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(_) { s.home_folder } else { 0u64 }
+            let _ = add_folder_at(mut s.doc, name, 0u32, parent)
+            s.host.library_dirty = true
+        }
+    }
+    if cmd.starts_with("folder-move ") {
+        let rest = std.text.trim(cmd[12u64..cmd.len])
+        let sp = rest.find(" ") ?? 0u64
+        if sp > 0u64 {
+            let from_name = rest[0u64..sp]
+            let to_name = std.text.trim(rest[sp..rest.len])
+            let mut_from = 0u64
+            let mut_to = 0u64
+            for fi in 0..s.doc.folders.len() {
+                if s.doc.folders[fi].name == from_name { mut_from = s.doc.folders[fi].id }
+                if s.doc.folders[fi].name == to_name { mut_to = s.doc.folders[fi].id }
+            }
+            if mut_from != 0u64 && (to_name == "root" || mut_to != 0u64) {
+                let target = if to_name == "root" { 0u64 } else { mut_to }
+                if move_folder(mut s.doc, mut_from, target) { s.host.library_dirty = true }
+            }
+        }
+    }
+    if cmd.starts_with("folder ") {
+        let name = std.text.trim(cmd[7u64..cmd.len])
+        if name.len() > 0u64 {
+            let cid = (s.doc.folders.len() % 6u64).to_u32()
+            let _ = add_folder_at(mut s.doc, name, cid)
+            s.host.library_dirty = true
+        }
+    }
+    if cmd.starts_with("assign ") {
+        let rest = std.text.trim(cmd[7u64..cmd.len])
+        let sp = rest.find(" ") ?? 0u64
+        if sp > 0u64 {
+            let ix = std.num.parse_u64(rest[0u64..sp]) ?? 0u64
+            let fname = std.text.trim(rest[sp..rest.len])
+            if ix < s.doc.notebooks.len() {
+                for fi in 0..s.doc.folders.len() {
+                    if s.doc.folders[fi].name == fname {
+                        s.doc.notebooks[ix].folder = s.doc.folders[fi].id
+                        s.host.library_dirty = true
+                    }
+                }
+            }
+        }
+    }
+    false
+}

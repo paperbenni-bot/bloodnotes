@@ -1,0 +1,354 @@
+/// Page/navigation message handlers extracted from the central update dispatcher.
+namespace bn
+
+pub fn prev_page_action(mut s: State) {
+    if s.text.active { finish_text_edit(mut s, true) }
+    if s.input.gesture == Gesture.Idle && s.page_ix > 0u64 {
+        stop_fling_for_touch(mut s)
+        if is_continuous_layout(s) {
+            scroll_to_page(mut s, s.page_ix - 1u64)
+            note_zoom_activity(mut s)
+        } else {
+            s.page_ix -= 1u64
+            reset_view(mut s)
+            note_zoom_activity(mut s)
+        }
+        reset_history(mut s)
+    }
+
+}
+
+pub fn next_page_action(mut s: State) {
+    if s.text.active { finish_text_edit(mut s, true) }
+    if s.input.gesture == Gesture.Idle {
+        stop_fling_for_touch(mut s)
+        if s.page_slot() is .Some((ni, _)) {
+            if s.page_ix + 1u64 < s.doc.notebooks[ni].pages.len() {
+                if is_continuous_layout(s) {
+                    scroll_to_page(mut s, s.page_ix + 1u64)
+                    note_zoom_activity(mut s)
+                } else {
+                    s.page_ix += 1u64
+                    reset_view(mut s)
+                    note_zoom_activity(mut s)
+                }
+                reset_history(mut s)
+            }
+        }
+    }
+
+}
+
+pub fn legacy_add_page_action(mut s: State) {
+    if s.text.active { finish_text_edit(mut s, true) }
+    if s.input.gesture == Gesture.Idle {
+        stop_fling_for_touch(mut s)
+        if s.page_slot() is .Some((ni, pi)) {
+            let at = add_page(mut s.doc.notebooks[ni], pi, std.perf.now_ns())
+            if is_continuous_layout(s) {
+                scroll_to_page(mut s, at)
+                note_zoom_activity(mut s)
+            } else {
+                s.page_ix = at
+                reset_view(mut s)
+                note_zoom_activity(mut s)
+            }
+            reset_history(mut s)
+            mark_dirty(mut s)
+        }
+    }
+
+}
+
+pub fn open_page_manager(mut s: State) {
+    if s.screen == Screen.Editor && s.page_slot() is .Some(_) {
+        pie_close(mut s)
+        if s.text.active { finish_text_edit(mut s, true) }
+        s.pages_open = true
+        s.overlay = Overlay.Closed
+        s.overlay_id = 0u64
+        prime_page_manager_scroll(mut s)
+    }
+
+}
+
+pub fn open_page_jump(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.screen == Screen.Editor && s.page_slot() is .Some((ni, _))
+        && s.input.gesture == Gesture.Idle {
+        pie_close(mut s)
+        if s.text.active { finish_text_edit(mut s, true) }
+        s.search.open = false
+        s.pages_open = false
+        reset_page_scroll(mut s)
+        s.overlay = Overlay.PageJump
+        s.overlay_id = 0u64
+        s.overlay_text = "${s.page_ix + 1u64}"
+        cmds.focus(editor_dialog_field_key())
+    }
+
+}
+
+pub fn confirm_page_jump(mut s: State) {
+    if s.overlay == Overlay.PageJump && s.page_slot() is .Some((ni, _)) {
+        let total = s.doc.notebooks[ni].pages.len()
+        let raw = std.text.trim(s.overlay_text)
+        let n = std.num.parse_u64(raw) ?? 0u64
+        if n >= 1u64 {
+            let ix = std.num.min<u64>(n - 1u64, total - 1u64)
+            jump_to_page(mut s, ix)
+        }
+    }
+
+}
+
+pub fn open_doc_menu(mut s: State) {
+    if s.screen == Screen.Editor && s.open_id != 0u64
+        && notebook_index(s.doc, s.open_id) is .Some(_) {
+        pie_close(mut s)
+        if s.text.active { finish_text_edit(mut s, true) }
+        s.overlay = Overlay.DocMenu
+        s.overlay_id = s.open_id
+        s.pages_open = false
+        reset_page_scroll(mut s)
+    }
+
+}
+
+pub fn open_add_page_menu(mut s: State) {
+    if s.screen == Screen.Editor && s.page_slot() is .Some((ni, pi))
+        && s.input.gesture == Gesture.Idle {
+        pie_close(mut s)
+        if s.text.active { finish_text_edit(mut s, true) }
+        let nb = s.doc.notebooks[ni]
+        let tpl = if page_has_pdf(nb, pi) {
+            if nb.template < TEMPLATE_COUNT.to_u8() { nb.template } else { TEMPLATE_RULED }
+        } else { page_template(nb, nb.pages[pi]) }
+        let (pw, ph) = page_dims_at(nb, pi)
+        s.overlay = Overlay.AddPage
+        s.overlay_id = 0u64
+        s.page_mgr.add_pos = .End
+        s.page_mgr.add_kind = add_kind_for_template(tpl)
+        s.page_mgr.add_spacing_ix = template_spacing_index(tpl, page_spacing_at(nb, pi))
+        s.page_mgr.add_size_ix = PAGE_SIZE_KEEP
+        s.page_mgr.add_landscape = pw > ph
+    }
+
+}
+
+pub fn confirm_add_page(mut s: State) {
+    if s.overlay == Overlay.AddPage && s.input.gesture == Gesture.Idle {
+        if s.page_slot() is .Some((ni, pi)) {
+            if has_unloaded_pages(s) {
+                s.host.load_all_pages_requested = true
+                s.host.pending_add_page = true
+            } else {
+                let total = s.doc.notebooks[ni].pages.len()
+                let at = match s.page_mgr.add_pos {
+                    .End => total
+                    .Beginning => 0u64
+                    .BeforeCurrent => pi
+                }
+                let kind = s.page_mgr.add_kind
+                let new_page = if kind == .Duplicate {
+                    let pg = s.doc.notebooks[ni].pages[pi].clone()
+                    pg.loaded = true
+                    pg.rev = 0u64
+                    pg
+                } else {
+                    let tpl = template_for_add_kind(kind)
+                    let sp = template_spacing_option(tpl, s.page_mgr.add_spacing_ix)
+                    let (pw, ph) = if s.page_mgr.add_size_ix == PAGE_SIZE_KEEP {
+                        page_dims_at(s.doc.notebooks[ni], pi)
+                    } else {
+                        let ix = clamp_size_ix(s.page_mgr.add_size_ix)
+                        page_size_oriented(ix, s.page_mgr.add_landscape)
+                    }
+                    Page {
+                        template: tpl
+                        spacing: sp
+                        page_w: pw
+                        page_h: ph
+                        pdf_ix: -1i32
+                        strokes: []
+                        texts: []
+                    }
+                }
+                let inserted = insert_page_at(
+                    mut s.doc.notebooks[ni], at, move new_page, std.perf.now_ns())
+                s.pdf.page_epoch += 1u64
+                invalidate_ink_cache(mut s)
+                if is_continuous_layout(s) {
+                    scroll_to_page(mut s, inserted)
+                } else {
+                    s.page_ix = inserted
+                    reset_view(mut s)
+                }
+                reset_history(mut s)
+                s.doc.notebooks[ni].pages[inserted].rev = s.ink.rev
+                s.overlay = Overlay.Closed
+                s.overlay_id = 0u64
+                note_zoom_activity(mut s)
+                if s.pages_open { prime_page_manager_scroll(mut s) }
+                mark_dirty(mut s)
+            }
+        }
+    }
+
+}
+
+pub fn open_edit_page_style(mut s: State, ix: u64) {
+    pie_close(mut s)
+    if s.screen == Screen.Editor && s.page_slot() is .Some((ni, _))
+        && ix < s.doc.notebooks[ni].pages.len() {
+        let nb = s.doc.notebooks[ni]
+        if page_has_pdf(nb, ix) {
+            set_notice(mut s, "PDF pages keep their PDF background.")
+        } else if !nb.pages[ix].loaded {
+            s.host.load_style_page_ix_plus1 = ix + 1u64
+        } else {
+            let page = nb.pages[ix]
+            let tpl = page_template(nb, page)
+            let (pw, ph) = page_dims(nb, page)
+            s.paper = PaperDraft {
+                template: tpl
+                spacing_ix: template_spacing_index(tpl, page_spacing(nb, page))
+                size_ix: PAGE_SIZE_KEEP
+                landscape: pw > ph
+            }
+            s.overlay = Overlay.EditPageStyle
+            s.overlay_id = ix
+        }
+    }
+
+}
+
+pub fn confirm_edit_page_style(mut s: State) {
+    if s.overlay == Overlay.EditPageStyle && s.page_slot() is .Some((ni, _)) {
+        let target = s.overlay_id
+        let nb = s.doc.notebooks[ni]
+        if target < nb.pages.len() && nb.pages[target].loaded && !page_has_pdf(nb, target) {
+            let old_page = nb.pages[target].clone()
+            let (old_w, old_h) = page_dims(nb, old_page)
+            let tpl = clamp_template(s.paper.template)
+            let sp = template_spacing_option(tpl, clamp_density_ix(s.paper.spacing_ix))
+            let (new_w, new_h) = if s.paper.size_ix == PAGE_SIZE_KEEP {
+                (old_w, old_h)
+            } else {
+                let ix = clamp_size_ix(s.paper.size_ix)
+                page_size_oriented(ix, s.paper.landscape)
+            }
+            let entry = HistoryEntry {
+                page_ix: target
+                page: old_page.clone()
+                before_ix: s.page_ix
+                after_ix: s.page_ix
+            }
+            s.history.undo.push(move entry)
+            if s.history.undo.len() > 40u64 {
+                s.history.undo = s.history.undo.slice(1u64, s.history.undo.len())
+            }
+            s.history.redo.clear()
+            let pg = old_page.clone()
+            pg.template = tpl
+            pg.spacing = sp
+            pg.loaded = true
+            resize_page_content(mut pg, old_w, old_h, new_w, new_h)
+            pg.template = tpl
+            pg.spacing = sp
+            s.doc.notebooks[ni].pages[target] = move pg
+            s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+            invalidate_ink_cache(mut s)
+            s.doc.notebooks[ni].pages[target].rev = s.ink.rev
+            s.pdf.page_epoch += 1u64
+            s.content_rev += 1u64
+            if s.pages_open { prime_page_manager_scroll(mut s) }
+            mark_dirty(mut s)
+            s.overlay = Overlay.Closed
+            s.overlay_id = 0u64
+        }
+    }
+
+}
+
+pub fn close_page_manager(mut s: State) {
+    s.pages_open = false
+    reset_page_scroll(mut s)
+    if s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage
+        || s.overlay == Overlay.AddPage || s.overlay == Overlay.EditPageStyle {
+        s.overlay = Overlay.Closed
+        s.overlay_id = 0u64
+    }
+
+}
+
+pub fn open_rename_page(mut s: State, ix: u64) {
+    pie_close(mut s)
+    if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
+        if !s.doc.notebooks[ni].pages[ix].loaded {
+            s.host.load_page_ix_plus1 = ix + 1u64
+        } else {
+            s.overlay = Overlay.RenamePage
+            s.overlay_id = ix
+            s.overlay_text = s.doc.notebooks[ni].pages[ix].title.clone()
+        }
+    }
+
+}
+
+pub fn open_delete_page(mut s: State, ix: u64) {
+    pie_close(mut s)
+    if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
+        if s.doc.notebooks[ni].pages.len() > 1u64 {
+            s.overlay = Overlay.DeletePage
+            s.overlay_id = ix
+        } else {
+            set_notice(mut s, "A notebook needs at least one page.")
+        }
+    }
+
+}
+
+pub fn save_page_title(mut s: State) {
+    if s.page_slot() is .Some((ni, _)) && s.overlay_id < s.doc.notebooks[ni].pages.len() {
+        if has_unloaded_pages(s) {
+            s.host.load_all_pages_requested = true
+        } else {
+            s.doc.notebooks[ni].pages[s.overlay_id].title = std.text.trim(s.overlay_text).clone()
+            s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+            mark_dirty(mut s)
+        }
+    }
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+
+}
+
+pub fn confirm_delete_page(mut s: State) -> bool {
+    if s.page_slot() is .Some((ni, _)) && s.overlay_id < s.doc.notebooks[ni].pages.len() {
+        if has_unloaded_pages(s) {
+            s.host.load_all_pages_requested = true
+            s.host.pending_delete_confirm = true
+            return false
+        } else if s.doc.notebooks[ni].pages.len() > 1u64 {
+            let target = s.overlay_id
+            let _ = s.doc.notebooks[ni].pages.remove(target) ?? Page {}
+            if s.page_ix >= s.doc.notebooks[ni].pages.len() {
+                s.page_ix = s.doc.notebooks[ni].pages.len() - 1u64
+            } else if s.page_ix > target {
+                s.page_ix -= 1u64
+            }
+            s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+            s.pdf.page_epoch += 1u64
+            if s.pdf.lo_req != 0u64 { s.pdf.lo_req_page = 0xFFFF_FFFFu64 }
+            invalidate_ink_cache(mut s)
+            s.content_rev += 1u64
+            reset_history(mut s)
+            if is_continuous_layout(s) { scroll_to_page(mut s, s.page_ix) }
+            mark_dirty(mut s)
+        }
+    }
+    s.host.pending_delete_confirm = false
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+    true
+}

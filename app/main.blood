@@ -672,11 +672,11 @@ fn apply_ime_editor_text(mut app: App, text: str, anchor_u16: i32, caret_u16: i3
 /// Keeps the hidden Android EditText in step with Blood's focused simple field or page editor.
 fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost, ui.WindowHost } {
     let focused = app.surface.inner.window.focused()
-    let search_id = ui.key("home_root").child("home_col").child("header").child("search").child("search_field")
-    let editor_search_id = ui.key("editor_root").child("search_wrap").child("search_panel").child("search_row").child("search_field")
-    let home_dialog_id = ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
-    let editor_dialog_id = ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
-    let tpl_name_id = ui.key("tpl_root_stack").child("tpl_root").child("name_box").child("tpl_name_field")
+    let search_id = bn.home_search_field_key()
+    let editor_search_id = bn.editor_search_field_key()
+    let home_dialog_id = bn.home_dialog_field_key()
+    let editor_dialog_id = bn.editor_dialog_field_key()
+    let tpl_name_id = bn.templates_name_field_key()
     let text_field_id = bn.page_text_editor_id(app.state.page_ix)
     let page_jump_field = app.state.screen == bn.Screen.Editor
         && app.state.overlay == bn.Overlay.PageJump && focused == editor_dialog_id

@@ -1,0 +1,148 @@
+/// New-notebook and Add/Edit page paper-builder message handlers.
+namespace bn
+
+pub fn new_notebook_action(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.screen == Screen.Home {
+        open_new_notebook_screen(mut s)
+        cmds.focus(templates_name_field_key())
+    }
+
+}
+
+pub fn confirm_new_notebook(mut s: State) {
+    if s.screen == Screen.Templates {
+        let t = clamp_template(s.paper.template)
+        let sp = template_spacing_option(t, clamp_density_ix(s.paper.spacing_ix))
+        let ix = if s.paper.size_ix < PAGE_SIZE_COUNT { s.paper.size_ix } else { 0u64 }
+        let (pw, ph) = page_size_oriented(ix, s.paper.landscape)
+        create_notebook_sized(mut s, s.overlay_text.clone(), t, sp, pw, ph)
+    }
+
+}
+
+pub fn paper_set_template(mut s: State, template: u8) {
+    if s.screen == Screen.Templates || s.overlay == Overlay.EditPageStyle {
+        let t = std.num.min<u64>(template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
+        s.paper.template = t
+    }
+
+}
+
+pub fn paper_set_density(mut s: State, ix: u64) {
+    if s.screen == Screen.Templates || s.overlay == Overlay.EditPageStyle {
+        s.paper.spacing_ix = clamp_density_ix(ix)
+    }
+
+}
+
+pub fn paper_set_size(mut s: State, ix: u64) {
+    if s.screen == Screen.Templates || s.overlay == Overlay.EditPageStyle {
+        if ix == PAGE_SIZE_KEEP {
+            if s.overlay == Overlay.EditPageStyle { s.paper.size_ix = PAGE_SIZE_KEEP }
+        } else if ix < PAGE_SIZE_COUNT {
+            s.paper.size_ix = ix
+        }
+    }
+
+}
+
+pub fn paper_set_landscape(mut s: State, value: bool) {
+    if s.screen == Screen.Templates || s.overlay == Overlay.EditPageStyle {
+        s.paper.landscape = value
+    }
+
+}
+
+pub fn set_add_page_position(mut s: State, pos: PageAddPosition) {
+    if s.overlay == Overlay.AddPage { s.page_mgr.add_pos = pos }
+
+}
+
+pub fn set_add_page_kind(mut s: State, kind: PageAddKind) {
+    if s.overlay == Overlay.AddPage { s.page_mgr.add_kind = kind }
+
+}
+
+pub fn set_add_page_density(mut s: State, ix: u64) {
+    if s.overlay == Overlay.AddPage { s.page_mgr.add_spacing_ix = clamp_density_ix(ix) }
+
+}
+
+pub fn set_add_page_size(mut s: State, ix: u64) {
+    if s.overlay == Overlay.AddPage {
+        if ix == PAGE_SIZE_KEEP { s.page_mgr.add_size_ix = PAGE_SIZE_KEEP }
+        else if ix < PAGE_SIZE_COUNT { s.page_mgr.add_size_ix = ix }
+    }
+
+}
+
+pub fn set_add_page_landscape(mut s: State, value: bool) {
+    if s.overlay == Overlay.AddPage { s.page_mgr.add_landscape = value }
+
+}
+
+pub fn agent_cmd_paper(mut s: State, cmd: str) -> bool {
+    if cmd == "pages" {
+        if s.screen == Screen.Editor { s.pages_open = true }
+    }
+    if cmd == "doc-menu" {
+        fire(mut s, Msg.OpenDocMenu)
+    }
+    if cmd == "page-jump" {
+        fire(mut s, Msg.OpenPageJump)
+    }
+    if cmd == "add-page-menu" {
+        fire(mut s, Msg.OpenAddPageMenu)
+    }
+    if cmd == "edit-page-style" {
+        if s.page_slot() is .Some((_, pi)) { fire(mut s, Msg.OpenEditPageStyle(pi)) }
+    }
+    if cmd == "zoom-hint" {
+        note_zoom_activity(mut s)
+    }
+    if cmd.starts_with("paper-name ") {
+        s.overlay_text = std.text.trim(cmd[11u64..cmd.len]).clone()
+    }
+    if cmd == "paper-create" {
+        fire(mut s, Msg.ConfirmNewNotebook)
+    }
+    if cmd.starts_with("paper-settings ") {
+        let parts = wall_split(cmd[14u64..cmd.len])
+        if parts.len() >= 4u64 {
+            let land = parts[3u64] == "landscape" || parts[3u64] == "l"
+            fire(mut s, Msg.PaperSetTemplate(template_by_name(parts[0u64])))
+            fire(mut s, Msg.PaperSetDensity(std.num.parse_u64(parts[1u64]) ?? 1u64))
+            fire(mut s, Msg.PaperSetSize(size_by_name(parts[2u64])))
+            fire(mut s, Msg.PaperSetLandscape(land))
+        }
+    }
+    if cmd.starts_with("add-page-with ") {
+        let parts = wall_split(cmd[13u64..cmd.len])
+        if parts.len() >= 4u64 && s.screen == Screen.Editor {
+            let land = parts[3u64] == "landscape" || parts[3u64] == "l"
+            fire(mut s, Msg.OpenAddPageMenu)
+            if parts[0u64] == "duplicate" || parts[0u64] == "dup" {
+                fire(mut s, Msg.SetAddPageKind(.Duplicate))
+            } else {
+                fire(mut s, Msg.SetAddPageKind(add_kind_for_template(template_by_name(parts[0u64]))))
+                fire(mut s, Msg.SetAddPageDensity(std.num.parse_u64(parts[1u64]) ?? 1u64))
+                fire(mut s, Msg.SetAddPageSize(size_by_name(parts[2u64])))
+                fire(mut s, Msg.SetAddPageLandscape(land))
+            }
+            fire(mut s, Msg.ConfirmAddPage)
+        }
+    }
+    if cmd.starts_with("apply-page-style ") {
+        let parts = wall_split(cmd[17u64..cmd.len])
+        if parts.len() >= 4u64 && s.page_slot() is .Some((_, pi)) {
+            let land = parts[3u64] == "landscape" || parts[3u64] == "l"
+            fire(mut s, Msg.OpenEditPageStyle(pi))
+            fire(mut s, Msg.PaperSetTemplate(template_by_name(parts[0u64])))
+            fire(mut s, Msg.PaperSetDensity(std.num.parse_u64(parts[1u64]) ?? 1u64))
+            fire(mut s, Msg.PaperSetSize(size_by_name(parts[2u64])))
+            fire(mut s, Msg.PaperSetLandscape(land))
+            fire(mut s, Msg.ConfirmEditPageStyle)
+        }
+    }
+    false
+}

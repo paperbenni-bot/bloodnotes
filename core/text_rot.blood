@@ -51,21 +51,9 @@ fn rot_text_spec(s: State, slot: u64, tb: TextBox, view_scale: f32, dpr: f32) ->
     if !(tb.w > 0.0) || !std.f32.is_finite(tb.rot) { return .None }
     if std.f32.abs(tb.rot) < 0.05 { return .None }
     let layout = text_box_layout(s, tb)
-    let line_h = if layout.line_h > 0.0 && std.f32.is_finite(layout.line_h) {
-        layout.line_h
-    } else {
-        std.num.max<f32>(tb.size, 1.0) * TEXT_LINE_H
-    }
-    let base = if layout.base > 0.0 && std.f32.is_finite(layout.base) {
-        layout.base
-    } else {
-        std.num.max<f32>(tb.size, 1.0) * 0.88
-    }
-    let box_h = if layout.height > 0.0 && std.f32.is_finite(layout.height) {
-        layout.height
-    } else {
-        std.num.max<f32>(tb.size, 1.0) * TEXT_LINE_H + 2.0
-    }
+    let line_h = layout.line_height(tb.size)
+    let base = layout.baseline(tb.size)
+    let box_h = layout.box_height(tb.size)
     let lines = std.text.join(text_layout_lines_text(tb.text, layout), "\n")
     let theta = tb.rot * 3.14159265 / 180.0
     let ac = std.f32.abs(std.f32.cos(theta))

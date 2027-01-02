@@ -1,0 +1,537 @@
+/// Editor modal overlays separated from the canvas/layout screen: page manager, page and
+/// document dialogs, colour picker and editor search panel.
+namespace bn
+
+@derive(Copy, Eq)
+priv enum PageBtnKind { Rename, Style, Delete, DeleteDisabled }
+
+fn page_small_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, kind: PageBtnKind, move msg: Msg) {
+    let danger = kind == .Delete || kind == .DeleteDisabled
+    let enabled = kind != .DeleteDisabled
+    let st = v.style(ui.Style {
+        bg: .Some(if danger { COL_DANGER_SOFT } else { COL_CHIP_OFF })
+        hover_bg: .Some(if danger { COL_DANGER_SOFT } else { COL_HOVER })
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 15.0
+        opacity: if enabled { 1.0 } else { 0.28 }
+    })
+    v.row(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(icon, false))
+    }
+}
+
+fn pages_overlay(mut v: ui.View<Msg>, s: State) {
+    let m = page_grid_metrics(s)
+    let .Some((ni, _)) = s.page_slot() else { return }
+    let nb = s.doc.notebooks[ni]
+    let total = m.total
+    if total == 0u64 { return }
+    let sc = page_grid_scroll(s, m)
+    let (r0, r1) = page_grid_visible_rows(m, sc)
+    scrim(mut v, "pages_scrim", Msg.ClosePageManager)
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 24.0
+        shadow_blur: 30.0
+        shadow_dy: 12.0
+        shadow_alpha: 0.18
+        pad: ui.Insets.all(PM_CARD_PAD)
+    })
+    let title_st = v.style(text_style(font(19.0, ui.FACE_BOLD), COL_INK))
+    let sub_st = v.style(text_style(font(11.5, ui.FACE_MEDIUM), COL_MUTED))
+    let badge_tx = v.style(text_style(font(11.0, ui.FACE_BOLD), COL_INK))
+    let badge_cur = v.style(text_style(font(11.0, ui.FACE_BOLD), COL_WHITE))
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.col("pages_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        pad: ui.Insets { left: 12.0, top: s.view.safe_top + 12.0, right: 12.0, bottom: s.view.safe_bottom + 12.0 }
+    }) { mut v =>
+        v.col("pages_card", ui.Box {
+            w: .Fixed(m.card_w), h: .Fixed(m.card_h), style: card_st, gap: PM_SECTION_GAP
+        }) { mut v =>
+            v.row("pages_head", ui.Box {
+                w: .Fill, h: .Fixed(PM_HEAD_H), align: .Center, gap: 8.0,
+                pad: ui.Insets { left: 6.0, top: 4.0, right: 2.0, bottom: 2.0 }
+            }) { mut v =>
+                v.col("page_titles", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("t", "Pages", title_st)
+                    v.text("s", "$total ${if total == 1u64 { "page" } else { "pages" }} · tap a page to jump there", sub_st)
+                }
+                let lay_icon = if s.view.page_layout == PageLayout.Vertical { ICON_ROWS }
+                    else if s.view.page_layout == PageLayout.Horizontal { ICON_COLUMNS }
+                    else { ICON_SINGLE_PAGE }
+                v.row("pages_layout", ui.Box {
+                    w: .Fixed(32.0), h: .Fixed(32.0),
+                    style: v.style(ui.Style { bg: .Some(COL_CHIP_OFF), hover_bg: .Some(COL_HOVER), pressed_bg: .Some(COL_PRESSED), radius: 16.0 }),
+                    align: .Center, justify: .Center
+                }) { mut v =>
+                    v.on_click(Msg.CycleLayout)
+                    v.describe_label("Cycle page layout")
+                    v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(lay_icon, false))
+                }
+                v.row("close", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 16.0 }), align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.ClosePageManager)
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_X, false))
+                }
+            }
+            v.stack("pages_view", ui.Box { w: .Fill, h: .Fixed(m.view_h), style: clip_st }) { mut v =>
+                // Only rows intersecting the viewport are built; scrolling builds new rows on
+                // demand and hosts render/cache page previews for visible pages only.
+                let row = r0
+                while row < r1 {
+                    let y = row.to_f32() * (m.row_h + m.gap) - sc
+                    let rg = PageGeom { x: 0.0, y, w: m.view_w, h: m.row_h, scale: 1.0 }
+                    page_box(mut v, "pm_row_${row}", rg, m.view_w, m.view_h) { mut v =>
+                        v.row("prow_${row}", ui.Box { w: .Fixed(m.view_w), h: .Fixed(m.row_h), gap: m.gap, align: .Start }) { mut v =>
+                            for c in 0..m.cols {
+                                let i = row * m.cols + c
+                                if i < total {
+                                    let page = nb.pages[i]
+                                    let is_pdf = page_has_pdf(nb, i)
+                                    let default_label = if is_pdf { "PDF page ${page.pdf_ix + 1i32}" } else { "Page ${i + 1u64}" }
+                                    let has_title = page.title.len() > 0u64
+                                    let raw = s.page_thumb_image(nb.id, i, page.rev)
+                                    let current = i == s.page_ix
+                                    let (ppw, pph) = page_dims_at(nb, i)
+                                    let (cover_w, cover_h) = page_contain_dims(ppw, pph, m.cell_w, m.prev_h)
+                                    let prev_st = v.style(ui.Style {
+                                        bg: .Some(COL_CHIP_OFF)
+                                        radius: 10.0
+                                        clip_children: true
+                                        border_w: if current { 2.0 } else { 1.0 }
+                                        border: .Some(if current { COL_ACCENT } else { COL_LINE })
+                                    })
+                                    let badge_st = v.style(ui.Style {
+                                        bg: .Some(if current { COL_ACCENT } else { rgba(0xFFFFFF, 0.90) })
+                                        radius: 7.0
+                                        pad: ui.Insets.xy(6.0, 2.0)
+                                        shadow_blur: 4.0
+                                        shadow_dy: 1.0
+                                        shadow_alpha: 0.12
+                                    })
+                                    let chip_st = v.style(ui.Style {
+                                        bg: .Some(rgba(0xFFFFFF, 0.90))
+                                        radius: 6.0
+                                        pad: ui.Insets.xy(5.0, 2.0)
+                                    })
+                                    v.col("pcell_$i", ui.Box { w: .Fixed(m.cell_w), h: .Fixed(m.row_h), gap: 4.0 }) { mut v =>
+                                        v.stack("pprev_$i", ui.Box { w: .Fixed(m.cell_w), h: .Fixed(m.prev_h), style: prev_st }) { mut v =>
+                                            v.on_click(Msg.GoToPage(i))
+                                            if raw != 0u32 {
+                                                v.col("fit", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                                    v.image("img", ui.Size { w: cover_w, h: cover_h }, ui.ImageId { raw })
+                                                }
+                                            } else {
+                                                v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+                                                    v.image("pi", ui.Size { w: 24.0, h: 24.0 }, s.icon_image(if is_pdf { ICON_FILE_TEXT } else { ICON_BOOK }, false))
+                                                    v.text("lbl", if has_title { page.title } else { default_label }, v.style(text_style(font(10.5, ui.FACE_MEDIUM), COL_MUTED)))
+                                                }
+                                            }
+                                            v.col("num_ov", ui.Box {
+                                                w: .Fill, h: .Fill, align: .Start, justify: .Start,
+                                                pad: ui.Insets.all(4.0)
+                                            }) { mut v =>
+                                                v.decorative()
+                                                v.row("badge", ui.Box { w: .Hug, h: .Hug, style: badge_st, align: .Center, justify: .Center }) { mut v =>
+                                                    v.text("n", "${i + 1u64}", if current { badge_cur } else { badge_tx })
+                                                }
+                                            }
+                                            if has_title {
+                                                v.col("title_ov", ui.Box {
+                                                    w: .Fill, h: .Fill, align: .End, justify: .End,
+                                                    pad: ui.Insets.all(5.0)
+                                                }) { mut v =>
+                                                    v.decorative()
+                                                    v.row("chip", ui.Box { w: .Hug, h: .Hug, style: chip_st, align: .Center }) { mut v =>
+                                                        v.text("t", page.title, v.style(text_style(font(9.5, ui.FACE_SEMIBOLD), COL_INK)))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        v.row("pactions_$i", ui.Box { w: .Fixed(m.cell_w), h: .Fixed(30.0), align: .Center, gap: 4.0 }) { mut v =>
+                                            v.row("grow", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => let _ = v }
+                                            if !is_pdf {
+                                                page_small_button(mut v, s, "sty_$i", ICON_SLIDERS, PageBtnKind.Style, Msg.OpenEditPageStyle(i))
+                                            }
+                                            page_small_button(mut v, s, "ren_$i", ICON_PENCIL, PageBtnKind.Rename, Msg.OpenRenamePage(i))
+                                            page_small_button(mut v, s, "del_$i", ICON_TRASH, if total > 1u64 { PageBtnKind.Delete } else { PageBtnKind.DeleteDisabled }, Msg.OpenDeletePage(i))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    row += 1u64
+                }
+            }
+            v.row("pages_foot", ui.Box {
+                w: .Fill, h: .Fixed(PM_FOOT_H), style: v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: 13.0 }),
+                align: .Center, justify: .Center, gap: 6.0
+            }) { mut v =>
+                v.on_click(Msg.OpenAddPageMenu)
+                v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(ICON_PLUS, false))
+                v.text("t", "Add page", v.style(text_style(font(13.0, ui.FACE_BOLD), COL_ACCENT)))
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => .Send(Msg.ScrollBy { area: .PageManager, dy, t_ns: ev.time_ns })
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn page_dialog(mut v: ui.View<Msg>, s: State) {
+    if s.overlay == Overlay.RenamePage {
+        dialog_shell(mut v, s, "Rename page", Msg.CloseOverlay) { mut v, s =>
+            dialog_field(mut v, s, "Page name")
+            dialog_buttons(mut v, s, "Save", false, Msg.SavePageTitle)
+        }
+    } else if s.overlay == Overlay.DeletePage {
+        let n = s.overlay_id + 1u64
+        dialog_shell(mut v, s, "Delete page?", Msg.CloseOverlay) { mut v, s =>
+            let b_st = v.style(text_style(font(13.0, ui.FACE_REGULAR), COL_MUTED))
+            v.text_box("msg", "Page $n will be removed from this notebook. Ink on the page is lost; the original PDF file is never changed.", .Fill, .Hug, b_st)
+            dialog_buttons(mut v, s, "Delete", true, Msg.ConfirmDeletePage)
+        }
+    } else if s.overlay == Overlay.PageJump {
+        let total = if s.page_slot() is .Some((ni, _)) { s.doc.notebooks[ni].pages.len() } else { 0u64 }
+        dialog_shell(mut v, s, "Go to page", Msg.CloseOverlay) { mut v, s =>
+            let b_st = v.style(text_style(font(13.0, ui.FACE_REGULAR), COL_MUTED))
+            v.text_box("hint", "Type a page number from 1 to $total.", .Fill, .Hug, b_st)
+            dialog_field(mut v, s, "Page number")
+            dialog_buttons(mut v, s, "Go", false, Msg.ConfirmPageJump)
+        }
+    } else if s.overlay == Overlay.AddPage {
+        let vp = v.vp()
+        let card_w = std.num.min<f32>(360.0, vp.w - 36.0)
+        let inner_w = std.num.max<f32>(120.0, card_w - 36.0)
+        dialog_shell(mut v, s, "Add page", Msg.CloseOverlay) { mut v, s =>
+            let sec = v.style(text_style(font(10.5, ui.FACE_SEMIBOLD), COL_MUTED))
+            v.col("add_pos_sec", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                v.text("lbl", "POSITION", sec)
+                v.row("positions", ui.Box { w: .Fill, h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+                    paper_choice_chip(mut v, "pos_end", "At end", s.page_mgr.add_pos == .End, Msg.SetAddPagePosition(.End))
+                    paper_choice_chip(mut v, "pos_begin", "Beginning", s.page_mgr.add_pos == .Beginning, Msg.SetAddPagePosition(.Beginning))
+                    paper_choice_chip(mut v, "pos_before", "Before current", s.page_mgr.add_pos == .BeforeCurrent, Msg.SetAddPagePosition(.BeforeCurrent))
+                }
+            }
+            paper_builder_ui(mut v, s, .AddPage, inner_w, 3u64, 80.0)
+            dialog_buttons(mut v, s, "Add page", false, Msg.ConfirmAddPage)
+        }
+    } else if s.overlay == Overlay.EditPageStyle {
+        let vp = v.vp()
+        let card_w = std.num.min<f32>(360.0, vp.w - 36.0)
+        let inner_w = std.num.max<f32>(120.0, card_w - 36.0)
+        dialog_shell(mut v, s, "Page style", Msg.CloseOverlay) { mut v, s =>
+            let b_st = v.style(text_style(font(11.5, ui.FACE_REGULAR), COL_MUTED))
+            v.text_box("hint", "Changes apply only to this page. Resizing scales its ink and text.", .Fill, .Hug, b_st)
+            paper_builder_ui(mut v, s, .EditPage, inner_w, 3u64, 80.0)
+            dialog_buttons(mut v, s, "Save", false, Msg.ConfirmEditPageStyle)
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum DocMenuLook {
+    Normal
+    Disabled
+    Danger
+}
+
+/// A menu row used by the editor document context menu.
+fn doc_menu_row(mut v: ui.View<Msg>, s: State, key: str, icon: u64, label: str, look: DocMenuLook, move msg: Msg) {
+    let danger = look == .Danger
+    let enabled = look != .Disabled
+    let st = v.style(ui.Style {
+        bg: .Some(rgba(0xFFFFFF, 0.0))
+        hover_bg: .Some(if danger { COL_DANGER_SOFT } else { COL_MENU_HOVER })
+        pressed_bg: .Some(if danger { COL_DANGER_SOFT } else { COL_MENU_PRESSED })
+        radius: 12.0
+        opacity: if enabled { 1.0 } else { 0.36 }
+    })
+    let badge = v.style(ui.Style { bg: .Some(if danger { COL_DANGER_SOFT } else { COL_ACCENT_SOFT }), radius: 16.0 })
+    let lbl = v.style(text_style(font(14.0, ui.FACE_SEMIBOLD), if danger { COL_DANGER } else { COL_INK }))
+    v.row(key, ui.Box {
+        w: .Fill, h: .Fixed(48.0), style: st, align: .Center, gap: 11.0, pad: ui.Insets.xy(10.0, 0.0)
+    }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.describe_label(label.clone())
+        v.row("ic", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), style: badge, align: .Center, justify: .Center }) { mut v =>
+            v.image("i", ui.Size { w: 17.0, h: 17.0 }, s.icon_image(icon, false))
+        }
+        v.text("l", label, lbl)
+    }
+}
+
+fn doc_menu_overlay(mut v: ui.View<Msg>, s: State, ni: u64) {
+    let nb = s.doc.notebooks[ni]
+    scrim(mut v, "doc_menu_scrim", Msg.CloseOverlay)
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 20.0
+        shadow_blur: 26.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.18
+        pad: ui.Insets.all(7.0)
+    })
+    let title_st = v.style(text_style(font(16.0, ui.FACE_BOLD), COL_INK))
+    let sub_st = v.style(text_style(font(11.0, ui.FACE_MEDIUM), COL_MUTED))
+    let w = std.num.min<f32>(300.0, std.num.max<f32>(200.0, s.view.width - 24.0))
+    let top_pad = s.view.safe_top + EDITOR_TOP_H + 2.0
+    v.col("doc_menu_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .End, justify: .Start,
+        pad: ui.Insets { left: 12.0, top: top_pad, right: 12.0, bottom: s.view.safe_bottom + 12.0 }
+    }) { mut v =>
+        v.col("doc_menu", ui.Box { w: .Fixed(w), h: .Hug, style: card_st, gap: 2.0 }) { mut v =>
+            v.col("doc_head", ui.Box {
+                w: .Fill, h: .Hug, gap: 1.0,
+                pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0 }
+            }) { mut v =>
+                v.text("title", nb.title, title_st)
+                v.text("meta", meta_text(nb), sub_st)
+            }
+            let export_look = if s.pdf_active() { DocMenuLook.Normal } else { DocMenuLook.Disabled }
+            doc_menu_row(mut v, s, "export", ICON_SHARE, "Export annotated PDF", export_look, Msg.ExportPdf)
+            doc_menu_row(mut v, s, "rename", ICON_PENCIL, "Rename document", .Normal, Msg.OpenRenameNote(nb.id))
+            doc_menu_row(mut v, s, "move", ICON_FOLDER, "Move to another folder", .Normal, Msg.OpenMoveNote(nb.id))
+            doc_menu_row(mut v, s, "delete", ICON_TRASH, "Delete document", .Danger, Msg.OpenDeleteNote(nb.id))
+        }
+    }
+}
+
+fn picker_preview_swatch(mut v: ui.View<Msg>, key: str, color: u32, caption: str, muted: ui.Color) {
+    let sw = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(color, 1.0))
+        radius: 12.0
+        border_w: 1.0
+        border: .Some(COL_LINE)
+        shadow_blur: 6.0
+        shadow_dy: 2.0
+        shadow_alpha: 0.10
+    })
+    let cap_st = v.style(text_style(font(10.5, ui.FACE_SEMIBOLD), muted))
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("c", caption, cap_st)
+        v.rect("sw", ui.Box { w: .Fill, h: .Fixed(38.0), style: sw })
+    }
+}
+
+fn color_picker_overlay(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let card_w = std.num.min<f32>(360.0, vp.w - 36.0)
+    let inner_w = std.num.max<f32>(120.0, card_w - 36.0)
+    let sq_h = 172.0
+    let kind = s.color_picker.kind
+    let cur = color_picker_rgb(s)
+    let old = s.color_picker.original
+    let title = "Replace ${palette_kind_slot_name(kind)} color"
+    dialog_shell(mut v, s, title, Msg.CloseOverlay) { mut v, s =>
+        let lbl = v.style(text_style(font(11.0, ui.FACE_MEDIUM), COL_MUTED))
+        let hex_st = v.style(text_style(font(13.0, ui.FACE_BOLD), COL_INK))
+        v.col("picker_intro", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("slot", "Palette slot ${s.color_picker.index + 1u64} · ${palette_kind_name(kind)}", lbl)
+            v.text("hex", color_hex(cur), hex_st)
+        }
+        v.row("picker_compare", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            picker_preview_swatch(mut v, "pick_old", old, "Current", COL_MUTED)
+            picker_preview_swatch(mut v, "pick_new", cur, "New", COL_ACCENT)
+        }
+        // Saturation (x) / value (y) square: pure hue base, white horizontal fade, black vertical fade.
+        let hue_rgb = hsv_to_rgb(s.color_picker.hue, 1.0, 1.0)
+        let sv_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(hue_rgb, 1.0))
+            radius: 14.0
+            clip_children: true
+        })
+        let white_st = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            gradient: .Some(ui.Gradient {
+                from: ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+                to: ui.Color.srgb(255u8, 255u8, 255u8, 0.0)
+                vertical: false
+            })
+        })
+        let black_st = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            gradient: .Some(ui.Gradient {
+                from: ui.Color.srgb(0u8, 0u8, 0u8, 0.0)
+                to: ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+                vertical: true
+            })
+        })
+        let thumb = 20.0
+        let sv_thumb_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(cur, 1.0))
+            radius: thumb * 0.5
+            border_w: 2.0
+            border: .Some(COL_WHITE)
+            shadow_blur: 4.0
+            shadow_dy: 1.0
+            shadow_alpha: 0.32
+        })
+        v.stack("picker_sv", ui.Box {
+            w: .Fixed(inner_w), h: .Fixed(sq_h), style: sv_st, align: .Start, justify: .Start
+        }) { mut v =>
+            v.rect("white", ui.Box { w: .Fill, h: .Fill, style: white_st })
+            v.rect("black", ui.Box { w: .Fill, h: .Fill, style: black_st })
+            v.col("sv_thumb_wrap", ui.Box {
+                w: .Fill, h: .Fill, align: .Start, justify: .Start,
+                pad: ui.Insets {
+                    left: s.color_picker.sat * (inner_w - thumb),
+                    top: (1.0 - s.color_picker.val) * (sq_h - thumb),
+                    right: 0.0, bottom: 0.0
+                }
+            }) { mut v =>
+                v.decorative()
+                v.rect("knob", ui.Box { w: .Fixed(thumb), h: .Fixed(thumb), style: sv_thumb_st })
+            }
+        }
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            match ev.kind {
+                .Start | .Move => .Some(Msg.ColorPickerSv {
+                    sat: ui.DragEvent.ratio_x(ev)
+                    val: 1.0 - ui.DragEvent.ratio_y(ev)
+                })
+                .End | .Cancel => .None
+            }
+        })
+        // Hue bar: six two-stop hue gradients across 360 degrees.
+        let bar_h = 26.0
+        let hue_st = v.style(ui.Style { radius: 13.0, clip_children: true })
+        let hue_thumb = 22.0
+        let hue_thumb_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(hue_rgb, 1.0))
+            radius: hue_thumb * 0.5
+            border_w: 2.0
+            border: .Some(COL_WHITE)
+            shadow_blur: 4.0
+            shadow_dy: 1.0
+            shadow_alpha: 0.32
+        })
+        v.stack("picker_hue", ui.Box {
+            w: .Fixed(inner_w), h: .Fixed(bar_h), style: hue_st, align: .Start, justify: .Center
+        }) { mut v =>
+            v.row("hue_segments", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0..6u64 {
+                    let h0 = i.to_f32() * 60.0
+                    let h1 = (i + 1u64).to_f32() * 60.0
+                    let seg_st = v.style(ui.Style {
+                        gradient: .Some(ui.Gradient {
+                            from: ui.Color.from_rgb(hsv_to_rgb(h0, 1.0, 1.0), 1.0)
+                            to: ui.Color.from_rgb(hsv_to_rgb(h1, 1.0, 1.0), 1.0)
+                            vertical: false
+                        })
+                    })
+                    v.rect("h$i", ui.Box { w: .Fill, h: .Fill, style: seg_st })
+                }
+            }
+            v.decorative()
+            v.col("hue_thumb_wrap", ui.Box {
+                w: .Fill, h: .Fill, align: .Start, justify: .Center,
+                pad: ui.Insets {
+                    left: (s.color_picker.hue / 360.0) * (inner_w - hue_thumb),
+                    top: 0.0, right: 0.0, bottom: 0.0
+                }
+            }) { mut v =>
+                v.decorative()
+                v.rect("knob", ui.Box { w: .Fixed(hue_thumb), h: .Fixed(hue_thumb), style: hue_thumb_st })
+            }
+        }
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            match ev.kind {
+                .Start | .Move => .Some(Msg.ColorPickerHue { hue: ui.DragEvent.ratio_x(ev) * 360.0 })
+                .End | .Cancel => .None
+            }
+        })
+        dialog_buttons(mut v, s, "Replace", false, Msg.ColorPickerConfirm)
+    }
+}
+
+@overflow(wrap)
+
+fn search_panel_overlay(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let top_pad = s.view.safe_top + EDITOR_TOP_H + 4.0
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 12.0, top: top_pad, right: 12.0, bottom: 0.0 }
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 16.0
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.14
+        pad: ui.Insets.all(8.0)
+        border_w: 1.0
+        border: .Some(COL_LINE)
+        clip_children: true
+    })
+    let fst = v.style(ui.Style {
+        bg: .Some(COL_CHIP_OFF)
+        radius: 11.0
+        pad: ui.Insets.xy(12.0, 4.0)
+        color: .Some(COL_INK)
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+        caret_ink: .Some(COL_ACCENT)
+    })
+    let close_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), hover_bg: .Some(COL_HOVER), radius: 17.0 })
+    let q = std.text.trim(s.search_text)
+    v.col("search_wrap", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: wrap_st }) { mut v =>
+        v.col("search_panel", ui.Box {
+            w: .Fixed(std.num.min<f32>(520.0, vp.w - 24.0)), h: .Hug, style: card_st, gap: 6.0
+        }) { mut v =>
+            v.row("search_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.image("si", ui.Size { w: 17.0, h: 17.0 }, s.icon_image(ICON_SEARCH, false))
+                v.field("search_field", "Search this notebook", s.search_text, ui.FieldSpec { w: .Fill, h: .Fixed(38.0), style: fst }, |move t| Msg.SetSearchText(move t))
+                v.row("search_close", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), style: close_st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.CloseSearch)
+                    v.describe_label("Close search")
+                    v.image("ci", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_X, false))
+                }
+            }
+            if q.len() > 0u64 {
+                vdivider(mut v, "search_div", 1.0)
+                if s.search.hits.len() == 0u64 {
+                    let msg = if search_work_pending(s) { "Searching…" } else { "No matches in this notebook." }
+                    v.row("no_hits", ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        v.text("t", msg, v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED)))
+                    }
+                } else {
+                    let hit_n = std.num.min<u64>(s.search.hits.len(), SEARCH_LIST_MAX)
+                    let lbl = v.style(text_style(font(10.5, ui.FACE_BOLD), COL_MUTED))
+                    v.text("hit_count", "${s.search.hits.len()} matching ${if s.search.hits.len() == 1u64 { "page" } else { "pages" }}", lbl)
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(COL_BG)
+                        hover_bg: .Some(COL_HOVER)
+                        pressed_bg: .Some(COL_PRESSED)
+                        radius: 10.0
+                        pad: ui.Insets.xy(10.0, 6.0)
+                        clip_children: true
+                    })
+                    let ht = v.style(text_style(font(12.5, ui.FACE_BOLD), COL_INK))
+                    let hs = v.style(text_style(font(11.0, ui.FACE_REGULAR), COL_MUTED))
+                    let content_h = search_list_content_h(s.search.hits.len())
+                    let list_h = std.num.min<f32>(search_list_h(s.view.height), content_h)
+                    let off = s.search.editor_scroll.offset
+                    kinetic_scroll_view(mut v, "search_results", .Fixed(list_h), off, content_h, .EditorSearch) { mut v =>
+                        v.col("search_result_list", ui.Box { w: .Fill, h: .Fixed(content_h), gap: SEARCH_HIT_GAP }) { mut v =>
+                            for hi in 0..hit_n {
+                                let hit = s.search.hits[hi]
+                                v.col("hit_$hi", ui.Box { w: .Fill, h: .Fixed(SEARCH_HIT_H), style: row_st, gap: 1.0 }) { mut v =>
+                                    v.on_click(Msg.OpenSearchHit(hit.nb_id, hit.page_ix))
+                                    v.text("t", hit.label, ht)
+                                    v.text_box("s", hit.snippet, .Fill, .Hug, hs)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

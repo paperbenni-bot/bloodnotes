@@ -27,6 +27,21 @@ pub struct TextLayout {
     pub height: f32 = 0.0
 }
 
+pub fn TextLayout.line_height(lay: TextLayout, size: f32) -> f32 {
+    if lay.line_h > 0.0 && std.f32.is_finite(lay.line_h) { lay.line_h }
+    else { std.num.max<f32>(size, 1.0) * TEXT_LINE_H }
+}
+
+pub fn TextLayout.baseline(lay: TextLayout, size: f32) -> f32 {
+    if lay.base > 0.0 && std.f32.is_finite(lay.base) { lay.base }
+    else { std.num.max<f32>(size, 1.0) * 0.88 }
+}
+
+pub fn TextLayout.box_height(lay: TextLayout, size: f32) -> f32 {
+    if lay.height > 0.0 && std.f32.is_finite(lay.height) { lay.height }
+    else { std.num.max<f32>(size, 1.0) * TEXT_LINE_H + 2.0 }
+}
+
 pub struct TextLayoutEntry {
     pub text: str = ""
     pub size: f32 = 0.0
@@ -513,22 +528,14 @@ pub fn text_box_lines(text: str, size: f32, w: f32) -> Vec<str> {
     text_layout_lines_text(text, layout)
 }
 
-fn text_box_height_for(layout: TextLayout, size: f32) -> f32 {
-    if layout.height > 0.0 && std.f32.is_finite(layout.height) {
-        layout.height
-    } else {
-        std.num.max<f32>(size, 1.0) * TEXT_LINE_H + 2.0
-    }
-}
-
 /// Estimated rendered height in page points for a text box (headless fallback).
 pub fn text_box_height(tb: TextBox) -> f32 {
     let layout = text_layout_fallback(tb.text, tb.size, std.num.max<f32>(tb.w, 1.0), false)
-    text_box_height_for(layout, tb.size)
+    layout.box_height(tb.size)
 }
 
 pub fn text_box_height_in(s: State, tb: TextBox) -> f32 {
-    text_box_height_for(text_box_layout(s, tb), tb.size)
+    text_box_layout(s, tb).box_height(tb.size)
 }
 
 fn text_box_corners_h(tb: TextBox, h: f32) -> [Pt; 4] {
@@ -687,19 +694,12 @@ pub fn draw_page_text_bitmap_layouts(
             text_layout_fallback(tb.text, size, box_w, false)
         }
         let lines = text_layout_lines_text(tb.text, layout)
-        let line_h = if layout.line_h > 0.0 && std.f32.is_finite(layout.line_h) {
-            layout.line_h
-        } else {
-            size * TEXT_LINE_H
-        }
-        let box_h = if layout.height > 0.0 && std.f32.is_finite(layout.height) {
-            layout.height
-        } else {
-            text_box_height(tb)
-        }
-        let r = ((tb.color >> 16u32) & 0xFFu32).to_u8()
-        let gch = ((tb.color >> 8u32) & 0xFFu32).to_u8()
-        let bch = (tb.color & 0xFFu32).to_u8()
+        let line_h = layout.line_height(size)
+        let box_h = layout.box_height(size)
+        let (ri, gi, bi) = color_rgb_parts(tb.color)
+        let r = ri.to_u8()
+        let gch = gi.to_u8()
+        let bch = bi.to_u8()
         let cw = std.num.max<i64>(1i64, std.f32.round(size * TEXT_ADVANCE * sx).to_i64())
         let chh = std.num.max<i64>(1i64, std.f32.round(size * 0.92 * sy).to_i64())
         let lh = std.num.max<i64>(chh, std.f32.round(line_h * sy).to_i64())

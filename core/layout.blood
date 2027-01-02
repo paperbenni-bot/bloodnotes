@@ -12,6 +12,58 @@ pub struct PageGeom {
     pub scale: f32 = 1.0
 }
 
+/// Axis-aligned rectangle in screen/layout points. Domain rectangles that are not a scaled page
+/// (selection previews, stage placement, canvas sheets) use this instead of loose x/y/w/h args.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+pub fn Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+pub fn Rect.centered(cx: f32, cy: f32, w: f32, h: f32) -> Rect {
+    Rect { x: cx - w * 0.5, y: cy - h * 0.5, w, h }
+}
+
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+
+pub fn Rect.contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom()
+}
+
+/// True when `r` overlaps the `area_w x area_h` stage anchored at (0, 0).
+pub fn Rect.intersects_area(r: Rect, area_w: f32, area_h: f32) -> bool {
+    r.right() > 0.0 && r.x < area_w && r.bottom() > 0.0 && r.y < area_h
+}
+
+pub fn PageGeom.rect(g: PageGeom) -> Rect {
+    Rect { x: g.x, y: g.y, w: g.w, h: g.h }
+}
+
+pub fn PageGeom.right(g: PageGeom) -> f32 { g.rect().right() }
+pub fn PageGeom.bottom(g: PageGeom) -> f32 { g.rect().bottom() }
+
+pub fn PageGeom.contains_point(g: PageGeom, sx: f32, sy: f32) -> bool {
+    g.rect().contains(sx, sy)
+}
+
+pub fn PageGeom.intersects_area(g: PageGeom, area_w: f32, area_h: f32) -> bool {
+    g.rect().intersects_area(area_w, area_h)
+}
+
+/// Squared shortest distance from `(px, py)` to the page rectangle (0 when inside).
+pub fn PageGeom.distance_to_point(g: PageGeom, px: f32, py: f32) -> f32 {
+    let dx = if px < g.x { g.x - px } else if px > g.right() { px - g.right() } else { 0.0 }
+    let dy = if py < g.y { g.y - py } else if py > g.bottom() { py - g.bottom() } else { 0.0 }
+    dx * dx + dy * dy
+}
+
 pub const PAGE_MARGIN: f32 = 14.0
 pub const PAGE_GAP: f32 = 18.0
 pub const ZOOM_MIN: f32 = 0.5
@@ -333,10 +385,8 @@ pub fn nearest_page_to_center(s: State, full_w: f32, full_h: f32) -> u64 {
     let i = lo
     while i <= hi {
         let g = continuous_page_geom(s, i, full_w, full_h)
-        let dx = if cx < g.x { g.x - cx } else if cx > g.x + g.w { cx - (g.x + g.w) } else { 0.0 }
-        let dy = if cy < g.y { g.y - cy } else if cy > g.y + g.h { cy - (g.y + g.h) } else { 0.0 }
         // Prefer a page containing the centre; ties resolve toward the page index order.
-        let d = dx * dx + dy * dy
+        let d = g.distance_to_point(cx, cy)
         if d < best_d - 0.001 {
             best_d = d
             best = i
@@ -353,7 +403,7 @@ pub fn page_at_screen(s: State, sx: f32, sy: f32, full_w: f32, full_h: f32) -> O
         let i = lo
         while i <= hi {
             let g = continuous_page_geom(s, i, full_w, full_h)
-            if sx >= g.x && sx <= g.x + g.w && sy >= g.y && sy <= g.y + g.h {
+            if g.contains_point(sx, sy) {
                 let (px, py) = screen_to_page(g, sx, sy)
                 return .Some((i, px, py))
             }
@@ -362,7 +412,7 @@ pub fn page_at_screen(s: State, sx: f32, sy: f32, full_w: f32, full_h: f32) -> O
         .None
     } else {
         let g = editor_page_geom(s, full_w, full_h)
-        if sx >= g.x && sx <= g.x + g.w && sy >= g.y && sy <= g.y + g.h {
+        if g.contains_point(sx, sy) {
             let (px, py) = screen_to_page(g, sx, sy)
             .Some((s.page_ix, px, py))
         } else {

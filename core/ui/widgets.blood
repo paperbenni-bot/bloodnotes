@@ -262,24 +262,104 @@ fn banner_overlay(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// Positions a page-sized clipped child at arbitrary stage coordinates (including negative
-/// offsets) using only non-negative padding and Start/End alignment.
-fn page_box(mut v: ui.View<Msg>, key: str, g: PageGeom, area_w: f32, area_h: f32, body: |mut ui.View<Msg>| -> ()) {
-    let visible = g.x + g.w > 0.0 && g.x < area_w && g.y + g.h > 0.0 && g.y < area_h
-    if !visible { return }
-    let outer_w = if g.x >= 0.0 { area_w } else { std.num.max<f32>(1.0, g.w + g.x) }
-    let outer_h = if g.y >= 0.0 { area_h } else { std.num.max<f32>(1.0, g.h + g.y) }
-    let x_align = if g.x >= 0.0 { ui.Align.Start } else { ui.Align.End }
-    let y_just = if g.y >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
+/// Positions a fixed-size child at arbitrary stage coordinates (including negative offsets)
+/// using only non-negative padding and Start/End alignment. Shared by page boxes and editor
+/// overlays (selection previews, handles, rotated text textures).
+fn placed_stage_rect(
+    mut v: ui.View<Msg>, key: str, area_w: f32, area_h: f32, r: Rect,
+    body: |mut ui.View<Msg>| -> ()
+) {
+    if !r.intersects_area(area_w, area_h) { return }
+    let outer_w = if r.x >= 0.0 { area_w } else { std.num.max<f32>(1.0, r.w + r.x) }
+    let outer_h = if r.y >= 0.0 { area_h } else { std.num.max<f32>(1.0, r.h + r.y) }
+    let x_align = if r.x >= 0.0 { ui.Align.Start } else { ui.Align.End }
+    let y_just = if r.y >= 0.0 { ui.Justify.Start } else { ui.Justify.End }
     let wrap_pad = ui.Insets {
-        left: std.num.max<f32>(g.x, 0.0), top: std.num.max<f32>(g.y, 0.0), right: 0.0, bottom: 0.0
+        left: std.num.max<f32>(r.x, 0.0), top: std.num.max<f32>(r.y, 0.0), right: 0.0, bottom: 0.0
     }
-    let clip_st = v.style(ui.Style { clip_children: true })
     v.col(key, ui.Box {
         w: .Fixed(outer_w), h: .Fixed(outer_h), align: x_align, justify: y_just, pad: wrap_pad
     }) { mut v =>
+        body(mut v)
+    }
+}
+
+/// Positions a page-sized clipped child at arbitrary stage coordinates (including negative
+/// offsets) using only non-negative padding and Start/End alignment.
+fn page_box(mut v: ui.View<Msg>, key: str, g: PageGeom, area_w: f32, area_h: f32, body: |mut ui.View<Msg>| -> ()) {
+    if !g.intersects_area(area_w, area_h) { return }
+    let clip_st = v.style(ui.Style { clip_children: true })
+    placed_stage_rect(mut v, key, area_w, area_h, g.rect()) { mut v =>
         v.stack("clip", ui.Box { w: .Fixed(g.w), h: .Fixed(g.h), style: clip_st }) { mut v =>
             body(mut v)
+        }
+    }
+}
+
+// --- shared modal dialogs ---------------------------------------------------
+
+fn scrim(mut v: ui.View<Msg>, key: str, move msg: Msg) {
+    let scrim_st = v.style(ui.Style { bg: .Some(rgba(0x1D1F24, 0.28)) })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        let _ = v
+    }
+    v.on_click(move msg)
+}
+
+fn dialog_field(mut v: ui.View<Msg>, s: State, label: str) {
+    let fst = v.style(ui.Style {
+        bg: .Some(COL_CHIP_OFF)
+        radius: 12.0
+        pad: ui.Insets.xy(12.0, 4.0)
+        color: .Some(COL_INK)
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        caret_ink: .Some(COL_ACCENT)
+    })
+    v.field("dialog_field", label, s.overlay_text, ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: fst }, |move t| Msg.SetDialogText(move t))
+}
+
+fn dialog_buttons(mut v: ui.View<Msg>, s: State, primary: str, danger: bool, move on_primary: Msg) {
+    let cancel_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), hover_bg: .Some(COL_HOVER), radius: 14.0 })
+    let primary_st = v.style(ui.Style {
+        bg: .Some(if danger { COL_DANGER } else { COL_ACCENT })
+        hover_bg: .Some(if danger { COL_DANGER } else { COL_ACCENT_PRESSED })
+        pressed_bg: .Some(if danger { COL_DANGER } else { COL_ACCENT_DEEP })
+        radius: 14.0
+    })
+    let c_tx = v.style(text_style(font(13.5, ui.FACE_SEMIBOLD), COL_INK))
+    let p_tx = v.style(text_style(font(13.5, ui.FACE_BOLD), COL_WHITE))
+    v.row("dialog_buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.row("cancel", ui.Box { w: .Fill, h: .Fixed(44.0), style: cancel_st, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(Msg.CloseOverlay)
+            v.text("t", "Cancel", c_tx)
+        }
+        v.row("primary", ui.Box { w: .Fill, h: .Fixed(44.0), style: primary_st, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(move on_primary)
+            v.text("t", primary, p_tx)
+        }
+    }
+}
+
+fn dialog_shell(mut v: ui.View<Msg>, s: State, title: str, move close_msg: Msg, body: |mut ui.View<Msg>, State| -> ()) {
+    let vp = v.vp()
+    scrim(mut v, "dialog_scrim", close_msg)
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 24.0
+        shadow_blur: 30.0
+        shadow_dy: 12.0
+        shadow_alpha: 0.18
+        pad: ui.Insets.all(18.0)
+    })
+    let w = std.num.min<f32>(360.0, vp.w - 36.0)
+    v.col("dialog_wrap", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, justify: .Center,
+        pad: ui.Insets { left: 18.0, top: s.view.safe_top + 18.0, right: 18.0, bottom: s.view.safe_bottom + 18.0 }
+    }) { mut v =>
+        v.col("dialog", ui.Box { w: .Fixed(w), h: .Hug, style: card_st, gap: 13.0 }) { mut v =>
+            let t_st = v.style(text_style(font(19.0, ui.FACE_BOLD), COL_INK))
+            v.text("title", title, t_st)
+            body(mut v, s)
         }
     }
 }

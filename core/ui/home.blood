@@ -285,14 +285,6 @@ fn folder_pick_row(mut v: ui.View<Msg>, s: State, key: str, icon: u64, label: st
     }
 }
 
-fn scrim(mut v: ui.View<Msg>, key: str, move msg: Msg) {
-    let scrim_st = v.style(ui.Style { bg: .Some(rgba(0x1D1F24, 0.28)) })
-    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
-        let _ = v
-    }
-    v.on_click(move msg)
-}
-
 fn sheet_card_style(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(COL_SURFACE)
@@ -383,64 +375,6 @@ fn folder_color_row(mut v: ui.View<Msg>, s: State) {
                     }
                 }
             }
-        }
-    }
-}
-
-fn dialog_field(mut v: ui.View<Msg>, s: State, label: str) {
-    let fst = v.style(ui.Style {
-        bg: .Some(COL_CHIP_OFF)
-        radius: 12.0
-        pad: ui.Insets.xy(12.0, 4.0)
-        color: .Some(COL_INK)
-        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
-        caret_ink: .Some(COL_ACCENT)
-    })
-    v.field("dialog_field", label, s.overlay_text, ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: fst }, |move t| Msg.SetDialogText(move t))
-}
-
-fn dialog_buttons(mut v: ui.View<Msg>, s: State, primary: str, danger: bool, move on_primary: Msg) {
-    let cancel_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), hover_bg: .Some(COL_HOVER), radius: 14.0 })
-    let primary_st = v.style(ui.Style {
-        bg: .Some(if danger { COL_DANGER } else { COL_ACCENT })
-        hover_bg: .Some(if danger { COL_DANGER } else { COL_ACCENT_PRESSED })
-        pressed_bg: .Some(if danger { COL_DANGER } else { COL_ACCENT_DEEP })
-        radius: 14.0
-    })
-    let c_tx = v.style(text_style(font(13.5, ui.FACE_SEMIBOLD), COL_INK))
-    let p_tx = v.style(text_style(font(13.5, ui.FACE_BOLD), COL_WHITE))
-    v.row("dialog_buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        v.row("cancel", ui.Box { w: .Fill, h: .Fixed(44.0), style: cancel_st, align: .Center, justify: .Center }) { mut v =>
-            v.on_click(Msg.CloseOverlay)
-            v.text("t", "Cancel", c_tx)
-        }
-        v.row("primary", ui.Box { w: .Fill, h: .Fixed(44.0), style: primary_st, align: .Center, justify: .Center }) { mut v =>
-            v.on_click(move on_primary)
-            v.text("t", primary, p_tx)
-        }
-    }
-}
-
-fn dialog_shell(mut v: ui.View<Msg>, s: State, title: str, move close_msg: Msg, body: |mut ui.View<Msg>, State| -> ()) {
-    let vp = v.vp()
-    scrim(mut v, "dialog_scrim", close_msg)
-    let card_st = v.style(ui.Style {
-        bg: .Some(COL_SURFACE)
-        radius: 24.0
-        shadow_blur: 30.0
-        shadow_dy: 12.0
-        shadow_alpha: 0.18
-        pad: ui.Insets.all(18.0)
-    })
-    let w = std.num.min<f32>(360.0, vp.w - 36.0)
-    v.col("dialog_wrap", ui.Box {
-        w: .Fill, h: .Fill, align: .Center, justify: .Center,
-        pad: ui.Insets { left: 18.0, top: s.view.safe_top + 18.0, right: 18.0, bottom: s.view.safe_bottom + 18.0 }
-    }) { mut v =>
-        v.col("dialog", ui.Box { w: .Fixed(w), h: .Hug, style: card_st, gap: 13.0 }) { mut v =>
-            let t_st = v.style(text_style(font(19.0, ui.FACE_BOLD), COL_INK))
-            v.text("title", title, t_st)
-            body(mut v, s)
         }
     }
 }

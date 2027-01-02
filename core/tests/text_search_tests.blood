@@ -1,0 +1,420 @@
+/// Text editing, search, hidden chrome and selection size handles.
+namespace bn
+
+test "text tool creates, edits, recolours, deletes and undoes text boxes" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    assert s.tool == TOOL_TEXT
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 120.0, p: 0.55, t_ns: 1_000_000u64 })
+    assert s.text.active && s.text.is_new && s.text.index == 0u64
+    assert s.input.gesture == Gesture.Idle
+    fire(mut s, Msg.SetTextDraft("Hello world from the text tool"))
+    assert s.text.draft == "Hello world from the text tool"
+    fire(mut s, Msg.CommitText)
+    assert !s.text.active
+    let p = page_of(s)
+    assert p.texts.len() == 1u64
+    assert p.texts[0].text == "Hello world from the text tool"
+    assert p.texts[0].x >= 8.0 && p.texts[0].y >= 8.0
+    assert s.history.undo.len() == 1u64
+    // Tapping inside the box reopens it for editing rather than creating a second box.
+    let bx = p.texts[0].x + 10.0
+    let by = p.texts[0].y + 6.0
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: bx, y: by, p: 0.55, t_ns: 2_000_000u64 })
+    assert s.text.active && !s.text.is_new && s.text.index == 0u64
+    assert s.text.draft == "Hello world from the text tool"
+    fire(mut s, Msg.SetTextDraft("Edited line"))
+    fire(mut s, Msg.SetColor(2u64))
+    assert s.text.color == palette_color(TOOL_PEN, 2u64)
+    fire(mut s, Msg.CommitText)
+    let p2 = page_of(s)
+    assert p2.texts.len() == 1u64 && p2.texts[0].text == "Edited line"
+    assert p2.texts[0].color == palette_color(TOOL_PEN, 2u64)
+    fire(mut s, Msg.Undo)
+    assert page_of(s).texts[0].text == "Hello world from the text tool"
+    fire(mut s, Msg.Redo)
+    assert page_of(s).texts[0].text == "Edited line"
+    // Deleting from the editor panel removes the box; empty new boxes are never committed.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 30.0, y: 40.0, p: 0.55, t_ns: 3_000_000u64 })
+    assert s.text.active && s.text.is_new
+    fire(mut s, Msg.CommitText)
+    assert page_of(s).texts.len() == 1u64
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: bx, y: by, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.text.active && !s.text.is_new
+    fire(mut s, Msg.DeleteText)
+    assert !s.text.active && page_of(s).texts.len() == 0u64
+}
+
+test "text wrapping, clamping, persistence and bitmap thumbnails" {
+    let lines = text_box_lines("alpha beta gamma delta epsilon", 18.0, 120.0)
+    assert lines.len() >= 2u64
+    assert text_box_lines("", 18.0, 120.0).len() == 1u64
+    assert text_char_count("caf\u{e9}") == 4u64
+    let tb = clamp_text_box(TextBox { x: 590.0, y: 820.0, w: 300.0, text: "clamp me", size: 18.0, color: 0x2F5BFFu32 }, 595.0, 842.0)
+    assert tb.x <= 595.0 - tb.w && tb.y < 842.0 && tb.w >= 80.0
+    // Legacy page JSON without the new `texts` field still decodes to an empty list.
+    let legacy: PageData = std.json.decode<PageData>("{\"strokes\":[],\"template\":255,\"title\":\"\"}") ?? return
+    assert legacy.texts.len() == 0u64
+    // Archive round-trip keeps text boxes on the page.
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 60.0, y: 90.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Persisted note text"))
+    fire(mut s, Msg.CommitText)
+    let arch = notebook_to_archive(s.doc.notebooks[0].clone()) ?? return
+    let back = page_from_archive(arch.view_of(), 0u64) ?? return
+    assert back.texts.len() == 1u64 && back.texts[0].text == "Persisted note text"
+    // Thumbnail rasterizer draws visible glyph pixels for text-only pages.
+    let dims = page_thumb_dims(595.0, 842.0)
+    let blank = render_paper_thumbnail(TEMPLATE_BLANK, Page {}, 595.0, 842.0, dims.w, dims.h)
+    let with_text = render_paper_thumbnail(TEMPLATE_BLANK, back, 595.0, 842.0, dims.w, dims.h)
+    let dark = 0u64
+    for i in 0..(dims.w.to_u64() * dims.h.to_u64()) {
+        let o = i * 4u64
+        if with_text[o].to_u64() < blank[o].to_u64() { dark += 1u64 }
+    }
+    assert dark > 8u64
+}
+
+test "measured text layout drives cached boxes and UTF-16 selection mapping" {
+    let s = State.new()
+    let metrics = ui.FontMetrics { ascent: 15.0, descent: 5.0, leading: 0.0, cap_height: 11.0 }
+    let layout = layout_text_measured("aa bb cc", 10.0, 70.0, false, metrics,
+        |_bytes: [u8], lo: u64, hi: u64| -> f32 { (hi - lo).to_f32() * 10.0 })
+    assert layout.lines.len() == 2u64
+    assert layout.line_h == 20.0 && layout.base == 15.0 && layout.height == 40.0
+    let parts = text_layout_lines_text("aa bb cc", layout)
+    assert parts.len() == 2u64 && parts[0] == "aa bb" && parts[1] == "cc"
+    let layout2 = layout_text_measured("aa bb cc", 10.0, 70.0, false, metrics,
+        |_bytes: [u8], lo: u64, hi: u64| -> f32 { (hi - lo).to_f32() * 10.0 })
+    let tb = TextBox { x: 10.0, y: 20.0, w: 100.0, text: "aa bb cc", size: 10.0, color: 0x23262D }
+    text_layout_cache_put(mut s.text_layouts, tb.text, tb.size, tb.w, false, layout2)
+    assert text_box_height_in(s, tb) == 40.0
+    let bb = text_box_aabb_in(s, tb)
+    assert bb.y0 == 20.0 && bb.y1 == 60.0 && bb.x1 == 110.0
+    let sel = text_selection_utf16("a😀b", 0i32, 3i32)
+    assert sel.anchor == 0u64 && sel.caret == 5u64
+    let sel2 = text_selection_utf16("a😀b", 4i32, 5i32)
+    assert sel2.anchor == 6u64 && sel2.caret == 6u64
+    // Opening/committing page text creates and retires a real SharedDocument.
+    let s2 = new_editor()
+    fire(mut s2, Msg.SetTool(TOOL_TEXT))
+    fire(mut s2, Msg.Press { mode: Gesture.Text, x: 40.0, y: 50.0, p: 0.55, t_ns: 1_000_000u64 })
+    assert s2.text.active && s2.text.doc is .Some(_) && s2.text.owner is .Some(_)
+    fire(mut s2, Msg.SetTextDraft("shared doc"))
+    assert s2.text.draft == "shared doc"
+    assert ui.SharedDocument.text(s2.text.doc ?? return) == "shared doc"
+    fire(mut s2, Msg.CommitText)
+    assert !s2.text.active && s2.text.doc is .None && s2.text.owner is .None
+    assert page_of(s2).texts.len() == 1u64 && page_of(s2).texts[0].text == "shared doc"
+}
+
+test "stylus barrel button hold erases and release returns to the selected pen" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 160.0, 100.0)
+    draw_line(mut s, 100.0, 200.0, 160.0, 200.0)
+    assert page_of(s).strokes.len() == 2u64
+    // Holding the barrel button turns the next stylus touch into an eraser.
+    set_stylus_button(mut s, true)
+    assert s.input.stylus_button_down
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 130.0, y: 100.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    assert page_of(s).strokes.len() == 1u64
+    // Releasing the button restores pen drawing on the following stroke.
+    set_stylus_button(mut s, false)
+    assert !s.input.stylus_button_down
+    fire(mut s, Msg.Press { mode: Gesture.Draw, x: 200.0, y: 300.0, p: 0.55, t_ns: 3_000_000u64 })
+    fire(mut s, Msg.Move { x: 260.0, y: 300.0, p: 0.55, t_ns: 4_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 5_000_000u64 })
+    assert page_of(s).strokes.len() == 2u64
+    // Pressing the button mid-stroke cancels that pen stroke and erases under the pen.
+    fire(mut s, Msg.Press { mode: Gesture.Draw, x: 130.0, y: 200.0, p: 0.55, t_ns: 6_000_000u64 })
+    fire(mut s, Msg.Move { x: 132.0, y: 200.0, p: 0.55, t_ns: 7_000_000u64 })
+    set_stylus_button(mut s, true)
+    assert s.input.gesture == Gesture.Erase
+    fire(mut s, Msg.ReleaseAt { t_ns: 8_000_000u64 })
+    set_stylus_button(mut s, false)
+    assert page_of(s).strokes.len() == 1u64
+}
+
+test "100 percent zoom fills hidden-chrome space and shrinks back when chrome returns" {
+    let s = new_editor()
+    s.view.width = 800.0
+    s.view.height = 1280.0
+    set_safe_insets(mut s, 32.0, 16.0)
+    let g0 = editor_page_geom(s, 800.0, 1280.0)
+    toggle_chrome(mut s)
+    assert s.chrome_hidden
+    // Android immersive hides system bars too (zero insets): page fills the extra space.
+    set_safe_insets(mut s, 0.0, 0.0)
+    let g1 = editor_page_geom(s, 800.0, 1280.0)
+    assert g1.scale > g0.scale
+    assert g1.h > g0.h && g1.w > g0.w
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden
+    set_safe_insets(mut s, 32.0, 16.0)
+    let g2 = editor_page_geom(s, 800.0, 1280.0)
+    assert std.f32.abs(g2.x - g0.x) < 0.001 && std.f32.abs(g2.y - g0.y) < 0.001
+    assert std.f32.abs(g2.scale - g0.scale) < 0.0001
+}
+
+test "search finds titles, typed text and indexed PDF/archive pages and jumps" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 60.0, y: 90.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("A distinctive needle phrase"))
+    fire(mut s, Msg.CommitText)
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 60.0, y: 90.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Second page text"))
+    fire(mut s, Msg.CommitText)
+    fire(mut s, Msg.Back)
+    assert s.screen == Screen.Home
+    fire(mut s, Msg.SetSearchText("needle"))
+    assert s.search.hits.len() == 1u64
+    assert s.search.hits[0].nb_id == 1u64 && s.search.hits[0].page_ix == 0u64
+    assert s.search.hits[0].snippet.contains("needle")
+    // Direct jump from a global search hit opens the notebook on that page.
+    fire(mut s, Msg.OpenSearchHit(1u64, 0u64))
+    assert s.screen == Screen.Editor && s.page_ix == 0u64
+    assert s.search_text == ""
+    // Indexed archive text for the second page is found on home and jumps to page 2.
+    fire(mut s, Msg.Back)
+    ingest_search_text(mut s, 1u64, s.doc.notebooks[0].updated_ns, ["no match", "page two has hidden keyword"])
+    fire(mut s, Msg.SetSearchText("hidden"))
+    assert s.search.hits.len() == 1u64 && s.search.hits[0].page_ix == 1u64
+    fire(mut s, Msg.OpenSearchHit(1u64, 1u64))
+    assert s.screen == Screen.Editor && s.page_ix == 1u64
+    // PDF page text indexing maps raw PDF page indices through the notebook's page mapping.
+    let doc2 = State.new()
+    let pid = add_pdf_notebook(mut doc2.doc, "paper.pdf", 3u32, 612.0, 792.0, false, 5u64)
+    doc2.screen = Screen.Home
+    ingest_search_pdf(mut doc2, pid, doc2.doc.notebooks[0].updated_ns, ["first page", "second page", "third page keyword"])
+    set_search_text(mut doc2, "keyword")
+    assert doc2.search.hits.len() == 1u64 && doc2.search.hits[0].page_ix == 2u64
+    assert doc2.search.hits[0].source == 2u8
+    // Open-notebook search only produces hits while its panel is open.
+    let ed = new_editor()
+    set_search_text(mut ed, "Untitled")
+    assert ed.search.hits.len() == 0u64
+    fire(mut ed, Msg.OpenSearch)
+    set_search_text(mut ed, "Untitled")
+    assert ed.search.open
+    fire(mut ed, Msg.CloseSearch)
+    assert !ed.search.open && ed.search_text.len() == 0u64
+}
+
+test "home and editor search results share bounded kinetic scrolling and flings" {
+    let s = new_editor()
+    for i in 0..30u64 { fire(mut s, Msg.AddPage) }
+    let pages: Vec<str> = []
+    for i in 0..30u64 { pages.push("needle on page ${i + 1u64}") }
+    fire(mut s, Msg.Back)
+    assert s.screen == Screen.Home
+    ingest_search_text(mut s, 1u64, s.doc.notebooks[0].updated_ns, pages.clone())
+    fire(mut s, Msg.SetSearchText("needle"))
+    assert s.search.hits.len() == 30u64
+    let hmax = home_search_scroll_max(s)
+    assert hmax > 0.0
+    fire(mut s, Msg.ScrollBy { area: .HomeSearch, dy: 90.0, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.ScrollBy { area: .HomeSearch, dy: 150.0, t_ns: 1_016_000_000u64 })
+    assert s.search.home_scroll.offset == 240.0
+    fire(mut s, Msg.ScrollHostEnd { cancel: false, t_ns: 1_024_000_000u64 })
+    assert s.search.home_scroll.fling_active && any_scroll_fling_active(s)
+    let hbefore = s.search.home_scroll.offset
+    let t = 1_050_000_000u64
+    let guard = 0u64
+    while s.search.home_scroll.fling_active && guard < 500u64 {
+        t += 16_000_000u64
+        let _ = scroll_tick_all(mut s, t)
+        guard += 1u64
+    }
+    assert s.search.home_scroll.offset > hbefore
+    assert s.search.home_scroll.offset <= hmax + 0.01
+    fire(mut s, Msg.SetSearchText("needle"))
+    assert s.search.home_scroll.offset == 0.0
+
+    let ed = new_editor()
+    for i in 0..30u64 { fire(mut ed, Msg.AddPage) }
+    let pages2: Vec<str> = []
+    for i in 0..30u64 { pages2.push("needle on page ${i + 1u64}") }
+    ingest_search_text(mut ed, 1u64, ed.doc.notebooks[0].updated_ns, pages2)
+    fire(mut ed, Msg.OpenSearch)
+    fire(mut ed, Msg.SetSearchText("needle"))
+    assert ed.search.hits.len() == 30u64
+    let emax = editor_search_scroll_max(ed)
+    assert emax > 0.0
+    fire(mut ed, Msg.ScrollBy { area: .EditorSearch, dy: 120.0, t_ns: 2_000_000_000u64 })
+    fire(mut ed, Msg.ScrollBy { area: .EditorSearch, dy: 200.0, t_ns: 2_016_000_000u64 })
+    assert ed.search.editor_scroll.offset == 320.0
+    fire(mut ed, Msg.ScrollHostEnd { cancel: false, t_ns: 2_024_000_000u64 })
+    assert ed.search.editor_scroll.fling_active
+    let ebefore = ed.search.editor_scroll.offset
+    let t2 = 2_050_000_000u64
+    let guard2 = 0u64
+    while ed.search.editor_scroll.fling_active && guard2 < 500u64 {
+        t2 += 16_000_000u64
+        let _ = scroll_tick_all(mut ed, t2)
+        guard2 += 1u64
+    }
+    assert ed.search.editor_scroll.offset > ebefore
+    assert ed.search.editor_scroll.offset <= emax + 0.01
+    fire(mut ed, Msg.CloseSearch)
+    assert ed.search.editor_scroll.offset == 0.0
+}
+
+test "side handles scale a selected text box on one axis from the opposite edge" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 120.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Side scale this text box"))
+    fire(mut s, Msg.CommitText)
+    let orig = page_of(s).texts[0]
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 30.0, y: 80.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 420.0, y: 260.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.text_selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let cy = (b.y0 + b.y1) * 0.5
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: b.x1, y: cy, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.sel_action == .Scale && s.input.sel_handle == .ScaleRight
+    fire(mut s, Msg.Move { x: b.x0 + (b.x1 - b.x0) * 1.5, y: cy, p: 0.55, t_ns: 4_100_000u64 })
+    assert std.f32.abs(s.input.sel_scale_x - 1.5) < 0.01 && s.input.sel_scale_y == 1.0
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    let scaled = page_of(s).texts[0]
+    assert std.f32.abs(scaled.x - orig.x) < 0.05
+    assert std.f32.abs(scaled.w - orig.w * 1.5) < 0.05
+    assert std.f32.abs(scaled.size - orig.size) < 0.01
+}
+
+test "corner scaling text down shrinks font instead of growing the wrapped block" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 70.0, y: 100.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Scaling this paragraph down should shrink the font instead of wrapping into a bigger block."))
+    fire(mut s, Msg.CommitText)
+    let orig = page_of(s).texts[0]
+    let orig_h = text_box_height_in(s, orig)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 20.0, y: 60.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 500.0, y: 400.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.text_selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let bw = b.x1 - b.x0
+    let bh = b.y1 - b.y0
+    // Drag the bottom-right corner far inward horizontally and only slightly vertically (off
+    // the diagonal so aspect snapping does not make it uniform).
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: b.x1, y: b.y1, p: 0.55, t_ns: 4_000_000u64 })
+    fire(mut s, Msg.Move { x: b.x0 + bw * 0.35, y: b.y0 + bh * 0.85, p: 0.55, t_ns: 4_100_000u64 })
+    assert s.input.sel_scale_x < 0.4 && s.input.sel_scale_y > 0.8 && s.input.sel_scale_y < 0.9
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    let shrunk = page_of(s).texts[0]
+    let expect_size = orig.size * std.f32.sqrt(0.35 * 0.85)
+    assert shrunk.size < orig.size
+    assert std.f32.abs(shrunk.size - expect_size) < 0.05
+    assert shrunk.w < orig.w
+    let shrunk_h = text_box_height_in(s, shrunk)
+    assert shrunk_h <= orig_h + 0.01
+    fire(mut s, Msg.Undo)
+    let back = page_of(s).texts[0]
+    assert std.f32.abs(back.size - orig.size) < 0.01 && std.f32.abs(back.w - orig.w) < 0.01
+    assert std.f32.abs(text_box_height_in(s, back) - orig_h) < 0.01
+}
+
+test "text tool width handle resizes wrap width with dynamic height and undo" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 120.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("The width handle wraps this draft into more lines as the box shrinks horizontally."))
+    fire(mut s, Msg.CommitText)
+    let draft = page_of(s).texts[0].text.clone()
+    let w0 = page_of(s).texts[0].w
+    let size0 = page_of(s).texts[0].size
+    let probe0 = TextBox { x: 0.0, y: 0.0, w: w0, text: draft.clone(), size: size0, color: s.text.color, rot: s.text.rot }
+    let h0 = text_box_height_in(s, probe0)
+    let bx = page_of(s).texts[0]
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: bx.x + 10.0, y: bx.y + 8.0, p: 0.55, t_ns: 1_500_000u64 })
+    assert s.text.active && !s.text.is_new && std.f32.abs(s.text.w - w0) < 0.01
+    fire(mut s, Msg.TextWidthDragStart)
+    assert s.text.width_drag_active && s.text.width_drag_start_w == w0
+    // Deltas are cumulative from the press, so the second value moves the same width.
+    fire(mut s, Msg.TextWidthDrag { dx: -80.0 })
+    assert std.f32.abs(s.text.w - (w0 - 80.0)) < 0.01
+    assert s.text.size == size0
+    let probe1 = TextBox { x: 0.0, y: 0.0, w: s.text.w, text: draft.clone(), size: size0, color: s.text.color, rot: s.text.rot }
+    let h1 = text_box_height_in(s, probe1)
+    assert h1 > h0
+    fire(mut s, Msg.TextWidthDrag { dx: -60.0 })
+    assert std.f32.abs(s.text.w - (w0 - 60.0)) < 0.01
+    fire(mut s, Msg.TextWidthDrag { dx: -80.0 })
+    fire(mut s, Msg.TextWidthDragEnd)
+    assert !s.text.width_drag_active && std.f32.abs(s.text.w - (w0 - 80.0)) < 0.01
+    // Commit stores the dragged width with the wrapped height in one undo step.
+    let u0 = s.history.undo.len()
+    fire(mut s, Msg.CommitText)
+    assert page_of(s).texts.len() == 1u64
+    let saved = page_of(s).texts[0]
+    assert std.f32.abs(saved.w - (w0 - 80.0)) < 0.01
+    assert saved.size == size0
+    assert std.f32.abs(text_box_height_in(s, saved) - h1) < 0.01
+    assert s.history.undo.len() == u0 + 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).texts.len() == 1u64 && std.f32.abs(page_of(s).texts[0].w - w0) < 0.01
+    // Reopen, verify min/max clamping and that cancel restores the starting width.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: bx.x + 10.0, y: bx.y + 8.0, p: 0.55, t_ns: 2_000_000u64 })
+    assert s.text.active && !s.text.is_new && s.text.index == 0u64
+    fire(mut s, Msg.TextWidthDragStart)
+    fire(mut s, Msg.TextWidthDrag { dx: -10000.0 })
+    assert std.f32.abs(s.text.w - TEXT_BOX_MIN_W) < 0.01
+    let (pw, _) = s.page_size()
+    fire(mut s, Msg.TextWidthDrag { dx: 10000.0 })
+    let max_w = std.num.max<f32>(TEXT_BOX_MIN_W, pw - s.text.x - 8.0)
+    assert std.f32.abs(s.text.w - max_w) < 0.01
+    fire(mut s, Msg.TextWidthDragCancel)
+    assert !s.text.width_drag_active && std.f32.abs(s.text.w - w0) < 0.01
+    // Rotation projects the screen drag along the box's local x axis.
+    assert std.f32.abs(text_width_drag_delta(90.0, 0.0, 20.0, 2.0) - 10.0) < 0.001
+    assert std.f32.abs(text_width_drag_delta(180.0, -20.0, 0.0, 2.0) - 10.0) < 0.001
+}
+
+test "tap outside active text edit commits and dismisses before creating another box" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 120.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("First box"))
+    assert s.text.active && s.text.is_new
+    // First outside tap commits/closes the active box without creating a new one.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 200.0, y: 500.0, p: 0.55, t_ns: 2_000_000u64 })
+    assert !s.text.active
+    let p1 = page_of(s)
+    assert p1.texts.len() == 1u64 && p1.texts[0].text == "First box"
+    // Second tap at the same spot creates the new box.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 200.0, y: 500.0, p: 0.55, t_ns: 3_000_000u64 })
+    assert s.text.active && s.text.is_new
+    assert std.f32.abs(s.text.x - 200.0) < 0.5 && std.f32.abs(s.text.y - 500.0) < 0.5
+    fire(mut s, Msg.SetTextDraft("Second box"))
+    // Tapping inside the active box keeps editing.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: s.text.x + 8.0, y: s.text.y + 8.0, p: 0.55, t_ns: 3_500_000u64 })
+    assert s.text.active && s.text.is_new && s.text.draft == "Second box"
+    // Another outside tap commits it and still creates nothing.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 650.0, p: 0.55, t_ns: 4_000_000u64 })
+    assert !s.text.active
+    assert page_of(s).texts.len() == 2u64 && page_of(s).texts[1].text == "Second box"
+    // Reopening an existing box and tapping outside commits the edit and dismisses it.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: p1.texts[0].x + 10.0, y: p1.texts[0].y + 8.0, p: 0.55, t_ns: 5_000_000u64 })
+    assert s.text.active && !s.text.is_new && s.text.index == 0u64
+    fire(mut s, Msg.SetTextDraft("First edited"))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 200.0, y: 700.0, p: 0.55, t_ns: 6_000_000u64 })
+    assert !s.text.active
+    assert page_of(s).texts.len() == 2u64 && page_of(s).texts[0].text == "First edited"
+    // Continuous-layout touch-down on another visible page also dismisses first.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 100.0, y: 700.0, p: 0.55, t_ns: 7_000_000u64 })
+    assert s.text.active
+    fire(mut s, Msg.SetTextDraft("Pressed elsewhere"))
+    fire(mut s, Msg.PressAt { page: 0u64, mode: Gesture.Text, x: 300.0, y: 700.0, p: 0.55, t_ns: 8_000_000u64 })
+    assert !s.text.active
+    assert page_of(s).texts.len() == 3u64 && page_of(s).texts[2].text == "Pressed elsewhere"
+}
+

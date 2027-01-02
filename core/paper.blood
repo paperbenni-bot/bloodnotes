@@ -1,0 +1,75 @@
+/// Pure paper-pattern geometry shared by the editor/preview canvas renderer and CPU thumbnail
+/// rasterizer. Every template's repeating lines/dots are defined once in page points.
+namespace bn
+
+/// One pattern primitive in page points. Axis-aligned lines are drawn as lines (or dots when
+/// `dot` is true); `color` is 0xRRGGBB.
+@derive(Copy, Show)
+pub struct PaperSeg {
+    pub x0: f32 = 0.0
+    pub y0: f32 = 0.0
+    pub x1: f32 = 0.0
+    pub y1: f32 = 0.0
+    pub width: f32 = 0.8
+    pub color: u32 = 0u32
+    pub dot: bool = false
+}
+
+const PAPER_RULED_COLOR: u32 = 0xD9DDE7u32
+const PAPER_GRID_COLOR: u32 = 0xDCE0EAu32
+const PAPER_DOTS_COLOR: u32 = 0xAEB5C4u32
+const PAPER_MUSIC_COLOR: u32 = 0xD5D9E2u32
+
+fn paper_line(mut out: Vec<PaperSeg>, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32) {
+    out.push(PaperSeg { x0, y0, x1, y1, width, color })
+}
+
+/// All pattern segments for `template` on a `pw x ph` page. `spacing` uses the effective
+/// spacing in points (0/invalid falls back to the template default).
+pub fn paper_pattern(template: u8, spacing: f32, pw: f32, ph: f32) -> Vec<PaperSeg> {
+    let out: Vec<PaperSeg> = []
+    let sp = template_effective_spacing(template, spacing)
+    if sp <= 0.0 || pw <= 1.0 || ph <= 1.0 { return move out }
+    if template == TEMPLATE_RULED {
+        let y: f32 = 92.0
+        while y < ph - 54.0 {
+            paper_line(mut out, 44.0, y, pw - 38.0, y, 0.8, PAPER_RULED_COLOR)
+            y += sp
+        }
+    } else if template == TEMPLATE_GRID {
+        let x: f32 = 36.0
+        while x < pw - 30.0 {
+            paper_line(mut out, x, 36.0, x, ph - 36.0, 0.7, PAPER_GRID_COLOR)
+            x += sp
+        }
+        let y: f32 = 36.0
+        while y < ph - 30.0 {
+            paper_line(mut out, 36.0, y, pw - 36.0, y, 0.7, PAPER_GRID_COLOR)
+            y += sp
+        }
+    } else if template == TEMPLATE_DOTS {
+        let y: f32 = 38.0
+        while y < ph - 30.0 {
+            let x: f32 = 38.0
+            while x < pw - 30.0 {
+                out.push(PaperSeg {
+                    x0: x, y0: y, x1: x + 0.001, y1: y,
+                    width: 2.2, color: PAPER_DOTS_COLOR, dot: true
+                })
+                x += sp
+            }
+            y += sp
+        }
+    } else if template == TEMPLATE_MUSIC {
+        let line_gap = std.num.clamp<f32>(sp / 9.0, 4.0, 14.0)
+        let top: f32 = 64.0
+        while top + line_gap * 4.0 < ph - 54.0 {
+            for li in 0..5u64 {
+                let y = top + line_gap * li.to_f32()
+                paper_line(mut out, 46.0, y, pw - 24.0, y, 0.8, PAPER_MUSIC_COLOR)
+            }
+            top += sp
+        }
+    }
+    move out
+}

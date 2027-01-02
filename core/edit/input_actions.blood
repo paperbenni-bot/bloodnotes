@@ -1,0 +1,222 @@
+/// Wheel, scrubber, zoom and cancel message handlers.
+namespace bn
+
+pub fn zoom_in_action(mut s: State) {
+    if s.input.gesture == Gesture.Idle {
+        gesture_zoom(mut s, 1.25)
+    }
+
+}
+
+pub fn zoom_out_action(mut s: State) {
+    if s.input.gesture == Gesture.Idle {
+        gesture_zoom(mut s, 0.8)
+    }
+
+}
+
+pub fn zoom_by_action(mut s: State, factor: f32) {
+    if s.input.gesture == Gesture.Idle && std.f32.is_finite(factor) && factor > 0.0 && factor != 1.0 {
+        gesture_zoom(mut s, std.num.clamp<f32>(factor, 0.25, 4.0))
+    }
+
+}
+
+pub fn zoom_reset_action(mut s: State) {
+    if s.input.gesture == Gesture.Idle {
+        stop_fling_for_touch(mut s)
+        let old_zoom = s.view.zoom
+        let old_x = s.view.pan_x
+        let old_y = s.view.pan_y
+        s.view.zoom = 1.0
+        if is_continuous_layout(s) {
+            let (px, py) = scroll_pan_for_page(s, s.page_ix, canvas_area_w(s), canvas_area_h(s))
+            s.view.pan_x = px
+            s.view.pan_y = py
+            clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+        } else {
+            s.view.pan_x = 0.0
+            s.view.pan_y = 0.0
+        }
+        if s.view.zoom != old_zoom || s.view.pan_x != old_x || s.view.pan_y != old_y {
+            note_zoom_activity(mut s)
+        }
+    }
+
+}
+
+pub fn editor_wheel_action(mut s: State, dx: f32, dy: f32) {
+    if s.screen == Screen.Editor && std.f32.is_finite(dx) && std.f32.is_finite(dy)
+        && (dx != 0.0 || dy != 0.0)
+        && (s.input.gesture == Gesture.Idle || s.input.gesture == Gesture.Pan)
+        && !s.input.fling_active {
+        // Two-finger touch gestures take over from a one-finger pan cleanly.
+        if s.input.gesture == Gesture.Pan {
+            s.input.gesture = Gesture.Idle
+            s.input.pan_gesture_active = false
+            s.input.pan_samples.clear()
+        }
+        if s.text.active { finish_text_edit(mut s, true) }
+        if is_continuous_layout(s) {
+            let old_x = s.view.pan_x
+            let old_y = s.view.pan_y
+            if s.view.page_layout == PageLayout.Horizontal {
+                s.view.pan_x -= dx + dy
+            } else {
+                s.view.pan_x -= dx
+                s.view.pan_y -= dy
+            }
+            clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+            if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
+            sync_active_page(mut s)
+        } else if s.view.zoom > 1.01 {
+            let old_x = s.view.pan_x
+            let old_y = s.view.pan_y
+            s.view.pan_x -= dx
+            s.view.pan_y -= dy
+            clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+            if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
+        } else {
+            s.input.wheel_accum_y += dy
+            let threshold = 60.0
+            if s.input.wheel_accum_y >= threshold {
+                s.input.wheel_accum_y = 0.0
+                if s.page_slot() is .Some((ni, _)) {
+                    if s.page_ix + 1u64 < s.doc.notebooks[ni].pages.len() {
+                        s.page_ix += 1u64
+                        reset_view(mut s)
+                        reset_history(mut s)
+                        note_zoom_activity(mut s)
+                    }
+                }
+            } else if s.input.wheel_accum_y <= -threshold {
+                s.input.wheel_accum_y = 0.0
+                if s.page_ix > 0u64 {
+                    s.page_ix -= 1u64
+                    reset_view(mut s)
+                    reset_history(mut s)
+                    note_zoom_activity(mut s)
+                }
+            }
+        }
+    }
+
+}
+
+pub fn scroll_drag_action(mut s: State, ratio: f32) {
+    if s.screen == Screen.Editor && is_continuous_layout(s) {
+        if s.text.active { finish_text_edit(mut s, true) }
+        stop_fling_for_touch(mut s)
+        s.input.zoom_gesture_active = false
+        s.input.pan_gesture_active = true
+        s.input.gesture = Gesture.Idle
+        s.input.scroll_drag_active = true
+        let old_x = s.view.pan_x
+        let old_y = s.view.pan_y
+        scroll_to_ratio(mut s, ratio)
+        // Keep the page indicator live while scrubbing (sync_active_page only resets
+        // per-page undo/selection when the active page actually changes).
+        sync_active_page(mut s)
+        if s.view.pan_x != old_x || s.view.pan_y != old_y { note_zoom_activity(mut s) }
+        s.side_hint_visible = true
+        s.side_hint_until_ns = std.perf.now_ns() + SIDE_HINT_SHOW_NS
+    }
+
+}
+
+pub fn scroll_drag_end_action(mut s: State) {
+    if s.input.scroll_drag_active {
+        s.input.scroll_drag_active = false
+        s.input.pan_gesture_active = false
+        s.input.zoom_gesture_active = false
+        clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+        sync_active_page(mut s)
+        s.side_hint_visible = true
+        s.side_hint_until_ns = std.perf.now_ns() + SIDE_HINT_SHOW_NS
+    }
+
+}
+
+pub fn cancel_action(mut s: State) {
+    s.input.pointer_down = false
+    s.input.press_finger_gesture = false
+    cancel_pending_tap(mut s)
+    if s.input.scroll_drag_active {
+        s.input.scroll_drag_active = false
+        s.input.pan_gesture_active = false
+        s.input.zoom_gesture_active = false
+        sync_active_page(mut s)
+    }
+    if s.input.gesture == Gesture.Draw {
+        s.input.current = Stroke {}
+        s.input.pending_valid = false
+        s.input.pending_page = Page {}
+    } else if s.input.gesture == Gesture.Shape {
+        s.input.current = Stroke {}
+        s.input.pending_valid = false
+        s.input.pending_page = Page {}
+    } else if s.input.gesture == Gesture.Select {
+        s.input.select_path.clear()
+    } else if s.input.gesture == Gesture.MoveSelection {
+        finish_selection_transform(mut s, false)
+    } else if s.input.gesture == Gesture.Erase {
+        s.input.erase_targets.clear()
+        if s.input.pending_valid {
+            s.input.pending_valid = false
+            s.input.pending_page = Page {}
+        }
+    } else if s.input.gesture == Gesture.Pan {
+        stop_fling_for_touch(mut s)
+        s.input.pan_gesture_active = false
+        sync_active_page(mut s)
+    }
+    s.input.gesture = Gesture.Idle
+
+}
+
+pub fn scroll_tick_action(mut s: State, area: ScrollArea, mut cmds: ui.Cmds<Msg>) {
+    match area {
+        .PageManager => {
+            s.page_mgr.scroll.fling_tick_pending = false
+            let _ = page_scroll_tick(mut s, 0u64)
+        }
+        .EditorSearch => {
+            s.search.editor_scroll.fling_tick_pending = false
+            if s.screen == Screen.Editor && s.search.open {
+                let max = editor_search_scroll_max(s)
+                let _ = scroll_tick(mut s.search.editor_scroll, 0u64, max)
+            } else {
+                scroll_cancel(mut s.search.editor_scroll)
+            }
+        }
+        .HomeSearch => {
+            s.search.home_scroll.fling_tick_pending = false
+            if s.screen == Screen.Home {
+                let max = home_search_scroll_max(s)
+                let _ = scroll_tick(mut s.search.home_scroll, 0u64, max)
+            } else {
+                scroll_cancel(mut s.search.home_scroll)
+            }
+        }
+        .Toolbar => {
+            s.toolbar_scroll.fling_tick_pending = false
+            if s.screen == Screen.Editor && !s.chrome_hidden {
+                let max = toolbar_scroll_max(s)
+                let _ = scroll_tick(mut s.toolbar_scroll, 0u64, max)
+            } else {
+                scroll_cancel(mut s.toolbar_scroll)
+            }
+        }
+        .Options => {
+            s.options_scroll.fling_tick_pending = false
+            if s.screen == Screen.Editor && !s.chrome_hidden {
+                let max = options_scroll_max(s)
+                let _ = scroll_tick(mut s.options_scroll, 0u64, max)
+            } else {
+                scroll_cancel(mut s.options_scroll)
+            }
+        }
+    }
+    schedule_scroll_tick(mut s, area, mut cmds)
+
+}

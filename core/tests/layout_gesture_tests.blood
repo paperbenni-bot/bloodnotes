@@ -1,0 +1,605 @@
+/// Layouts, gestures, toolbars, PDF views and scrubbers.
+namespace bn
+
+test "continuous vertical and horizontal layouts place, clamp and scroll pages" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    assert s.view.page_layout == PageLayout.Vertical && !s.view.page_layout_auto
+    assert is_continuous_layout(s)
+    scroll_to_page(mut s, 0u64)
+    let top = editor_chrome_top(s)
+    let g0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
+    let g1 = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    assert std.f32.abs(g0.y - (top + PAGE_MARGIN)) < 0.01
+    assert g1.y > g0.y + g0.h
+    assert std.f32.abs(g1.x - g0.x) < 0.01
+    // Scrolling down is clamped to the last page bottom; zoom survives navigation.
+    s.view.zoom = 2.0
+    clamp_pan(mut s, 411.0, canvas_area_h(s))
+    gesture_pan_at(mut s, 0.0, -100000.0)
+    let gl = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    assert gl.y + gl.h <= top + canvas_area_h(s) - PAGE_MARGIN + 0.5
+    fire(mut s, Msg.PrevPage)
+    assert s.page_ix == 0u64 && s.view.zoom == 2.0
+    // Horizontal: pages advance left to right and Prev/Next scroll along x.
+    fire(mut s, Msg.SetLayout(PageLayout.Horizontal))
+    let h0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
+    let h1 = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    assert std.f32.abs(h0.x - PAGE_MARGIN) < 0.01
+    assert h1.x > h0.x + h0.w && std.f32.abs(h1.y - h0.y) < 0.01
+    fire(mut s, Msg.NextPage)
+    assert s.page_ix == 1u64 && s.view.zoom == 2.0
+    // Cycling returns to single-page layout and centers again.
+    fire(mut s, Msg.SetLayout(PageLayout.Single))
+    assert !is_continuous_layout(s) && s.view.pan_x == 0.0 && s.view.pan_y == 0.0
+    let gs = editor_page_geom(s, 411.0, 860.0)
+    assert gs.w > 0.0 && std.f32.abs(gs.x - (411.0 - gs.w) * 0.5) < 0.01
+}
+
+test "PDF notebooks open as a continuous vertical stack by default" {
+    let s = State.new()
+    let id = add_pdf_notebook(mut s.doc, "paper.pdf", 3u32, 612.0, 792.0, false, 100u64)
+    open_notebook(mut s, id)
+    assert s.view.page_layout == PageLayout.Vertical && s.view.page_layout_auto
+    // An explicit choice disables the automatic PDF default for later notebooks.
+    fire(mut s, Msg.SetLayout(PageLayout.Horizontal))
+    assert s.view.page_layout == PageLayout.Horizontal && !s.view.page_layout_auto
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    open_notebook(mut s, id)
+    assert s.view.page_layout == PageLayout.Vertical
+}
+
+test "continuous scroll settles on the page nearest the viewport centre and PressAt draws there" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    // Scroll so page 2 sits around the viewport centre, then release a pan gesture.
+    let g0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
+    let stride = g0.h + PAGE_GAP * g0.scale
+    s.view.pan_y = -stride * 0.65
+    s.input.pan_gesture_active = true
+    s.input.gesture = Gesture.Pan
+    fire(mut s, Msg.Release)
+    assert s.page_ix == 1u64
+    // Drawing on a visible non-active page via PressAt targets that page directly.
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 0u64)
+    let before0 = page_of(s).strokes.len()
+    let p1 = s.doc.notebooks[0].pages[1]
+    assert p1.strokes.len() == 0u64
+    fire(mut s, Msg.PressAt { page: 1u64, mode: Gesture.Draw, x: 100.0, y: 100.0, p: 0.5 })
+    fire(mut s, Msg.Move { x: 160.0, y: 140.0, p: 0.7 })
+    fire(mut s, Msg.Release)
+    assert s.page_ix == 1u64
+    let after1 = s.doc.notebooks[0].pages[1]
+    assert after1.strokes.len() == 1u64
+    assert s.doc.notebooks[0].pages[0u64].strokes.len() == before0
+}
+
+test "selection drag moves objects to an adjacent vertical page with two-page undo" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 1u64)
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 250.0, 300.0, 300.0, 320.0)
+    scroll_to_page(mut s, 0u64)
+    reset_history(mut s)
+    assert s.page_ix == 0u64
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 100.0, 180.0, 120.0)
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 120.0, y: 150.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Move me"))
+    fire(mut s, Msg.CommitText)
+    let p0_before = s.doc.notebooks[0].pages[0].clone()
+    assert p0_before.strokes.len() == 1u64 && p0_before.texts.len() == 1u64
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 60.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 450.0, y: 260.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let (_, ph) = s.page_size()
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let src_upper = ph - b.y1
+    let next_lower = ph + PAGE_GAP - b.y0
+    assert next_lower > src_upper + 10.0
+    let u_before = s.history.undo.len()
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.sel_action == .Move && s.input.sel_target_page == 0u64
+    // Past the source bottom but before the whole selection fits on page 2: stays clamped.
+    fire(mut s, Msg.Move { x: cx, y: cy + src_upper + 8.0, p: 0.55, t_ns: 4_100_000u64 })
+    assert s.input.sel_target_page == 0u64
+    assert std.f32.abs(s.input.sel_dy - src_upper) < 0.01
+    // As soon as the entire bbox fits on page 2, the preview switches there and follows the
+    // pointer in the new page's coordinates.
+    let raw = next_lower + 25.0
+    fire(mut s, Msg.Move { x: cx + 7.0, y: cy + raw, p: 0.55, t_ns: 4_200_000u64 })
+    assert s.input.sel_target_page == 1u64
+    assert std.f32.abs(s.input.sel_dy - raw) < 0.01 && std.f32.abs(s.input.sel_dx - 7.0) < 0.01
+    let lb = selection_live_bbox(s) ?? return
+    let oy = ph + PAGE_GAP
+    assert lb.y0 - oy >= -0.01 && lb.y1 - oy <= ph + 0.01
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_300_000u64 })
+    assert s.input.gesture == Gesture.Idle && s.page_ix == 1u64
+    let p0 = s.doc.notebooks[0].pages[0]
+    let p1 = s.doc.notebooks[0].pages[1]
+    assert p0.strokes.len() == 0u64 && p0.texts.len() == 0u64
+    assert p1.strokes.len() == 2u64 && p1.texts.len() == 1u64
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    assert s.input.selection[0] == 1u64 && s.input.text_selection[0] == 0u64
+    let moved_tb = p1.texts[0]
+    assert moved_tb.text == "Move me"
+    assert std.f32.abs(moved_tb.x - (p0_before.texts[0].x + 7.0)) < 0.05
+    assert std.f32.abs(moved_tb.y - (p0_before.texts[0].y + raw - oy)) < 0.05
+    let moved_pt = p1.strokes[1].points[0]
+    assert std.f32.abs(moved_pt.x - (p0_before.strokes[0].points[0].x + 7.0)) < 0.05
+    assert std.f32.abs(moved_pt.y - (p0_before.strokes[0].points[0].y + raw - oy)) < 0.05
+    assert s.history.undo.len() == u_before + 1u64
+    // Undo restores both pages and returns to the source; redo returns to the destination.
+    fire(mut s, Msg.Undo)
+    assert s.page_ix == 0u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 1u64 && s.doc.notebooks[0].pages[0].texts.len() == 1u64
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 1u64 && s.doc.notebooks[0].pages[1].texts.len() == 0u64
+    fire(mut s, Msg.Redo)
+    assert s.page_ix == 1u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 0u64 && s.doc.notebooks[0].pages[0].texts.len() == 0u64
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 2u64 && s.doc.notebooks[0].pages[1].texts.len() == 1u64
+}
+
+test "selection drag moves objects left to right in horizontal continuous layout" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Horizontal))
+    scroll_to_page(mut s, 0u64)
+    assert s.page_ix == 0u64
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 100.0, 160.0, 110.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 60.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: 220.0, y: 180.0, p: 0.55, t_ns: 1_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    assert s.input.selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let (pw, _) = s.page_size()
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let ox = pw + PAGE_GAP
+    let raw_dx = ox - b.x0 + 30.0
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 3_000_000u64 })
+    assert s.input.sel_action == .Move
+    fire(mut s, Msg.Move { x: cx + raw_dx, y: cy + 5.0, p: 0.55, t_ns: 3_100_000u64 })
+    assert s.input.sel_target_page == 1u64
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_200_000u64 })
+    assert s.page_ix == 1u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 0u64
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 1u64
+    fire(mut s, Msg.Undo)
+    assert s.page_ix == 0u64 && s.doc.notebooks[0].pages[0].strokes.len() == 1u64
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 0u64
+}
+
+test "cross-page selection move never targets an unloaded lazy page" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 0u64)
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 100.0, 160.0, 110.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 60.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: 220.0, y: 180.0, p: 0.55, t_ns: 1_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    let b = selection_bbox(s) ?? return
+    let (_, ph) = s.page_size()
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    s.doc.notebooks[0].pages[1].loaded = false
+    s.doc.notebooks[0].pages[1].strokes.clear()
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 3_000_000u64 })
+    fire(mut s, Msg.Move { x: cx, y: cy + ph + PAGE_GAP - b.y0 + 20.0, p: 0.55, t_ns: 3_100_000u64 })
+    assert s.input.sel_target_page == 0u64
+    assert std.f32.abs(s.input.sel_dy - (ph - b.y1)) < 0.01
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_200_000u64 })
+    assert s.page_ix == 0u64 && !s.doc.notebooks[0].pages[1].loaded
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 0u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 1u64
+}
+
+test "page content revisions advance on edits and undo/redo for preview caches" {
+    let s = new_editor()
+    let r0 = s.doc.notebooks[0].pages[0u64].rev
+    draw_line(mut s, 50.0, 50.0, 120.0, 90.0)
+    let r1 = s.doc.notebooks[0].pages[0u64].rev
+    assert r1 != r0
+    fire(mut s, Msg.Undo)
+    let r2 = s.doc.notebooks[0].pages[0u64].rev
+    assert r2 != r1
+    fire(mut s, Msg.Redo)
+    let r3 = s.doc.notebooks[0].pages[0u64].rev
+    assert r3 != r2
+}
+
+test "zoom pill shows after scroll/zoom activity and hides at its deadline" {
+    let s = new_editor()
+    assert !s.zoom_hint_visible
+    fire(mut s, Msg.ZoomIn)
+    assert s.zoom_hint_visible && s.zoom_hint_until_ns > 0u64
+    assert !update_zoom_hint(mut s, s.zoom_hint_until_ns - 1u64)
+    assert s.zoom_hint_visible
+    assert update_zoom_hint(mut s, s.zoom_hint_until_ns)
+    assert !s.zoom_hint_visible
+    // Pinch zoom and side-scroll drag also trigger it; hiding chrome suppresses it.
+    gesture_zoom(mut s, 1.25)
+    assert s.zoom_hint_visible
+    toggle_chrome(mut s)
+    assert s.chrome_hidden && !s.zoom_hint_visible
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden && !s.zoom_hint_visible
+    fire(mut s, Msg.ZoomReset)
+    assert s.zoom_hint_visible
+}
+
+test "finger drags pan while taps toggle chrome; two-finger pans still work" {
+    let s = new_editor()
+    set_pointer_sample(mut s, 0.5, PointerKind.Finger)
+    // A still finger tap waits briefly (for a possible double tap) before toggling chrome.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 320.0, p: 0.55, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_100_000_000u64 })
+    assert !s.chrome_hidden && s.input.tap_pending && !s.input.fling_active
+    assert s.input.gesture == Gesture.Idle
+    let tap1 = s.input.tap_seq
+    fire(mut s, Msg.CanvasTapTick { seq: tap1 })
+    assert s.chrome_hidden && !s.input.tap_pending
+    assert !s.zoom_hint_visible && !s.input.fling_active
+    // Tapping again shows the UI after the confirm delay.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 320.0, p: 0.55, t_ns: 1_200_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_280_000_000u64 })
+    assert s.chrome_hidden && s.input.tap_pending
+    let tap2 = s.input.tap_seq
+    fire(mut s, Msg.CanvasTapTick { seq: tap2 })
+    assert !s.chrome_hidden
+    // Moving past the tap slop pans normally instead of toggling.
+    s.view.zoom = 2.0
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 320.0, p: 0.55, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.Move { x: 180.0, y: 300.0, p: 0.55, t_ns: 2_020_000_000u64 })
+    assert !s.input.tap_pending
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_020_000_000u64 })
+    assert !s.chrome_hidden && s.input.gesture_moved
+    // Two-finger pan works independently of the active tool.
+    let s2 = new_editor()
+    set_pointer_sample(mut s2, 0.5, PointerKind.Finger)
+    fire(mut s2, Msg.SetTool(TOOL_PEN))
+    gesture_pan_at(mut s2, -20.0, -30.0, 5_020_000_000u64)
+    assert s2.input.pan_gesture_active
+    assert page_of(s2).strokes.len() == 0u64
+}
+
+test "pointer kinds, finger/stylus draw-scroll modes and tooltips stay independent" {
+    let s = new_editor()
+    assert !s.finger_draw && s.stylus_draw && !s.input.stylus_seen
+    assert s.tool == TOOL_PEN && s.hold_tip == TIP_NONE
+    assert pointer_kind_from_android(1u32) == PointerKind.Finger
+    assert pointer_kind_from_android(2u32) == PointerKind.Stylus
+    assert pointer_kind_from_android(3u32) == PointerKind.Unknown
+    assert pointer_kind_from_android(4u32) == PointerKind.Eraser
+    // Mouse/unknown input never pans implicitly; fingers scroll by default; styluses draw.
+    set_pointer_sample(mut s, 0.5, PointerKind.Unknown)
+    assert !s.input.stylus_seen && !pointer_scrolls(s)
+    set_pointer_sample(mut s, 0.5, PointerKind.Finger)
+    assert !s.input.stylus_seen && pointer_scrolls(s)
+    // The text tool still lets a scrolling finger place/edit text.
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    assert !pointer_scrolls(s)
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    assert pointer_scrolls(s)
+    // Finger toggle: default scrolls -> draws -> scrolls; stylus stays draw and unseen.
+    fire(mut s, Msg.ToggleFingerMode)
+    assert s.finger_draw && !s.input.stylus_seen
+    assert !pointer_scrolls(s)
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    assert s.finger_draw && s.tool == TOOL_ERASER && !pointer_scrolls(s)
+    // Stylus mode cannot be toggled until a real stylus has been detected.
+    fire(mut s, Msg.ToggleStylusMode)
+    assert s.stylus_draw && !s.input.stylus_seen
+    set_pointer_sample(mut s, 0.8, PointerKind.Stylus)
+    assert s.input.stylus_seen && s.stylus_draw && !pointer_scrolls(s)
+    assert s.finger_draw && s.tool == TOOL_ERASER
+    // Separate stylus toggle pans with pen/eraser tip without changing the finger mode.
+    fire(mut s, Msg.ToggleStylusMode)
+    assert !s.stylus_draw && pointer_scrolls(s)
+    set_pointer_sample(mut s, 0.8, PointerKind.Eraser)
+    assert pointer_scrolls(s)
+    fire(mut s, Msg.ToggleStylusMode)
+    assert s.stylus_draw && !pointer_scrolls(s)
+    fire(mut s, Msg.ToggleFingerMode)
+    assert !s.finger_draw
+    set_pointer_sample(mut s, 0.5, PointerKind.Finger)
+    assert pointer_scrolls(s)
+    // Choosing another tool keeps both pointer modes; moving a stylus near a new state reveals
+    // its toggle, and an eraser tip counts as stylus detection.
+    let s2 = new_editor()
+    set_pointer_sample(mut s2, 0.7, PointerKind.Eraser)
+    assert s2.input.stylus_seen && s2.stylus_draw && !pointer_scrolls(s2)
+    fire(mut s2, Msg.SetTool(TOOL_LASSO))
+    assert s2.stylus_draw && s2.tool == TOOL_LASSO
+    // Press-and-hold tooltip anchors to the pressed toggle, any action clears it, and hiding
+    // chrome suppresses it just like the other toolbar buttons.
+    let s3 = new_editor()
+    fire(mut s3, Msg.HoldTipStart { tip: TIP_FINGER_MODE, x: 300.0, y: 790.0, w: 36.0, h: 36.0 })
+    assert s3.hold_tip == TIP_FINGER_MODE && s3.hold_tip_x == 300.0 && s3.hold_tip_w == 36.0
+    fire(mut s3, Msg.ToggleFingerMode)
+    assert s3.hold_tip == TIP_NONE && s3.finger_draw && s3.tool == TOOL_PEN
+    fire(mut s3, Msg.ToggleFingerMode)
+    assert !s3.finger_draw && s3.tool == TOOL_PEN
+    set_pointer_sample(mut s3, 0.7, PointerKind.Stylus)
+    fire(mut s3, Msg.HoldTipStart { tip: TIP_STYLUS_MODE, x: 370.0, y: 790.0, w: 36.0, h: 36.0 })
+    assert s3.hold_tip == TIP_STYLUS_MODE
+    fire(mut s3, Msg.HoldTipCancel)
+    assert s3.hold_tip == TIP_NONE && s3.stylus_draw
+    fire(mut s3, Msg.HoldTipStart { tip: TIP_FINGER_MODE, x: 300.0, y: 790.0, w: 36.0, h: 36.0 })
+    toggle_chrome(mut s3)
+    assert s3.chrome_hidden && s3.hold_tip == TIP_NONE
+    fire(mut s3, Msg.HoldTipStart { tip: TIP_FINGER_MODE, x: 300.0, y: 790.0, w: 36.0, h: 36.0 })
+    assert s3.hold_tip == TIP_NONE
+    toggle_chrome(mut s3)
+    // Reusable on any tool button: selection delete shows its own tip and any action clears it.
+    fire(mut s3, Msg.HoldTipStart { tip: TIP_DELETE_SELECTION, x: 250.0, y: 800.0, w: 26.0, h: 26.0 })
+    assert s3.hold_tip == TIP_DELETE_SELECTION
+    fire(mut s3, Msg.DeleteSelection)
+    assert s3.hold_tip == TIP_NONE
+    fire(mut s3, Msg.HoldTipStart { tip: TIP_PEN, x: 100.0, y: 800.0, w: 36.0, h: 36.0 })
+    fire(mut s3, Msg.SetTool(TOOL_HIGHLIGHT))
+    assert s3.hold_tip == TIP_NONE && s3.tool == TOOL_HIGHLIGHT
+}
+
+test "bottom toolbar scrolls horizontally and reveals the stylus toggle only after detection" {
+    let s = new_editor()
+    assert s.view.width == 411.0
+    assert !s.input.stylus_seen
+    assert toolbar_content_w(s) == 358.0 && toolbar_view_w(s) == 358.0
+    assert toolbar_scroll_max(s) == 0.0 && toolbar_scroll_offset(s) == 0.0
+    // Narrow phone: the pill fills the available width and the row scrolls by wheel/wheel-like
+    // deltas, clamped at both ends.
+    s.view.width = 320.0
+    assert toolbar_view_w(s) == 300.0
+    assert toolbar_scroll_max(s) == 58.0
+    assert std.f32.abs(toolbar_view_left(s) - 10.0) < 0.001
+    fire(mut s, Msg.ScrollBy { area: .Toolbar, dy: 20.0, t_ns: 1_000_000_000u64 })
+    assert s.toolbar_scroll.offset == 20.0
+    fire(mut s, Msg.ScrollBy { area: .Toolbar, dy: 1000.0, t_ns: 1_010_000_000u64 })
+    assert s.toolbar_scroll.offset == 58.0
+    fire(mut s, Msg.ScrollBy { area: .Toolbar, dy: -1000.0, t_ns: 1_020_000_000u64 })
+    assert s.toolbar_scroll.offset == 0.0
+    // Drag scrolling: horizontal movement past the slop scrolls and clears the tooltip; a
+    // vertical-only drag does not scroll or activate a button.
+    s.view.reduce_motion = true
+    fire(mut s, Msg.BarDragStart { area: .Toolbar, tip: TIP_FINGER_MODE, x: 200.0, y: 790.0, w: 36.0, h: 36.0 })
+    assert s.hold_tip == TIP_FINGER_MODE && s.input.bar_drag_active
+    fire(mut s, Msg.BarDrag { dx: 3.0, dy: 25.0 })
+    assert !s.input.bar_drag_moved && s.toolbar_scroll.offset == 0.0
+    fire(mut s, Msg.BarDrag { dx: -20.0, dy: 0.0 })
+    assert s.input.bar_drag_moved && s.hold_tip == TIP_NONE
+    assert s.toolbar_scroll.offset == 20.0
+    fire(mut s, Msg.BarDrag { dx: -500.0, dy: 0.0 })
+    assert s.toolbar_scroll.offset == 58.0
+    fire(mut s, Msg.BarDragEnd)
+    assert !s.input.bar_drag_active && !s.input.bar_drag_moved
+    assert s.toolbar_scroll.offset == 58.0
+    // A drag started then cancelled leaves the offset but clears drag state.
+    fire(mut s, Msg.BarDragStart { area: .Toolbar, tip: TIP_NONE, x: 100.0, y: 790.0, w: 36.0, h: 36.0 })
+    fire(mut s, Msg.BarDrag { dx: -10.0, dy: 0.0 })
+    assert s.toolbar_scroll.offset == 58.0
+    fire(mut s, Msg.BarDragCancel)
+    assert !s.input.bar_drag_active && s.toolbar_scroll.offset == 58.0
+    // On a phone width without stylus only the finger toggle fits in the scrolled row; once
+    // a stylus is detected the content widens by one 36 pt button + 1 pt gap and can scroll
+    // far enough to bring the stylus toggle fully into the viewport.
+    s.view.width = 340.0
+    s.toolbar_scroll.offset = 0.0
+    assert toolbar_content_w(s) == 358.0 && toolbar_scroll_max(s) == 38.0
+    set_pointer_sample(mut s, 0.8, PointerKind.Stylus)
+    assert s.input.stylus_seen && toolbar_content_w(s) == 395.0
+    assert toolbar_scroll_max(s) == 75.0
+    s.toolbar_scroll.offset = 75.0
+    let sc = toolbar_item_center_x(s, TOOLBAR_X_STYLUS)
+    let left = toolbar_view_left(s)
+    assert sc - 18.0 >= left - 0.01 && sc + 18.0 <= left + toolbar_view_w(s) + 0.01
+    // Sanity check the finger toggle stays inside the scrolled viewport too.
+    let fc = toolbar_item_center_x(s, TOOLBAR_X_FINGER)
+    assert fc - 18.0 >= left - 0.01 && fc + 18.0 <= left + toolbar_view_w(s) + 0.01
+}
+
+test "options pill scrolls horizontally on narrow screens with tool-specific content widths" {
+    let s = new_editor()
+    // Pen/highlighter/eraser/text/select/shape widths are exact mirrors of the UI row.
+    assert options_content_w(s) == 286.0
+    fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
+    assert options_content_w(s) == 228.0
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    assert options_content_w(s) == 139.0
+    fire(mut s, Msg.SetTool(TOOL_LINE))
+    assert options_content_w(s) == 392.0
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    assert options_content_w(s) == 597.0
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    assert options_content_w(s) == 274.0
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    assert options_content_w(s) == 271.0
+    s.text.active = true
+    assert options_content_w(s) == 336.0
+    s.text.active = false
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    // On a 320-wide phone the dual-palette shape options exceed the 300 pt viewport and
+    // scroll; the toolbar pill stays independent.
+    s.view.width = 320.0
+    assert options_available_w(s) == 300.0 && options_view_w(s) == 300.0
+    assert options_scroll_max(s) == 297.0
+    fire(mut s, Msg.ScrollBy { area: .Options, dy: 100.0, t_ns: 2_000_000_000u64 })
+    assert s.options_scroll.offset == 100.0 && s.toolbar_scroll.offset == 0.0
+    fire(mut s, Msg.ScrollBy { area: .Options, dy: 9000.0, t_ns: 2_010_000_000u64 })
+    assert s.options_scroll.offset == 297.0
+    s.view.reduce_motion = true
+    fire(mut s, Msg.BarDragStart { area: .Options, tip: TIP_RECT, x: 100.0, y: 800.0, w: 26.0, h: 26.0 })
+    assert s.hold_tip == TIP_RECT && s.input.bar_drag_area == .Options
+    fire(mut s, Msg.BarDrag { dx: 40.0, dy: 0.0 })
+    assert s.input.bar_drag_moved && s.hold_tip == TIP_NONE
+    assert s.options_scroll.offset == 257.0
+    fire(mut s, Msg.BarDragEnd)
+    assert s.options_scroll.offset == 257.0 && !s.input.bar_drag_active
+    // Tool switch clamps the visible offset without disturbing the stored state.
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    assert options_scroll_max(s) == 0.0 && options_scroll_offset(s) == 0.0
+    // Fill palette editing uses the same selected-swatch picker flow.
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    fire(mut s, Msg.PaletteTap { kind: .Fill, ix: 1u64 })
+    assert s.fill_color == FILL_PALETTE[1] && s.overlay == Overlay.Closed
+    fire(mut s, Msg.PaletteTap { kind: .Fill, ix: 1u64 })
+    assert s.overlay == Overlay.ColorPicker && s.color_picker.kind == .Fill
+    let (fh, fs, fv) = rgb_to_hsv(0xEEAA22u32)
+    fire(mut s, Msg.ColorPickerHue { hue: fh })
+    fire(mut s, Msg.ColorPickerSv { sat: fs, val: fv })
+    fire(mut s, Msg.ColorPickerConfirm)
+    assert palette_slot_color(s, .Fill, 1u64) == 0xEEAA22u32
+    assert s.fill_color == 0xEEAA22u32 && s.fill_color_ix == 1u64
+    fire(mut s, Msg.SelectFillNone)
+    assert s.fill_color == FILL_NONE
+}
+
+test "desktop wheel scrolls continuous pages and turns single pages at fit zoom" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.PrevPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    let y0 = s.view.pan_y
+    fire(mut s, Msg.EditorWheel { dy: 120.0 })
+    assert s.view.pan_y < y0
+    // Single-page fit zoom: a wheel notch turns to the next/previous page.
+    fire(mut s, Msg.SetLayout(PageLayout.Single))
+    fire(mut s, Msg.EditorWheel { dy: 120.0 })
+    assert s.page_ix == 1u64
+    fire(mut s, Msg.EditorWheel { dy: -120.0 })
+    assert s.page_ix == 0u64
+    // Accumulated precise trackpad deltas below one notch do not flip pages early.
+    fire(mut s, Msg.EditorWheel { dy: 20.0 })
+    assert s.page_ix == 0u64
+    fire(mut s, Msg.EditorWheel { dy: 50.0 })
+    assert s.page_ix == 1u64
+    // Horizontal two-finger deltas pan both axes when zoomed in.
+    fire(mut s, Msg.SetLayout(PageLayout.Single))
+    fire(mut s, Msg.ZoomBy { factor: 2.0 })
+    assert std.f32.abs(s.view.zoom - 2.0) < 0.001
+    fire(mut s, Msg.EditorWheel { dx: 40.0, dy: 25.0 })
+    assert s.view.pan_x < 0.0 && s.view.pan_y < 0.0
+    // A synthetic two-finger wheel event also cancels an active one-finger pan.
+    fire(mut s, Msg.ZoomReset)
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 300.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.EditorWheel { dx: 0.1, dy: 0.0 })
+    assert s.input.gesture == Gesture.Idle && !s.input.pan_gesture_active
+}
+
+test "PDF viewport texture is crisp only for its exact notebook, page and camera" {
+    let s = new_editor()
+    let id = s.doc.notebooks[0].id
+    s.view.zoom = 1.5
+    s.view.pan_x = -20.0
+    s.view.pan_y = 35.0
+    s.view.display_scale = 2.0
+    s.pdf.sig = pdf_camera_now(s, id, 0u64)
+    assert s.pdf_view_current(id, 0u64)
+    assert !s.pdf_view_current(id, 1u64)
+    assert !s.pdf_view_current(id + 1u64, 0u64)
+    s.pdf.sig.pan_x = 0.0
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig.pan_x = s.view.pan_x
+    s.pdf.sig.zoom = 1.0
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig.zoom = s.view.zoom
+    s.pdf.sig.dpr = 1.0
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig.dpr = 2.0
+    s.pdf.sig.layout = PageLayout.Vertical
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig.layout = s.view.page_layout
+    s.pdf.sig.epoch = s.pdf.page_epoch
+    assert s.pdf_view_current(id, 0u64)
+    s.pdf.page_epoch += 1u64
+    assert !s.pdf_view_current(id, 0u64)
+    // In a width-limited viewport, hiding chrome keeps the exact page geometry, so the cached
+    // PDF camera stays valid; height-limited chrome/inset changes invalidate it as usual.
+    s.pdf.sig = pdf_camera_now(s, id, 0u64)
+    assert s.pdf_view_current(id, 0u64)
+    toggle_chrome(mut s)
+    assert s.pdf_view_current(id, 0u64)
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden
+    s.view.width = 800.0
+    s.view.height = 1280.0
+    set_safe_insets(mut s, 32.0, 16.0)
+    s.pdf.sig = pdf_camera_now(s, id, 0u64)
+    assert s.pdf_view_current(id, 0u64)
+    toggle_chrome(mut s)
+    assert !s.pdf_view_current(id, 0u64)
+    s.pdf.sig = pdf_camera_now(s, id, 0u64)
+    assert s.pdf_view_current(id, 0u64)
+    // Hidden chrome ignores safe insets entirely; showing it again reflects the new inset.
+    set_safe_insets(mut s, 0.0, 300.0)
+    assert s.pdf_view_current(id, 0u64)
+    toggle_chrome(mut s)
+    assert !s.pdf_view_current(id, 0u64)
+    // The PDF camera geometry is exactly the geometry used for ink/text.
+    let expected = editor_page_geom(s, s.view.width, s.view.height)
+    let cam = pdf_camera_now(s, id, 0u64)
+    assert cam.gx == expected.x && cam.gy == expected.y && cam.gscale == expected.scale
+}
+
+test "side scroll pill scrubs absolute page position and settles the active page" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 0u64)
+    assert scroll_progress(s) == 0.0
+    assert scroll_visible_fraction(s) > 0.12 && scroll_visible_fraction(s) < 1.0
+    fire(mut s, Msg.ScrollDrag { ratio: 1.0 })
+    assert scroll_progress(s) == 1.0
+    assert s.input.pan_gesture_active && s.zoom_hint_visible
+    fire(mut s, Msg.ScrollDragEnd)
+    assert !s.input.pan_gesture_active
+    assert s.page_ix == 1u64
+    fire(mut s, Msg.ScrollDrag { ratio: 0.0 })
+    assert scroll_progress(s) == 0.0
+    fire(mut s, Msg.ScrollDragEnd)
+    assert s.page_ix == 0u64
+    // Horizontal layouts use the same top/left=first, bottom/right=last mapping.
+    fire(mut s, Msg.SetLayout(PageLayout.Horizontal))
+    fire(mut s, Msg.ScrollDrag { ratio: 1.0 })
+    assert scroll_progress(s) == 1.0
+    fire(mut s, Msg.ScrollDragEnd)
+    assert s.page_ix == 1u64
+}
+
+test "side scrubber shows transiently on continuous activity and stays while dragged" {
+    let s = new_editor()
+    assert !s.side_hint_visible
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    assert s.side_hint_visible
+    assert !update_side_hint(mut s, s.side_hint_until_ns - 1u64)
+    assert update_side_hint(mut s, s.side_hint_until_ns)
+    assert !s.side_hint_visible
+    fire(mut s, Msg.ScrollDrag { ratio: 0.5 })
+    assert s.side_hint_visible && s.input.scroll_drag_active
+    assert !update_side_hint(mut s, s.side_hint_until_ns + 1u64)
+    fire(mut s, Msg.ScrollDragEnd)
+    assert s.side_hint_visible && !s.input.scroll_drag_active
+    assert update_side_hint(mut s, s.side_hint_until_ns + 1u64)
+    assert !s.side_hint_visible
+    toggle_chrome(mut s)
+    assert s.chrome_hidden && !s.side_hint_visible
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden && s.side_hint_visible
+}
+

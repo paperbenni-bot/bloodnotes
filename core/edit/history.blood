@@ -1,0 +1,109 @@
+/// Undo/redo page snapshots, history stack helpers and pending-gesture commits.
+namespace bn
+
+fn snapshot_page(mut s: State) {
+    let .Some((ni, pi)) = s.page_slot() else {
+        s.input.pending_valid = false
+        return
+    }
+    s.input.pending_page = s.doc.notebooks[ni].pages[pi].clone()
+    s.input.pending_valid = true
+}
+
+/// Pushes the pre-gesture page snapshot onto the undo stack once a gesture really edits.
+fn commit_pending(mut s: State) {
+    if !s.input.pending_valid { return }
+    s.input.pending_valid = false
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let entry = HistoryEntry {
+        page_ix: pi
+        page: s.input.pending_page.clone()
+        before_ix: pi
+        after_ix: pi
+    }
+    s.history.undo.push(move entry)
+    if s.history.undo.len() > 40u64 { s.history.undo = s.history.undo.slice(1u64, s.history.undo.len()) }
+    s.history.redo.clear()
+    s.input.pending_page = Page {}
+    s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+    mark_dirty(mut s)
+}
+
+pub fn reset_history(mut s: State) {
+    clear_text_edit(mut s)
+    s.content_rev += 1u64
+    note_ink_structural(mut s)
+    s.history.undo.clear()
+    s.history.redo.clear()
+    s.input.pending_valid = false
+    s.input.pending_page = Page {}
+    s.input.current = Stroke {}
+    s.input.gesture = Gesture.Idle
+    s.input.erase_targets.clear()
+    s.input.wheel_accum_y = 0.0
+    clear_selection(mut s)
+}
+
+fn undo_redo_ready(s: State) -> bool {
+    s.input.gesture == Gesture.Idle
+}
+
+/// Applies one history snapshot and pushes its inverse onto the opposite stack.
+fn apply_history_step(mut s: State, ni: u64, pi: u64, entry: HistoryEntry, to_undo: bool) {
+    let pages_n = s.doc.notebooks[ni].pages.len()
+    if entry.page_ix >= pages_n { return }
+    let reverse = HistoryEntry {
+        page_ix: entry.page_ix
+        page: s.doc.notebooks[ni].pages[entry.page_ix].clone()
+        other_ix: entry.other_ix
+        before_ix: entry.before_ix
+        after_ix: entry.after_ix
+    }
+    let touched_other = entry.other_ix != HISTORY_NO_PAGE && entry.other_ix < pages_n
+    if touched_other {
+        reverse.other = s.doc.notebooks[ni].pages[entry.other_ix].clone()
+    }
+    s.doc.notebooks[ni].pages[entry.page_ix] = entry.page.clone()
+    s.doc.notebooks[ni].pages[entry.page_ix].loaded = true
+    if touched_other {
+        s.doc.notebooks[ni].pages[entry.other_ix] = entry.other.clone()
+        s.doc.notebooks[ni].pages[entry.other_ix].loaded = true
+    }
+    if to_undo {
+        s.page_ix = if entry.before_ix < pages_n { entry.before_ix } else { pi }
+        s.history.redo.push(move reverse)
+    } else {
+        s.page_ix = if entry.after_ix < pages_n { entry.after_ix } else { pi }
+        s.history.undo.push(move reverse)
+        if s.history.undo.len() > 40u64 {
+            s.history.undo = s.history.undo.slice(1u64, s.history.undo.len())
+        }
+    }
+    s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[entry.page_ix].rev = s.ink.rev
+    if touched_other { s.doc.notebooks[ni].pages[entry.other_ix].rev = s.ink.rev }
+    mark_dirty(mut s)
+}
+
+/// Pops the undo stack and restores the previous page snapshot.
+pub fn undo_action(mut s: State) {
+    if !undo_redo_ready(s) { return }
+    if s.text.active { finish_text_edit(mut s, true) }
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    if s.history.undo.len() == 0u64 { return }
+    clear_selection(mut s)
+    let entry = s.history.undo.pop() ?? HistoryEntry {}
+    apply_history_step(mut s, ni, pi, entry, true)
+}
+
+/// Pops the redo stack and reapplies the next page snapshot.
+pub fn redo_action(mut s: State) {
+    if !undo_redo_ready(s) { return }
+    if s.text.active { finish_text_edit(mut s, true) }
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    if s.history.redo.len() == 0u64 { return }
+    clear_selection(mut s)
+    let entry = s.history.redo.pop() ?? HistoryEntry {}
+    apply_history_step(mut s, ni, pi, entry, false)
+}

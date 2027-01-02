@@ -1,0 +1,28 @@
+/// Canonical UI key paths shared between the view tree builders and focus/IME bridges. Keeping
+/// these in one file prevents runtime focus lookups from drifting from the rendered field keys.
+namespace bn
+
+pub fn home_search_field_key() -> ui.Id {
+    ui.key("home_root").child("home_col").child("header").child("search").child("search_field")
+}
+
+pub fn editor_search_field_key() -> ui.Id {
+    ui.key("editor_root").child("search_wrap").child("search_panel").child("search_row").child("search_field")
+}
+
+pub fn home_dialog_field_key() -> ui.Id {
+    ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
+}
+
+pub fn editor_dialog_field_key() -> ui.Id {
+    ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
+}
+
+pub fn templates_name_field_key() -> ui.Id {
+    ui.key("tpl_root_stack").child("tpl_root").child("name_box").child("tpl_name_field")
+}
+
+pub fn page_text_editor_id(page_ix: u64) -> ui.Id {
+    ui.key("editor_root").child("stage").child("texts_${page_ix}").child("clip")
+        .child("text_edit_wrap").child("text_edit_rot").child("text_edit")
+}

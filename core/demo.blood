@@ -207,6 +207,7 @@ pub fn reset_doc_state(mut s: State) {
     s.overlay = Overlay.Closed
     s.overlay_id = 0u64
     s.overlay_text = ""
+    s.overlay_color = 0u64
     s.home_folder = 0u64
     s.search_text = ""
     s.input.pressure = 0.55
@@ -241,30 +242,18 @@ pub fn reset_doc_state(mut s: State) {
     bar_scroll_reset(mut s)
     s.history.undo.clear()
     s.history.redo.clear()
-    s.host.dirty = false
-    s.host.save_requested = false
-    s.host.save_id = 0u64
-    s.host.import_pdf_requested = false
-    s.host.export_requested = false
-    s.host.library_dirty = false
-    s.host.delete_requested = false
-    s.host.delete_file = ""
-    s.host.delete_thumb_id = 0u64
-    s.host.load_all_pages_requested = false
-    s.host.load_page_ix_plus1 = 0u64
-    s.host.pending_delete_confirm = false
-    s.host.pending_add_page = false
+    s.search = SearchState {}
+    s.paper = PaperDraft {}
+    s.page_mgr = PageManagerState {}
+    s.pie = PieState {}
+    s.host.reset_session()
     s.library.thumbs.clear()
     s.page_thumbs.items.clear()
     s.page_thumbs.nb_id = 0u64
     s.page_thumbs.file = ""
     s.page_thumbs.epoch = 0u64
     s.plus_menu_open = false
-    s.host.pending_embed_import = false
-    s.host.nb_archive_id = 0u64
-    s.host.nb_archive.clear()
     s.content_rev += 1u64
-    s.host.notice = ""
     s.pdf.sig = PdfCamera {}
     s.pdf.g0_scale = 0.0
     s.pdf.g0_x = 0.0

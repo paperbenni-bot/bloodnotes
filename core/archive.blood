@@ -147,7 +147,7 @@ fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
         let has_pm = i < meta.page_meta.len()
         let pm = if has_pm { meta.page_meta[i] } else { PageMeta {} }
         let template = if has_pm {
-            if pm.template <= TEMPLATE_MUSIC { pm.template } else { PAGE_TEMPLATE_INHERIT }
+            template_override_code(pm.template)
         } else if pdf_ix >= 0i32 {
             PAGE_TEMPLATE_INHERIT
         } else if meta.pdf_pages > 0u32 {
@@ -167,9 +167,10 @@ fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
         })
         i += 1u64
     }
-    let w = if meta.page_w >= 50.0 && meta.page_w <= 10000.0 { meta.page_w } else { PAGE_W }
-    let h = if meta.page_h >= 50.0 && meta.page_h <= 10000.0 { meta.page_h } else { PAGE_H }
-    let t = if meta.template < TEMPLATE_COUNT.to_u8() { meta.template } else { TEMPLATE_RULED }
+    let dim = PageDim.new(meta.page_w, meta.page_h).or_default(PAGE_W, PAGE_H)
+    let w = dim.w
+    let h = dim.h
+    let t = clamp_template(meta.template)
     let default_file = filename_for(meta.title, meta.id)
     let title = if meta.title.len() > 0u64 { meta.title } else { "Untitled notebook" }
     let spacing = if spacing_valid(meta.spacing) { meta.spacing } else { 0.0 }
@@ -227,7 +228,7 @@ fn page_from_open_archive(a: zip.Archive, ix: u64) -> Option<Page> {
     let raw = archive_bytes(a, page_entry_name(ix)) ?? return .None
     let text = std.text.from_utf8_slice(raw.view_of()) ?? return .None
     let data: PageData = std.json.decode<PageData>(text) ?? return .None
-    let template = if data.template <= TEMPLATE_MUSIC { data.template } else { PAGE_TEMPLATE_INHERIT }
+    let template = template_override_code(data.template)
     let has_dims = page_dims_valid(data.page_w, data.page_h)
     let spacing = if spacing_valid(data.spacing) { data.spacing } else { 0.0 }
     .Some(Page {

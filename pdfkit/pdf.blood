@@ -222,7 +222,7 @@ pub fn page_texts(data: [u8], max_pages: u64) -> Vec<str> needs { Pdfium } {
 // --- vector export ---------------------------------------------------------
 
 fn rgb(rgb_hex: u32) -> (u32, u32, u32) {
-    ((rgb_hex >> 16u32) & 0xFFu32, (rgb_hex >> 8u32) & 0xFFu32, rgb_hex & 0xFFu32)
+    bn.color_rgb_parts(rgb_hex)
 }
 
 fn map_x(x: f32, sx: f32) -> f32 { x * sx }
@@ -325,9 +325,9 @@ fn draw_page_texts(
         let sz = std.num.clamp<f32>(tb.size, 1.0, 500.0)
         let lay = layout(tb)
         let lines = bn.text_layout_lines_text(tb.text, lay.clone())
-        let line_h = if lay.line_h > 0.0 && std.f32.is_finite(lay.line_h) { lay.line_h } else { sz * bn.TEXT_LINE_H }
-        let box_h = if lay.height > 0.0 && std.f32.is_finite(lay.height) { lay.height } else { bn.text_box_height(tb) }
-        let base = if lay.base > 0.0 && std.f32.is_finite(lay.base) { lay.base } else { sz * 0.88 }
+        let line_h = lay.line_height(sz)
+        let box_h = lay.box_height(sz)
+        let base = lay.baseline(sz)
         let bcx = tb.x + tb.w * 0.5
         let bcy = tb.y + box_h * 0.5
         let theta = tb.rot * 3.14159265 / 180.0
@@ -368,8 +368,9 @@ pub fn export_doc(
     defer Pdfium.close_doc(doc)
     let original_count = Pdfium.page_count(doc)
     if original_count <= 0i32 { return .None }
-    let lw = if page_w >= 50.0 && page_w <= 10000.0 { page_w } else { bn.PAGE_W }
-    let lh = if page_h >= 50.0 && page_h <= 10000.0 { page_h } else { bn.PAGE_H }
+    let fallback = bn.PageDim { w: page_w, h: page_h }.or_default(bn.PAGE_W, bn.PAGE_H)
+    let lw = fallback.w
+    let lh = fallback.h
     let font = Pdfium.load_standard_font(doc, std.bytes.of_str("Helvetica"))
     defer { if font != 0u64 { Pdfium.close_font(font) } }
     for pi in 0..pages.len() {

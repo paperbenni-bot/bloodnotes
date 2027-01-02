@@ -431,7 +431,7 @@ fn prepare_page_cache(
                     let rx1 = rx0 + tile_page
                     let ry1 = ry0 + tile_page
                     let t2 = tile
-                    if bbox_hits(ab, rx0, ry0, rx1, ry1) {
+                    if ab.intersects_rect(rx0, ry0, rx1, ry1) {
                         if t2.empty {
                             t2.empty = false
                             t2.rev = 0u64
@@ -468,7 +468,7 @@ fn prepare_page_cache(
                 if tile.rev != c.applied_rev || tile.stroke_count != c.applied_count { continue }
                 let rx0 = tile.tx.to_f32() * tile_page
                 let ry0 = tile.ty.to_f32() * tile_page
-                if bbox_hits(ab, rx0, ry0, rx0 + tile_page, ry0 + tile_page) {
+                if ab.intersects_rect(rx0, ry0, rx0 + tile_page, ry0 + tile_page) {
                     c.tiles[k].rev = 0u64
                 } else {
                     c.tiles[k].rev = rev

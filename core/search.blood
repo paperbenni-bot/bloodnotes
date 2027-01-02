@@ -275,3 +275,47 @@ pub fn open_search_hit(mut s: State, nb_id: u64, page_ix: u64) {
     jump_to_page(mut s, page_ix)
     refresh_search(mut s)
 }
+
+pub fn open_search_toggle(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.screen == Screen.Editor {
+        pie_close(mut s)
+        if s.search.open {
+            s.search.open = false
+            s.search_text = ""
+            scroll_reset(mut s.search.editor_scroll, 0.0)
+            refresh_search(mut s)
+            s.content_rev += 1u64
+        } else {
+            if s.text.active { finish_text_edit(mut s, true) }
+            s.search.open = true
+            s.search_text = ""
+            scroll_reset(mut s.search.editor_scroll, 0.0)
+            refresh_search(mut s)
+            s.content_rev += 1u64
+            cmds.focus(editor_search_field_key())
+        }
+    }
+
+}
+
+pub fn close_search_action(mut s: State) {
+    if s.search.open {
+        s.search.open = false
+        s.search_text = ""
+        scroll_reset(mut s.search.editor_scroll, 0.0)
+        refresh_search(mut s)
+        s.content_rev += 1u64
+    }
+
+}
+
+pub fn open_search_hit_action(mut s: State, nb_id: u64, page_ix: u64) {
+    open_search_hit(mut s, nb_id, page_ix)
+    s.content_rev += 1u64
+
+}
+
+pub fn search_index_tick_action(mut s: State) {
+    s.search.tick_pending = false
+
+}

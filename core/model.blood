@@ -27,15 +27,73 @@ pub const PAGE_SIZE_COUNT: u64 = 6u64
 /// UI draft sentinel meaning "keep the current page size" (edit/add page modes).
 pub const PAGE_SIZE_KEEP: u64 = 255u64
 
+pub fn PageDim.new(w: f32, h: f32) -> PageDim { PageDim { w, h } }
+
+/// True when `(w, h)` is a plausible logical page size in points.
+pub fn PageDim.valid(d: PageDim) -> bool {
+    std.f32.is_finite(d.w) && std.f32.is_finite(d.h) && d.w >= 50.0 && d.w <= 10000.0 && d.h >= 50.0 && d.h <= 10000.0
+}
+
+pub fn PageDim.or_default(d: PageDim, def_w: f32, def_h: f32) -> PageDim {
+    if d.valid() { return d }
+    if page_dims_valid(def_w, def_h) { return PageDim { w: def_w, h: def_h } }
+    PageDim { w: PAGE_W, h: PAGE_H }
+}
+
+pub fn PageDim.aspect(d: PageDim) -> f32 { d.w / std.num.max<f32>(d.h, 1.0) }
+pub fn PageDim.max_side(d: PageDim) -> f32 { std.num.max<f32>(d.w, d.h) }
+
+/// Contain-fit dimensions inside a `box_w x box_h` box preserving this page's aspect ratio.
+pub fn PageDim.contain(d: PageDim, box_w: f32, box_h: f32) -> (f32, f32) {
+    let src = d.aspect()
+    let area = std.num.max<f32>(box_w, 1.0) / std.num.max<f32>(box_h, 1.0)
+    if src > area {
+        let dw = std.num.max<f32>(box_w, 1.0)
+        (dw, dw / std.num.max<f32>(src, 0.0001))
+    } else {
+        let dh = std.num.max<f32>(box_h, 1.0)
+        (dh * src, dh)
+    }
+}
+
+/// Crop-to-fill dimensions inside a `box_w x box_h` box preserving this page's aspect ratio.
+pub fn PageDim.cover(d: PageDim, box_w: f32, box_h: f32) -> (f32, f32) {
+    let src = d.aspect()
+    let area = std.num.max<f32>(box_w, 1.0) / std.num.max<f32>(box_h, 1.0)
+    if src < area {
+        let dw = std.num.max<f32>(box_w, 1.0)
+        (dw, dw / std.num.max<f32>(src, 0.0001))
+    } else {
+        let dh = std.num.max<f32>(box_h, 1.0)
+        (dh * src, dh)
+    }
+}
+
 /// True when `(w, h)` is a plausible logical page size in points.
 pub fn page_dims_valid(w: f32, h: f32) -> bool {
-    std.f32.is_finite(w) && std.f32.is_finite(h) && w >= 50.0 && w <= 10000.0 && h >= 50.0 && h <= 10000.0
+    PageDim { w, h }.valid()
 }
 
 /// True when `s` is a plausible template spacing in points.
 pub fn spacing_valid(s: f32) -> bool {
     std.f32.is_finite(s) && s >= 4.0 && s <= 500.0
 }
+
+pub fn spacing_clamped(s: f32) -> f32 { std.num.clamp<f32>(s, 4.0, 400.0) }
+
+/// True when `t` is a concrete template code (not the page-override sentinel).
+pub fn valid_template(t: u8) -> bool { t < TEMPLATE_COUNT.to_u8() }
+
+/// Clamps a template code to a concrete template, falling back to Ruled.
+pub fn clamp_template(t: u8) -> u8 { if valid_template(t) { t } else { TEMPLATE_RULED } }
+
+/// Normalizes an optional per-page template override wire code.
+pub fn template_override_code(t: u8) -> u8 {
+    if t <= TEMPLATE_MUSIC { t } else { PAGE_TEMPLATE_INHERIT }
+}
+
+pub fn clamp_density_ix(ix: u64) -> u64 { std.num.min<u64>(ix, 2u64) }
+pub fn clamp_size_ix(ix: u64) -> u64 { std.num.min<u64>(ix, PAGE_SIZE_COUNT - 1u64) }
 
 /// Default pattern spacing in points for `t` (0 for templates without a repeating pattern).
 pub fn template_default_spacing(t: u8) -> f32 {
@@ -52,7 +110,7 @@ pub fn template_default_spacing(t: u8) -> f32 {
 pub fn template_effective_spacing(t: u8, spacing: f32) -> f32 {
     let d = template_default_spacing(t)
     if d <= 0.0 { return 0.0 }
-    if spacing_valid(spacing) { std.num.clamp<f32>(spacing, 4.0, 400.0) } else { d }
+    if spacing_valid(spacing) { spacing_clamped(spacing) } else { d }
 }
 
 /// Density option `ix`: 0 sparse, 1 normal, 2 dense.
@@ -117,30 +175,12 @@ pub fn page_size_match(w: f32, h: f32) -> (u64, bool) {
 
 /// Contain-fit display size preserving `pw/ph` aspect inside a `box_w x box_h` cell.
 pub fn page_contain_dims(pw: f32, ph: f32, box_w: f32, box_h: f32) -> (f32, f32) {
-    let w = if page_dims_valid(pw, ph) { pw } else { PAGE_W }
-    let h = if page_dims_valid(pw, ph) { ph } else { PAGE_H }
-    let src = w / std.num.max<f32>(h, 1.0)
-    let area = std.num.max<f32>(box_w, 1.0) / std.num.max<f32>(box_h, 1.0)
-    if src > area {
-        let dw = std.num.max<f32>(box_w, 1.0)
-        (dw, dw / std.num.max<f32>(src, 0.0001))
-    } else {
-        let dh = std.num.max<f32>(box_h, 1.0)
-        (dh * src, dh)
-    }
+    PageDim { w: pw, h: ph }.or_default(PAGE_W, PAGE_H).contain(box_w, box_h)
 }
 
 /// Crop-to-fill display size preserving `pw/ph` aspect inside a `box_w x box_h` cell.
 pub fn page_cover_dims(pw: f32, ph: f32, box_w: f32, box_h: f32) -> (f32, f32) {
-    let w = if page_dims_valid(pw, ph) { pw } else { PAGE_W }
-    let h = if page_dims_valid(pw, ph) { ph } else { PAGE_H }
-    let src = w / std.num.max<f32>(h, 1.0)
-    let area = std.num.max<f32>(box_w, 1.0) / std.num.max<f32>(box_h, 1.0)
-    if src < area {
-        (std.num.max<f32>(box_w, 1.0), std.num.max<f32>(box_w, 1.0) / std.num.max<f32>(src, 0.0001))
-    } else {
-        (std.num.max<f32>(box_h, 1.0) * src, std.num.max<f32>(box_h, 1.0))
-    }
+    PageDim { w: pw, h: ph }.or_default(PAGE_W, PAGE_H).cover(box_w, box_h)
 }
 
 /// Ink tool codes stored directly in `.bnote` strokes and read by PDF export/thumbnail code.
@@ -394,26 +434,41 @@ pub fn page_has_pdf(nb: Notebook, pi: u64) -> bool {
 
 /// Effective paper template for a page: its explicit override or the notebook template.
 pub fn page_template(nb: Notebook, page: Page) -> u8 {
-    if page.template < TEMPLATE_COUNT.to_u8() { page.template } else { nb.template }
+    if valid_template(page.template) { page.template } else { nb.template }
+}
+
+/// Typed page size with explicit per-page dimensions, falling back to `(def_w, def_h)` then A4.
+pub fn page_dim_wh(page: Page, def_w: f32, def_h: f32) -> PageDim {
+    PageDim.new(page.page_w, page.page_h).or_default(def_w, def_h)
 }
 
 /// Page size with explicit per-page dimensions, falling back to `(def_w, def_h)` then A4.
 pub fn page_wh(page: Page, def_w: f32, def_h: f32) -> (f32, f32) {
-    if page_dims_valid(page.page_w, page.page_h) { return (page.page_w, page.page_h) }
-    if page_dims_valid(def_w, def_h) { return (def_w, def_h) }
-    (PAGE_W, PAGE_H)
+    let d = page_dim_wh(page, def_w, def_h)
+    (d.w, d.h)
+}
+
+/// Effective logical size of `page` in `nb` as a typed size pair.
+pub fn page_dim(nb: Notebook, page: Page) -> PageDim {
+    page_dim_wh(page, nb.page_w, nb.page_h)
 }
 
 /// Effective logical size of `page` in `nb`.
 pub fn page_dims(nb: Notebook, page: Page) -> (f32, f32) {
-    page_wh(page, nb.page_w, nb.page_h)
+    let d = page_dim(nb, page)
+    (d.w, d.h)
+}
+
+/// Logical size of page `pi` in `nb` as a typed size pair.
+pub fn page_dim_at(nb: Notebook, pi: u64) -> PageDim {
+    if pi < nb.pages.len() { return page_dim(nb, nb.pages[pi]) }
+    PageDim { w: nb.page_w, h: nb.page_h }.or_default(PAGE_W, PAGE_H)
 }
 
 /// Logical size of page `pi` in `nb` (fallback A4 when index is out of range).
 pub fn page_dims_at(nb: Notebook, pi: u64) -> (f32, f32) {
-    if pi < nb.pages.len() { return page_dims(nb, nb.pages[pi]) }
-    if page_dims_valid(nb.page_w, nb.page_h) { return (nb.page_w, nb.page_h) }
-    (PAGE_W, PAGE_H)
+    let d = page_dim_at(nb, pi)
+    (d.w, d.h)
 }
 
 /// Effective pattern spacing for a page: page override, notebook default, then template default.
@@ -424,15 +479,14 @@ pub fn page_spacing(nb: Notebook, page: Page) -> f32 {
     let raw = if spacing_valid(page.spacing) { page.spacing }
         else if spacing_valid(nb.spacing) { nb.spacing }
         else { d }
-    std.num.clamp<f32>(raw, 4.0, 400.0)
+    spacing_clamped(raw)
 }
 
 pub fn page_spacing_at(nb: Notebook, pi: u64) -> f32 {
     if pi < nb.pages.len() { return page_spacing(nb, nb.pages[pi]) }
-    let t = if nb.template < TEMPLATE_COUNT.to_u8() { nb.template } else { TEMPLATE_RULED }
-    let d = template_default_spacing(t)
+    let d = template_default_spacing(clamp_template(nb.template))
     if d <= 0.0 { return 0.0 }
-    if spacing_valid(nb.spacing) { std.num.clamp<f32>(nb.spacing, 4.0, 400.0) } else { d }
+    if spacing_valid(nb.spacing) { spacing_clamped(nb.spacing) } else { d }
 }
 
 /// Lowercase ASCII slug used for readable, sync-friendly `.bnote` file names.
@@ -473,7 +527,7 @@ pub fn add_notebook_sized(
     let count = doc.notebooks.len() + 1u64
     let raw_title = std.text.trim(title_in)
     let title = if raw_title.len() > 0u64 { raw_title.clone() } else { new_title(count) }
-    let t = std.num.min<u64>(template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
+    let t = clamp_template(template)
     let w = if page_dims_valid(pw, ph) { pw } else { PAGE_W }
     let h = if page_dims_valid(pw, ph) { ph } else { PAGE_H }
     let sp = if spacing_valid(spacing) { spacing } else { 0.0 }

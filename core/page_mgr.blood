@@ -10,11 +10,11 @@ pub const PM_SECTION_GAP: f32 = 8.0;
 pub const PM_GRID_GAP: f32 = 10.0;
 pub const PM_CELL_ACTIONS_H: f32 = 34.0;
 
+@derive(Copy, Show)
 pub struct PageGridMetrics {
     pub total: u64 = 0u64
     pub card_w: f32 = 0.0
     pub card_h: f32 = 0.0
-    pub inner_w: f32 = 0.0
     pub cols: u64 = 3u64
     pub gap: f32 = PM_GRID_GAP
     pub cell_w: f32 = 0.0
@@ -23,7 +23,6 @@ pub struct PageGridMetrics {
     pub view_w: f32 = 0.0
     pub view_h: f32 = 0.0
     pub rows: u64 = 0u64
-    pub content_h: f32 = 0.0
     pub max_scroll: f32 = 0.0
 }
 
@@ -63,8 +62,8 @@ pub fn page_grid_metrics(s: State) -> PageGridMetrics {
     }
     let max_scroll = std.num.max<f32>(0.0, content_h - view_h)
     PageGridMetrics {
-        total, card_w, card_h, inner_w, cols, gap, cell_w, prev_h, row_h, view_w, view_h,
-        rows, content_h, max_scroll
+        total, card_w, card_h, cols, gap, cell_w, prev_h, row_h, view_w, view_h,
+        rows, max_scroll
     }
 }
 

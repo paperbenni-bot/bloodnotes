@@ -14,8 +14,32 @@ pub struct InkBBox {
     pub y1: f32 = 0.0
 }
 
-fn bbox_hits(b: InkBBox, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+pub fn InkBBox.width(b: InkBBox) -> f32 { b.x1 - b.x0 }
+pub fn InkBBox.height(b: InkBBox) -> f32 { b.y1 - b.y0 }
+pub fn InkBBox.center_x(b: InkBBox) -> f32 { (b.x0 + b.x1) * 0.5 }
+pub fn InkBBox.center_y(b: InkBBox) -> f32 { (b.y0 + b.y1) * 0.5 }
+
+pub fn InkBBox.union(a: InkBBox, b: InkBBox) -> InkBBox {
+    InkBBox {
+        x0: std.num.min<f32>(a.x0, b.x0), y0: std.num.min<f32>(a.y0, b.y0),
+        x1: std.num.max<f32>(a.x1, b.x1), y1: std.num.max<f32>(a.y1, b.y1),
+    }
+}
+
+pub fn InkBBox.translated(b: InkBBox, dx: f32, dy: f32) -> InkBBox {
+    InkBBox { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy }
+}
+
+pub fn InkBBox.expanded(b: InkBBox, pad: f32) -> InkBBox {
+    InkBBox { x0: b.x0 - pad, y0: b.y0 - pad, x1: b.x1 + pad, y1: b.y1 + pad }
+}
+
+pub fn InkBBox.intersects_rect(b: InkBBox, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
     b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1
+}
+
+pub fn InkBBox.contains_point_xy(b: InkBBox, x: f32, y: f32) -> bool {
+    x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1
 }
 
 /// Conservative page-space bounds of a stroke including stroke width and AA fringe.
@@ -36,7 +60,7 @@ pub fn stroke_page_bbox(st: Stroke) -> InkBBox {
     }
     let half = if st.tool == TOOL_HIGHLIGHT { st.size * 0.5 } else { st.size * 0.68 }
     let pad = half + 2.0
-    InkBBox { x0: minx - pad, y0: miny - pad, x1: maxx + pad, y1: maxy + pad }
+    InkBBox { x0: minx, y0: miny, x1: maxx, y1: maxy }.expanded(pad)
 }
 
 fn clear_index(mut c: InkCache) {
@@ -142,7 +166,7 @@ fn query_tile_strokes(mut c: InkCache, x0: f32, y0: f32, x1: f32, y1: f32) -> Ve
                 let ui = idx.to_u64()
                 if ui < c.seen.len() && c.seen[ui] != stamp {
                     c.seen[ui] = stamp
-                    if bbox_hits(c.bboxes[ui], x0, y0, x1, y1) { hits.push(idx) }
+                    if c.bboxes[ui].intersects_rect(x0, y0, x1, y1) { hits.push(idx) }
                 }
                 e = c.entry_next[ei]
             }

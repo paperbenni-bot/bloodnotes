@@ -1,0 +1,326 @@
+/// Notebook lifecycle, ink tools and basic document flows.
+namespace bn
+
+test "creating a notebook opens the editor with one ruled page and saves" {
+    let s = new_editor()
+    assert s.screen == Screen.Editor
+    assert s.doc.notebooks.len() == 1u64
+    assert s.doc.notebooks[0].pages.len() == 1u64
+    assert s.doc.notebooks[0].template == TEMPLATE_RULED
+    assert s.doc.notebooks[0].title == "Untitled notebook"
+    assert s.host.save_requested
+    assert s.host.dirty
+    fire(mut s, Msg.Back)
+    assert s.screen == Screen.Home
+    assert s.open_id == 0u64
+}
+
+test "pen capture stores pressure points and undo/redo restores the page" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 120.0, 260.0, 180.0)
+    let p = page_of(s)
+    assert p.strokes.len() == 1u64
+    assert p.strokes[0].tool == TOOL_PEN
+    assert p.strokes[0].points.len() == 2u64
+    assert p.strokes[0].points[0].p == 0.4
+    // pressure is low-pass filtered for smoother width transitions
+    assert p.strokes[0].points[1].p > 0.65 && p.strokes[0].points[1].p < 0.78
+    assert s.history.undo.len() == 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 0u64
+    assert s.history.redo.len() == 1u64
+    fire(mut s, Msg.Redo)
+    assert page_of(s).strokes.len() == 1u64
+    assert s.history.undo.len() == 1u64
+}
+
+test "tiny moves are filtered and a single tap becomes a dot stroke" {
+    let s = new_editor()
+    fire(mut s, Msg.Press { mode: Gesture.Draw, x: 100.0, y: 100.0, p: 0.5 })
+    fire(mut s, Msg.Move { x: 100.1, y: 100.1, p: 0.5 })
+    fire(mut s, Msg.Release)
+    let p = page_of(s)
+    assert p.strokes.len() == 1u64
+    assert p.strokes[0].points.len() == 1u64
+}
+
+test "highlighter uses its own palette and tool tag" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
+    fire(mut s, Msg.SetColor(2u64))
+    assert s.hl_color == palette_color(TOOL_HIGHLIGHT, 2u64)
+    draw_line(mut s, 80.0, 200.0, 400.0, 200.0)
+    let p = page_of(s)
+    assert p.strokes[0].tool == TOOL_HIGHLIGHT
+    assert p.strokes[0].color == 0xBFDBFEu32
+    assert p.strokes[0].size == HL_SIZES[1]
+}
+
+test "eraser removes whole strokes, supports undo, and ignores misses" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 140.0, 100.0)
+    draw_line(mut s, 300.0, 300.0, 340.0, 300.0)
+    assert page_of(s).strokes.len() == 2u64
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    // miss: no undo entry, no change
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 600.0, y: 700.0, p: 0.5 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 2u64
+    assert s.history.undo.len() == 2u64
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 120.0, y: 102.0, p: 0.5 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 1u64
+    assert s.history.undo.len() == 3u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 2u64
+}
+
+test "whole-object eraser previews targets and only removes on release or drag" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 180.0, 100.0)
+    draw_line(mut s, 100.0, 200.0, 180.0, 200.0)
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    assert !s.eraser_partial
+    // Pressing over the first stroke previews it without mutating the page or undo history.
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 140.0, y: 100.0, p: 0.55, t_ns: 1_000_000u64 })
+    assert page_of(s).strokes.len() == 2u64
+    assert s.input.erase_targets.len() == 1u64 && s.input.erase_targets[0] == 0u64
+    assert s.history.undo.len() == 2u64
+    // Dragging onto the second stroke previews both; releasing removes exactly those.
+    fire(mut s, Msg.Move { x: 140.0, y: 200.0, p: 0.55, t_ns: 2_000_000u64 })
+    assert s.input.erase_targets.len() == 2u64
+    assert page_of(s).strokes.len() == 2u64
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert page_of(s).strokes.len() == 0u64
+    assert s.input.erase_targets.len() == 0u64
+    assert s.history.undo.len() == 3u64
+    // Cancel discards the preview and leaves the page untouched.
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 2u64
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 140.0, y: 100.0, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.erase_targets.len() == 1u64
+    fire(mut s, Msg.Cancel)
+    assert s.input.erase_targets.len() == 0u64 && page_of(s).strokes.len() == 2u64
+    assert s.history.undo.len() == 2u64
+}
+
+test "partial eraser trims and splits strokes, undo restores the whole stroke" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 400.0, 100.0)
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    fire(mut s, Msg.SetEraserPartial(true))
+    assert s.eraser_partial
+    // Touch the middle of the line: it splits into two shorter pieces with the same style.
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 250.0, y: 100.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    let p = page_of(s)
+    assert p.strokes.len() == 2u64
+    assert p.strokes[0].points[0].x == 100.0 && p.strokes[1].points[p.strokes[1].points.len() - 1u64].x == 400.0
+    let left_end = p.strokes[0].points[p.strokes[0].points.len() - 1u64]
+    let right_start = p.strokes[1].points[0]
+    assert left_end.x > 220.0 && left_end.x < 245.0
+    assert right_start.x > 255.0 && right_start.x < 280.0
+    assert p.strokes[0].points[0].y == 100.0 && right_start.y == 100.0
+    assert p.strokes[0].color == p.strokes[1].color && p.strokes[0].size == p.strokes[1].size
+    // Undo restores the single original stroke.
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 1u64
+    assert page_of(s).strokes[0].points.len() == 2u64
+    // A miss changes nothing (and records no undo entry).
+    let undo_n = s.history.undo.len()
+    fire(mut s, Msg.Press { mode: Gesture.Erase, x: 500.0, y: 600.0, p: 0.55, t_ns: 3_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_000_000u64 })
+    assert page_of(s).strokes.len() == 1u64 && s.history.undo.len() == undo_n
+}
+
+test "triangle shape tool samples a closed stroke inside the drag box" {
+    let s = new_editor()
+    run_script(mut s, "tool triangle; triangle 0.2,0.2,0.8,0.7")
+    let p = page_of(s)
+    assert p.strokes.len() == 1u64
+    let st = p.strokes[0]
+    assert st.tool == TOOL_PEN && st.points.len() > 50u64
+    let (pw, ph) = s.page_size()
+    let x0 = 0.2 * pw
+    let x1 = 0.8 * pw
+    let y0 = 0.2 * ph
+    let y1 = 0.7 * ph
+    let min_x = x1
+    for i in 0..st.points.len() {
+        let q = st.points[i]
+        if q.x < min_x { min_x = q.x }
+        assert q.x >= x0 - 1.0 && q.x <= x1 + 1.0
+        assert q.y >= y0 - 1.0 && q.y <= y1 + 1.0
+    }
+    assert min_x <= x0 + 1.0
+    // Base spans the full drag width at the bottom, apex reaches the top at the centre.
+    let has_apex = for i in 0..st.points.len() {
+        let q = st.points[i]
+        if std.f32.abs(q.y - y0) < 0.5 && std.f32.abs(q.x - (x0 + x1) * 0.5) < 0.5 { break true }
+    } else { false }
+    assert has_apex
+    // Degenerate triangle drags leave no stray dot.
+    run_script(mut s, "tool triangle; triangle 0.1,0.1,0.101,0.101")
+    assert page_of(s).strokes.len() == 1u64
+}
+
+test "page navigation and adding pages keep ink per page" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 100.0)
+    fire(mut s, Msg.AddPage)
+    assert s.page_ix == 1u64
+    assert s.doc.notebooks[0].pages.len() == 2u64
+    draw_line(mut s, 100.0, 100.0, 220.0, 140.0)
+    draw_line(mut s, 100.0, 160.0, 260.0, 180.0)
+    assert page_of(s).strokes.len() == 2u64
+    fire(mut s, Msg.PrevPage)
+    assert s.page_ix == 0u64
+    assert page_of(s).strokes.len() == 1u64
+    fire(mut s, Msg.NextPage)
+    assert page_of(s).strokes.len() == 2u64
+    // Undo history is per page and starts clean after navigation.
+    assert s.history.undo.len() == 0u64
+}
+
+test "zoom clamps and resets pan when back at fit" {
+    let s = new_editor()
+    fire(mut s, Msg.ZoomIn)
+    assert s.view.zoom > 1.0
+    fire(mut s, Msg.ZoomOut)
+    assert s.view.zoom == 1.0
+    assert s.view.pan_x == 0.0 && s.view.pan_y == 0.0
+    for i in 0..20u64 { fire(mut s, Msg.ZoomIn) }
+    assert s.view.zoom <= ZOOM_MAX
+    fire(mut s, Msg.ZoomReset)
+    assert s.view.zoom == 1.0
+}
+
+test "document JSON dump includes notebooks, pages and stroke samples" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 150.0)
+    fire(mut s, Msg.AddPage)
+    draw_line(mut s, 150.0, 200.0, 250.0, 250.0)
+    let json = doc_json(s.doc)
+    let back: Doc = std.json.decode<Doc>(json) ?? Doc {}
+    assert back.notebooks.len() == 1u64
+    assert back.notebooks[0].pages.len() == 2u64
+    assert back.notebooks[0].pages[0].strokes.len() == 1u64
+    assert back.notebooks[0].pages[1].strokes.len() == 1u64
+    assert back.notebooks[0].pages[0].strokes[0].points.len() == 2u64
+    assert back.notebooks[0].pages[1].strokes[0].points[0].x == 150.0
+}
+
+test "malformed or non-v2 archive bytes are ignored" {
+    assert !is_archive_bytes(std.bytes.of_str("{not json"))
+    assert notebook_from_bnote(std.bytes.of_str("{not json"), false) is .None
+    assert notebook_from_bnote([], false) is .None
+}
+
+test "demo states seed notebooks and open the right one" {
+    let s = State.new()
+    load_demo(mut s, "editor")
+    assert s.screen == Screen.Editor
+    assert s.doc.notebooks.len() == 3u64
+    assert s.doc.notebooks[0].title == "Lecture notes"
+    assert s.doc.notebooks[0].pages.len() == 2u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() > 10u64
+    assert s.page_slot() is .Some((0u64, 0u64))
+    load_demo(mut s, "home")
+    assert s.screen == Screen.Home
+    assert s.open_id == 0u64
+    load_demo(mut s, "empty")
+    assert s.doc.notebooks.len() == 0u64
+}
+
+test "agent script creates, draws, erases, undoes and reports state" {
+    let s = State.new()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    run_script(mut s, "demo empty; new dots; title Field notes; tool pen; color 1; stroke 0.2,0.3,0.6 0.5,0.4,0.8 0.7,0.5,0.4; tool eraser; erase 0.2,0.3; undo")
+    assert s.screen == Screen.Editor
+    assert s.doc.notebooks[0].title == "Field notes"
+    assert s.doc.notebooks[0].template == TEMPLATE_DOTS
+    assert page_of(s).strokes.len() == 1u64
+    let st = page_of(s).strokes[0]
+    assert st.points.len() == 3u64
+    assert st.color == 0x2F5BFFu32
+    assert st.points[1].p > 0.7 && st.points[1].p < 0.8
+    run_script(mut s, "undo; stroke 0.1,0.1,0.5 0.2,0.2,0.5")
+    assert page_of(s).strokes.len() == 1u64
+    // A fresh stroke clears the redo branch, so redo is a no-op now.
+    run_script(mut s, "redo")
+    assert page_of(s).strokes.len() == 1u64
+}
+
+test "version comparison parses release tags" {
+    assert version_newer("v0.2.0", "0.1.0")
+    assert !version_newer("v0.1.0", "0.1.0")
+    assert version_newer("0.1.10", "0.1.9")
+    assert !version_newer("nightly", "0.1.0")
+    assert parse_version("v1.2.3") == .Some((1u64, 2u64, 3u64))
+    assert parse_version("1.2") is .None
+}
+
+test "sync file names are readable slugs with the notebook id" {
+    assert slugify("Lecture notes!") == "lecture-notes"
+    assert slugify("  ??  ") == "notebook"
+    assert filename_for("My Ideas", 7u64) == "my-ideas-7.bnote"
+    let s = new_editor()
+    assert s.doc.notebooks[0].file == "untitled-notebook-1.bnote"
+    fire(mut s, Msg.AddPage)
+    draw_line(mut s, 100.0, 100.0, 200.0, 100.0)
+    let archive = notebook_to_archive(s.doc.notebooks[0].clone()) ?? return
+    let nb = notebook_from_bnote(archive.view_of(), true) ?? Notebook {}
+    assert nb.pages.len() == 2u64
+    assert nb.pages[0].strokes.len() == 0u64
+    assert nb.pages[1].strokes.len() == 1u64
+    assert nb.file == "untitled-notebook-1.bnote"
+}
+
+test "folder entries build a library, override file names and repair duplicate ids" {
+    let s = new_editor()
+    draw_line(mut s, 100.0, 100.0, 200.0, 120.0)
+    let archive = notebook_to_archive(s.doc.notebooks[0].clone()) ?? return
+    let d = Doc {}
+    let a = notebook_from_bnote(archive.view_of(), false) ?? Notebook {}
+    add_library_notebook(mut d, move a, "alpha.bnote")
+    let b = notebook_from_bnote(archive.view_of(), false) ?? Notebook {}
+    add_library_notebook(mut d, move b, "copy.bnote")
+    assert d.notebooks.len() == 2u64
+    assert d.notebooks[0].file == "alpha.bnote"
+    assert d.notebooks[1].file == "copy.bnote"
+    assert d.notebooks[1].id != d.notebooks[0].id
+    assert d.next_id > d.notebooks[1].id
+    let entries = decode_folder_entries("[{\"file\":\"a.bnote\",\"content\":\"{}\"}]")
+    assert entries.len() == 1u64 && entries[0].file == "a.bnote"
+    assert notebook_from_bnote(std.bytes.of_str("{}"), false) is .None
+}
+
+test "choose folder and refresh folder set host requests" {
+    let s = State.new()
+    fire(mut s, Msg.ChooseFolder)
+    assert s.host.folder_requested
+    fire(mut s, Msg.RefreshFolder)
+    assert s.host.folder_refresh_requested
+}
+
+test "PDF notebooks come from folder PDFs and export beside their .bnote" {
+    let d = Doc {}
+    let id = add_pdf_notebook(mut d, "My Paper.pdf", 3u32, 612.0, 792.0, false, 1_000u64)
+    assert d.notebooks.len() == 1u64
+    let nb = d.notebooks[0]
+    assert nb.id == id
+    assert nb.title == "My Paper"
+    assert nb.pdf == "My Paper.pdf"
+    assert nb.pdf_pages == 3u32
+    assert nb.pages.len() == 3u64
+    assert nb.page_w == 612.0 && nb.page_h == 792.0
+    assert nb.template == TEMPLATE_BLANK
+    assert nb.file == "my-paper-1.bnote"
+    assert pdf_notebook_exists(d, "My Paper.pdf")
+    assert !pdf_notebook_exists(d, "Other.pdf")
+    assert export_filename_for(nb) == "my-paper-1-annotated.pdf"
+    let entries = decode_folder_entries("[{\"file\":\"a.pdf\",\"pdf\":true},{\"file\":\"a.bnote\",\"content\":\"{}\"}]")
+    assert entries.len() == 2u64 && entries[0].pdf && !entries[1].pdf
+}
+

@@ -76,6 +76,7 @@ fn cmd_back_home(mut s: State) {
 }
 
 fn run_cmd(mut s: State, cmd: str) {
+    if agent_cmd_library(mut s, cmd) || agent_cmd_paper(mut s, cmd) { return }
     if cmd == "home" {
         cmd_back_home(mut s)
     } else if cmd == "templates" {
@@ -289,67 +290,6 @@ fn run_cmd(mut s: State, cmd: str) {
     } else if cmd.starts_with("erase ") {
         let vals = parse_f32_list(cmd[6u64..cmd.len])
         if vals.len() >= 2u64 { agent_erase(mut s, vals[0], vals[1]) }
-    } else if cmd == "folder-root" {
-        s.home_folder = 0u64
-        s.search_text = ""
-        s.overlay = Overlay.Closed
-    } else if cmd.starts_with("folder-open ") {
-        let name = std.text.trim(cmd[12u64..cmd.len])
-        for fi in 0..s.doc.folders.len() {
-            if s.doc.folders[fi].name == name {
-                s.home_folder = s.doc.folders[fi].id
-                s.search_text = ""
-                s.overlay = Overlay.Closed
-                s.plus_menu_open = false
-                break
-            }
-        }
-    } else if cmd.starts_with("folder-inside ") {
-        let name = std.text.trim(cmd[14u64..cmd.len])
-        if name.len() > 0u64 {
-            let parent = if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(_) { s.home_folder } else { 0u64 }
-            let _ = add_folder_at(mut s.doc, name, 0u32, parent)
-            s.host.library_dirty = true
-        }
-    } else if cmd.starts_with("folder-move ") {
-        let rest = std.text.trim(cmd[12u64..cmd.len])
-        let sp = rest.find(" ") ?? 0u64
-        if sp > 0u64 {
-            let from_name = rest[0u64..sp]
-            let to_name = std.text.trim(rest[sp..rest.len])
-            let mut_from = 0u64
-            let mut_to = 0u64
-            for fi in 0..s.doc.folders.len() {
-                if s.doc.folders[fi].name == from_name { mut_from = s.doc.folders[fi].id }
-                if s.doc.folders[fi].name == to_name { mut_to = s.doc.folders[fi].id }
-            }
-            if mut_from != 0u64 && (to_name == "root" || mut_to != 0u64) {
-                let target = if to_name == "root" { 0u64 } else { mut_to }
-                if move_folder(mut s.doc, mut_from, target) { s.host.library_dirty = true }
-            }
-        }
-    } else if cmd.starts_with("folder ") {
-        let name = std.text.trim(cmd[7u64..cmd.len])
-        if name.len() > 0u64 {
-            let cid = (s.doc.folders.len() % 6u64).to_u32()
-            let _ = add_folder_at(mut s.doc, name, cid)
-            s.host.library_dirty = true
-        }
-    } else if cmd.starts_with("assign ") {
-        let rest = std.text.trim(cmd[7u64..cmd.len])
-        let sp = rest.find(" ") ?? 0u64
-        if sp > 0u64 {
-            let ix = std.num.parse_u64(rest[0u64..sp]) ?? 0u64
-            let fname = std.text.trim(rest[sp..rest.len])
-            if ix < s.doc.notebooks.len() {
-                for fi in 0..s.doc.folders.len() {
-                    if s.doc.folders[fi].name == fname {
-                        s.doc.notebooks[ix].folder = s.doc.folders[fi].id
-                        s.host.library_dirty = true
-                    }
-                }
-            }
-        }
     } else if cmd == "search-open" {
         fire(mut s, Msg.OpenSearch)
     } else if cmd.starts_with("search ") {
@@ -403,57 +343,6 @@ fn run_cmd(mut s: State, cmd: str) {
         s.overlay = Overlay.Settings
     } else if cmd == "chrome" {
         toggle_chrome(mut s)
-    } else if cmd == "pages" {
-        if s.screen == Screen.Editor { s.pages_open = true }
-    } else if cmd == "doc-menu" {
-        fire(mut s, Msg.OpenDocMenu)
-    } else if cmd == "page-jump" {
-        fire(mut s, Msg.OpenPageJump)
-    } else if cmd == "add-page-menu" {
-        fire(mut s, Msg.OpenAddPageMenu)
-    } else if cmd == "edit-page-style" {
-        if s.page_slot() is .Some((_, pi)) { fire(mut s, Msg.OpenEditPageStyle(pi)) }
-    } else if cmd == "zoom-hint" {
-        note_zoom_activity(mut s)
-    } else if cmd.starts_with("paper-name ") {
-        s.overlay_text = std.text.trim(cmd[11u64..cmd.len]).clone()
-    } else if cmd == "paper-create" {
-        fire(mut s, Msg.ConfirmNewNotebook)
-    } else if cmd.starts_with("paper-settings ") {
-        let parts = wall_split(cmd[14u64..cmd.len])
-        if parts.len() >= 4u64 {
-            let land = parts[3u64] == "landscape" || parts[3u64] == "l"
-            fire(mut s, Msg.PaperSetTemplate(template_by_name(parts[0u64])))
-            fire(mut s, Msg.PaperSetDensity(std.num.parse_u64(parts[1u64]) ?? 1u64))
-            fire(mut s, Msg.PaperSetSize(size_by_name(parts[2u64])))
-            fire(mut s, Msg.PaperSetLandscape(land))
-        }
-    } else if cmd.starts_with("add-page-with ") {
-        let parts = wall_split(cmd[13u64..cmd.len])
-        if parts.len() >= 4u64 && s.screen == Screen.Editor {
-            let land = parts[3u64] == "landscape" || parts[3u64] == "l"
-            fire(mut s, Msg.OpenAddPageMenu)
-            if parts[0u64] == "duplicate" || parts[0u64] == "dup" {
-                fire(mut s, Msg.SetAddPageKind(.Duplicate))
-            } else {
-                fire(mut s, Msg.SetAddPageKind(add_kind_for_template(template_by_name(parts[0u64]))))
-                fire(mut s, Msg.SetAddPageDensity(std.num.parse_u64(parts[1u64]) ?? 1u64))
-                fire(mut s, Msg.SetAddPageSize(size_by_name(parts[2u64])))
-                fire(mut s, Msg.SetAddPageLandscape(land))
-            }
-            fire(mut s, Msg.ConfirmAddPage)
-        }
-    } else if cmd.starts_with("apply-page-style ") {
-        let parts = wall_split(cmd[17u64..cmd.len])
-        if parts.len() >= 4u64 && s.page_slot() is .Some((_, pi)) {
-            let land = parts[3u64] == "landscape" || parts[3u64] == "l"
-            fire(mut s, Msg.OpenEditPageStyle(pi))
-            fire(mut s, Msg.PaperSetTemplate(template_by_name(parts[0u64])))
-            fire(mut s, Msg.PaperSetDensity(std.num.parse_u64(parts[1u64]) ?? 1u64))
-            fire(mut s, Msg.PaperSetSize(size_by_name(parts[2u64])))
-            fire(mut s, Msg.PaperSetLandscape(land))
-            fire(mut s, Msg.ConfirmEditPageStyle)
-        }
     } else if cmd.starts_with("rename-page ") {
         let rest = std.text.trim(cmd[12u64..cmd.len])
         let sp = rest.find(" ") ?? 0u64
@@ -488,4 +377,100 @@ pub fn run_script(mut s: State, script: str) {
         let cmd = std.text.trim(parts[i])
         if cmd.len() > 0u64 { run_cmd(mut s, cmd) }
     }
+}
+
+/// Injects one normalized vector stroke (coordinates 0..1 of the page) for agent scripts.
+pub fn agent_stroke(mut s: State, xs: [f32]) {
+    if xs.len() < 2u64 || s.page_slot() is .None { return }
+    snapshot_page(mut s)
+    s.input.gesture = Gesture.Draw
+    s.input.current = Stroke {
+        tool: s.tool
+        color: s.current_tool_color()
+        size: s.tool_size()
+        points: []
+    }
+    let (pw, ph) = s.page_size()
+    let i: u64 = 0u64
+    while i + 1u64 < xs.len() {
+        let pr = if i + 2u64 < xs.len() { xs[i + 2u64] } else { 0.55 }
+        let x = std.num.clamp<f32>(xs[i] * pw, 0.0, pw)
+        let y = std.num.clamp<f32>(xs[i + 1u64] * ph, 0.0, ph)
+        append_point(mut s, x, y, pr)
+        i += 3u64
+    }
+    finish_stroke(mut s)
+    s.input.gesture = Gesture.Idle
+}
+
+/// Rectangle-selects strokes between two normalized page corners for agent scripts.
+pub fn agent_select_rect(mut s: State, xs: [f32]) {
+    if xs.len() < 4u64 || s.page_slot() is .None { return }
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    let (pw, ph) = s.page_size()
+    let x0 = std.num.clamp<f32>(xs[0] * pw, 0.0, pw)
+    let y0 = std.num.clamp<f32>(xs[1] * ph, 0.0, ph)
+    let x1 = std.num.clamp<f32>(xs[2] * pw, 0.0, pw)
+    let y1 = std.num.clamp<f32>(xs[3] * ph, 0.0, ph)
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: x0, y: y0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: x1, y: y1, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    // Also capture text boxes in the same rectangle (direct selection helper for scripted runs).
+    if s.page_slot() is .Some((ni, pi)) {
+        let page = s.doc.notebooks[ni].pages[pi]
+        let tx = select_texts_in_rect_in(s, page, x0, y0, x1, y1)
+        s.input.text_selection = move tx
+    }
+}
+
+/// Lasso-selects strokes through normalized polygon points for agent scripts.
+pub fn agent_select_lasso(mut s: State, xs: [f32]) {
+    if xs.len() < 6u64 || s.page_slot() is .None { return }
+    fire(mut s, Msg.SetTool(TOOL_LASSO))
+    let (pw, ph) = s.page_size()
+    let n = xs.len() / 2u64
+    let x0 = std.num.clamp<f32>(xs[0] * pw, 0.0, pw)
+    let y0 = std.num.clamp<f32>(xs[1] * ph, 0.0, ph)
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: x0, y: y0, p: 0.55, t_ns: 1_000_000u64 })
+    let k = 1u64
+    while k < n {
+        let x = std.num.clamp<f32>(xs[k * 2u64] * pw, 0.0, pw)
+        let y = std.num.clamp<f32>(xs[k * 2u64 + 1u64] * ph, 0.0, ph)
+        fire(mut s, Msg.Move { x, y, p: 0.55, t_ns: 2_000_000u64 + k * 1_000_000u64 })
+        k += 1u64
+    }
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 + n * 1_000_000u64 })
+}
+
+/// Draws the active line/ellipse/rectangle/triangle tool between normalized drag corners.
+pub fn agent_shape(mut s: State, xs: [f32]) {
+    if xs.len() < 4u64 || s.page_slot() is .None || !is_shape_tool(s.tool) { return }
+    snapshot_page(mut s)
+    let (pw, ph) = s.page_size()
+    let x0 = std.num.clamp<f32>(xs[0] * pw, 0.0, pw)
+    let y0 = std.num.clamp<f32>(xs[1] * ph, 0.0, ph)
+    let x1 = std.num.clamp<f32>(xs[2] * pw, 0.0, pw)
+    let y1 = std.num.clamp<f32>(xs[3] * ph, 0.0, ph)
+    s.input.current = shape_stroke(s, x0, y0, x1, y1)
+    if s.input.current.points.len() == 0u64 {
+        s.input.pending_valid = false
+        s.input.pending_page = Page {}
+        return
+    }
+    finish_stroke(mut s)
+    s.input.gesture = Gesture.Idle
+}
+
+/// Erases at a normalized page coordinate for agent scripts.
+pub fn agent_erase(mut s: State, nx: f32, ny: f32) {
+    if s.page_slot() is .None { return }
+    let (pw, ph) = s.page_size()
+    snapshot_page(mut s)
+    if s.eraser_partial {
+        erase_partial_at(mut s, nx * pw, ny * ph)
+    } else {
+        erase_at(mut s, nx * pw, ny * ph)
+    }
+    s.input.pending_valid = false
+    s.input.pending_page = Page {}
 }

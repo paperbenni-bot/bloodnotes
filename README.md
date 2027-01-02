@@ -450,8 +450,18 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
   page_mgr.blood      page-manager grid metrics, visible-page virtualization, kinetic scroll
   pie.blood           reusable pie menu state, catalog, geometry, hit-testing and actions
   updater.blood       release tag parsing/comparison
+  paper.blood         shared paper-pattern geometry (ruled/grid/dots/music) for canvas + thumbs
   edit/
-    update.blood      Msg dispatcher: tools, ink capture/erase, undo/redo, pages, layout
+    update.blood      Msg dispatcher; thin arms call domain handlers below
+    navigation.blood  notebook create/open/back, layout switching and editor-entry reset
+    pointer.blood     pointer press/move/release state machine and canvas tap/hold/zoom gestures
+    drawing.blood     stroke capture and eraser geometry/commit operations
+    history.blood     undo/redo page snapshots and history stack helpers
+    page_actions.blood   page-manager, page jump, add/edit page and page deletion flows
+    paper_actions.blood  new-notebook and paper-builder message handlers
+    library_actions.blood   folders, note overlays, dialogs and agent folder commands
+    input_actions.blood  wheel, scrubber, zoom and cancel handlers
+    hints.blood       transient zoom pill/scrubber timers and chrome toggling
     shapes.blood      line/ellipse/rectangle/triangle parametric outline+fill stroke generation
     selection.blood   lasso/rect hit-testing, bbox/clear, selection recolor/refill/copy/cut
     fling.blood       Android LSQ2 velocity + SplineOverScroller decay, host tick scheduling
@@ -465,16 +475,21 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     previews.blood    low-res full-page ink previews for continuous-layout neighbours
   ui/
     draw.blood        top-level screen dispatcher
-    editor.blood      page stage, tile grid / vector fallback, PDF layers, live wet ink, input
+    editor.blood      editor screen composition: page stage, tiles, PDF/ink/text/live input
+    editor_bars.blood    top/bottom bars, zoom pill, side scrubber, tooltips and shortcuts
+    editor_controls.blood  options pill, bottom toolbar, palettes, size chips and mode toggles
+    editor_canvas.blood  canvas layer draw helpers, selection overlay and memo stamps
+    editor_overlays.blood  page manager, page/document dialogs, colour picker and search panel
+    keys.blood        canonical focus/IME key paths shared by UI and hosts
     pie_ui.blood      selection trigger, animated pie entries/hub/cone and overflow list
-    home.blood        library, empty state, folder gate, "+" menu
-    templates.blood   template geometry and template picker
-    widgets.blood     buttons, pills, banners, positioned page boxes
+    home.blood        library, empty state, folder gate, "+" menu and settings
+    templates.blood   shared paper builder UI, previews and new-notebook screen
+    widgets.blood     shared buttons, pills, banners, modal dialogs and positioned boxes
     theme.blood       compile-time palette constants and colour helpers
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    106 host tests
+  tests/              domain-split pure-Blood host tests (108 tests)
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
@@ -551,7 +566,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19. On Linux the build needs `libxcb-xinp
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 106 tests
+blood test                                   # 108 tests
 
 # Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3

@@ -191,54 +191,35 @@ pub fn selection_count(s: State) -> u64 {
     s.input.selection.len() + s.input.text_selection.len()
 }
 
+fn bbox_accum(acc: Option<InkBBox>, b: InkBBox) -> Option<InkBBox> {
+    if acc is .Some(cur) { .Some(cur.union(b)) } else { .Some(b) }
+}
+
 /// Conservative page-space bounding box of the selected strokes, or None when empty.
 pub fn selection_bbox(s: State) -> Option<InkBBox> {
     if s.input.sel_action != .Idle { return .Some(s.input.sel_bbox) }
     if selection_count(s) == 0u64 { return .None }
     let .Some((ni, pi)) = s.page_slot() else { return .None }
     let page = s.doc.notebooks[ni].pages[pi]
-    let found = false
-    let x0: f32 = 0.0
-    let y0: f32 = 0.0
-    let x1: f32 = 0.0
-    let y1: f32 = 0.0
+    let acc: Option<InkBBox> = .None
     for k in 0..s.input.selection.len() {
         let idx = s.input.selection[k]
         if idx >= page.strokes.len() { continue }
-        let b = stroke_page_bbox(page.strokes[idx])
-        if !found {
-            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1
-            found = true
-        } else {
-            if b.x0 < x0 { x0 = b.x0 }
-            if b.y0 < y0 { y0 = b.y0 }
-            if b.x1 > x1 { x1 = b.x1 }
-            if b.y1 > y1 { y1 = b.y1 }
-        }
+        acc = bbox_accum(acc, stroke_page_bbox(page.strokes[idx]))
     }
     for k in 0..s.input.text_selection.len() {
         let idx = s.input.text_selection[k]
         if idx >= page.texts.len() { continue }
-        let b = text_box_aabb_in(s, page.texts[idx])
-        if !found {
-            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1
-            found = true
-        } else {
-            if b.x0 < x0 { x0 = b.x0 }
-            if b.y0 < y0 { y0 = b.y0 }
-            if b.x1 > x1 { x1 = b.x1 }
-            if b.y1 > y1 { y1 = b.y1 }
-        }
+        acc = bbox_accum(acc, text_box_aabb_in(s, page.texts[idx]))
     }
-    if !found { return .None }
-    .Some(InkBBox { x0, y0, x1, y1 })
+    move acc
 }
 
 pub fn selection_contains_point(s: State, x: f32, y: f32) -> bool {
     let .Some(b) = selection_bbox(s) else { return false }
     let g = editor_page_geom(s, s.view.width, s.view.height)
     let pad = std.num.max<f32>(4.0, 10.0 / std.num.max<f32>(g.scale, 0.05))
-    x >= b.x0 - pad && x <= b.x1 + pad && y >= b.y0 - pad && y <= b.y1 + pad
+    b.expanded(pad).contains_point_xy(x, y)
 }
 
 /// Recolors the current selection (strokes and text boxes) as one undoable edit.
@@ -468,37 +449,16 @@ pub fn selection_cut(mut s: State) -> bool {
 
 /// Computes the page-space bounding box of the in-memory clipboard, or None when empty.
 fn clipboard_bbox(s: State) -> Option<InkBBox> {
-    let found = false
-    let x0: f32 = 0.0
-    let y0: f32 = 0.0
-    let x1: f32 = 0.0
-    let y1: f32 = 0.0
+    let acc: Option<InkBBox> = .None
     for i in 0..s.clipboard.strokes.len() {
         let st = s.clipboard.strokes[i]
         if st.points.len() == 0u64 { continue }
-        let b = stroke_page_bbox(st)
-        if !found {
-            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1; found = true
-        } else {
-            if b.x0 < x0 { x0 = b.x0 }
-            if b.y0 < y0 { y0 = b.y0 }
-            if b.x1 > x1 { x1 = b.x1 }
-            if b.y1 > y1 { y1 = b.y1 }
-        }
+        acc = bbox_accum(acc, stroke_page_bbox(st))
     }
     for i in 0..s.clipboard.texts.len() {
-        let b = text_box_aabb_in(s, s.clipboard.texts[i])
-        if !found {
-            x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1; found = true
-        } else {
-            if b.x0 < x0 { x0 = b.x0 }
-            if b.y0 < y0 { y0 = b.y0 }
-            if b.x1 > x1 { x1 = b.x1 }
-            if b.y1 > y1 { y1 = b.y1 }
-        }
+        acc = bbox_accum(acc, text_box_aabb_in(s, s.clipboard.texts[i]))
     }
-    if !found { return .None }
-    .Some(InkBBox { x0, y0, x1, y1 })
+    move acc
 }
 
 /// Pastes the clipboard onto the active page, centering its bounding box on page point
@@ -510,12 +470,12 @@ pub fn selection_paste_at(mut s: State, x: f32, y: f32) -> bool {
     let .Some((ni, pi)) = s.page_slot() else { return false }
     let .Some(cb) = clipboard_bbox(s) else { return false }
     let (pw, ph) = s.page_size()
-    let bw = cb.x1 - cb.x0
-    let bh = cb.y1 - cb.y0
+    let bw = cb.width()
+    let bh = cb.height()
     let tx = std.num.clamp<f32>(x, 0.0, pw)
     let ty = std.num.clamp<f32>(y, 0.0, ph)
-    let dx = tx - (cb.x0 + cb.x1) * 0.5
-    let dy = ty - (cb.y0 + cb.y1) * 0.5
+    let dx = tx - cb.center_x()
+    let dy = ty - cb.center_y()
     if bw <= pw { dx = std.num.clamp<f32>(dx, -cb.x0, pw - cb.x1) } else { dx = -cb.x0 }
     if bh <= ph { dy = std.num.clamp<f32>(dy, -cb.y0, ph - cb.y1) } else { dy = -cb.y0 }
     let new_strokes: Vec<Stroke> = []
@@ -591,4 +551,37 @@ pub fn selection_palette_tap(mut s: State, kind: PaletteKind, ix: u64) {
             apply_selection_color(mut s, c)
         }
     }
+}
+
+pub fn delete_selection_action(mut s: State) {
+    if s.input.gesture == Gesture.Idle && selection_count(s) > 0u64 {
+        if s.page_slot() is .Some((ni, pi)) {
+            let page = s.doc.notebooks[ni].pages[pi]
+            snapshot_page(mut s)
+            let kept: Vec<Stroke> = []
+            for i in 0..page.strokes.len() {
+                let sel = false
+                for k in 0..s.input.selection.len() {
+                    if s.input.selection[k] == i { sel = true }
+                }
+                if !sel { kept.push(page.strokes[i].clone()) }
+            }
+            let kept_t: Vec<TextBox> = []
+            for i in 0..page.texts.len() {
+                let sel = false
+                for k in 0..s.input.text_selection.len() {
+                    if s.input.text_selection[k] == i { sel = true }
+                }
+                if !sel { kept_t.push(page.texts[i].clone()) }
+            }
+            s.doc.notebooks[ni].pages[pi].strokes = move kept
+            s.doc.notebooks[ni].pages[pi].texts = move kept_t
+            s.doc.notebooks[ni].pages[pi].loaded = true
+            note_ink_structural(mut s)
+            s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            commit_pending(mut s)
+            clear_selection(mut s)
+        }
+    }
+
 }

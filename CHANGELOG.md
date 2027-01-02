@@ -9,7 +9,8 @@ Release notes and the version-by-version history of Bloodnotes. See the [release
 - **Page sizes and orientation.** Choose A4, A5, A6, Letter, Legal or B5 and portrait/landscape for new documents and pages. Each page keeps its own logical dimensions (with legacy fallback to notebook dimensions), and heterogeneous documents are laid out page-by-page with aspect-preserving fit in single, vertical and horizontal layouts.
 - **Retroactive per-page styling.** The Pages sheet adds a style button for paper pages: change a single page's template, density, size or orientation, scaling ink/text on resize, as one undoable edit.
 - **Heterogeneous PDFs and thumbnails.** PDF imports store every PDF page's real point size so mixed-size/mixed-orientation PDFs no longer render squashed; page manager thumbnails contain-fit each page, and exported PDFs use each page's real dimensions. Home cards no longer show a template label (page counts only).
-- **Quality.** 106 pure-Blood tests, lint/dead-code clean, 42 Lucide icons bundled.
+- **Maintainability pass.** Shared paper-pattern geometry now drives both canvas previews/editor and CPU thumbnails; added typed `Rect`, `PageDim`, `InkBBox` and `PageGeom` helpers plus `TextLayout` metric methods, unified dialog primitives and UI key paths, deduplicated host session resets (also clears stale lazy-style requests/search hits), and split oversized editor/update/tests files by domain.
+- **Quality.** 108 pure-Blood tests, lint/dead-code clean, 42 Lucide icons bundled.
 
 ## v0.21.0 — document top-bar redesign, page-jump pill, add-page menu, document menu and pie/gesture polish
 

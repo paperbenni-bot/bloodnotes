@@ -1,0 +1,181 @@
+/// Notebook creation, opening and back-navigation state transitions.
+namespace bn
+
+/// Opens the new-notebook setup screen with fresh defaults and an empty name field.
+/// Shared editor-entry reset for newly created or opened notebooks.
+fn prepare_editor_open(mut s: State, id: u64) {
+    stop_fling_for_touch(mut s)
+    s.open_id = id
+    s.page_ix = 0u64
+    s.doc.last_open = id
+    reset_view(mut s)
+    reset_history(mut s)
+    s.chrome_hidden = false
+    s.zoom_hint_visible = false
+    s.zoom_hint_until_ns = 0u64
+    s.side_hint_visible = false
+    s.side_hint_until_ns = 0u64
+    bar_scroll_reset(mut s)
+    s.hold_tip = TIP_NONE
+    s.pages_open = false
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+    s.overlay_text = ""
+}
+
+pub fn open_new_notebook_screen(mut s: State) {
+    s.plus_menu_open = false
+    s.screen = Screen.Templates
+    s.paper = PaperDraft { template: TEMPLATE_RULED, spacing_ix: 1u64, size_ix: 0u64, landscape: false }
+    s.overlay_text = ""
+}
+
+pub fn create_notebook_sized(
+    mut s: State, title: str, template: u8, spacing: f32, pw: f32, ph: f32
+) {
+    stop_fling_for_touch(mut s)
+    let t = clamp_template(template)
+    let sp = if spacing_valid(spacing) { spacing } else { 0.0 }
+    let id = add_notebook_sized(mut s.doc, t, title, sp, pw, ph, std.perf.now_ns())
+    if s.view.page_layout_auto { s.view.page_layout = PageLayout.Single }
+    prepare_editor_open(mut s, id)
+    s.screen = Screen.Editor
+    if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(_) {
+        if notebook_index(s.doc, id) is .Some(nbi) { s.doc.notebooks[nbi].folder = s.home_folder }
+    }
+    s.host.save_id = id
+    mark_dirty(mut s)
+}
+
+pub fn create_notebook(mut s: State, template: u8) {
+    let count = s.doc.notebooks.len() + 1u64
+    create_notebook_sized(mut s, new_title(count), template, 0.0, PAGE_W, PAGE_H)
+}
+
+pub fn open_notebook(mut s: State, id: u64) {
+    stop_fling_for_touch(mut s)
+    if notebook_index(s.doc, id) is .Some(ni) {
+        let nb = s.doc.notebooks[ni]
+        if nb.layout <= 2u8 {
+            s.view.page_layout = page_layout_from_code(nb.layout)
+        } else if s.view.page_layout_auto {
+            // PDFs open as a continuous vertical stack by default; paper notes stay single.
+            s.view.page_layout = if nb.pdf_pages > 0u32 { PageLayout.Vertical } else { PageLayout.Single }
+        }
+        prepare_editor_open(mut s, id)
+        s.search.open = false
+        scroll_cancel(mut s.search.home_scroll)
+        scroll_cancel(mut s.search.editor_scroll)
+        s.screen = Screen.Editor
+        refresh_search(mut s)
+        show_side_hint(mut s)
+    }
+}
+
+pub fn go_back(mut s: State) {
+    if s.screen == Screen.Home {
+        if s.overlay != Overlay.Closed {
+            s.overlay = Overlay.Closed
+            s.overlay_id = 0u64
+            return
+        }
+        if s.home_folder != 0u64 {
+            s.home_folder = folder_parent(s.doc, s.home_folder)
+            s.search_text = ""
+            return
+        }
+    } else if s.screen == Screen.Editor {
+        if s.pie.active || s.pie.trigger_down || s.pie.trigger_menu != .Closed {
+            pie_close(mut s)
+            return
+        }
+        if s.overlay != Overlay.Closed {
+            s.overlay = Overlay.Closed
+            s.overlay_id = 0u64
+            return
+        }
+        if s.text.active {
+            finish_text_edit(mut s, true)
+            return
+        }
+        if s.search.open {
+            s.search.open = false
+            s.search_text = ""
+            scroll_reset(mut s.search.editor_scroll, 0.0)
+            refresh_search(mut s)
+            s.content_rev += 1u64
+            return
+        }
+        if s.pages_open {
+            s.pages_open = false
+            reset_page_scroll(mut s)
+            return
+        }
+        if s.input.gesture == Gesture.MoveSelection {
+            finish_selection_transform(mut s, false)
+        }
+        if selection_count(s) > 0u64 {
+            clear_selection(mut s)
+            return
+        }
+    }
+    stop_fling_for_touch(mut s)
+    if s.screen == Screen.Editor {
+        if s.input.gesture == Gesture.Draw { s.input.current = Stroke {} }
+        s.input.gesture = Gesture.Idle
+        s.input.pending_valid = false
+        s.page_ix = 0u64
+        s.open_id = 0u64
+        reset_view(mut s)
+        reset_history(mut s)
+        s.chrome_hidden = false
+        s.zoom_hint_visible = false
+        s.zoom_hint_until_ns = 0u64
+        s.side_hint_visible = false
+        s.side_hint_until_ns = 0u64
+        bar_scroll_reset(mut s)
+        s.hold_tip = TIP_NONE
+        s.pages_open = false
+        s.overlay = Overlay.Closed
+        s.input.scroll_drag_active = false
+        s.input.pan_gesture_active = false
+        s.input.zoom_gesture_active = false
+        s.screen = Screen.Home
+        refresh_search(mut s)
+    } else if s.screen == Screen.Templates {
+        s.screen = Screen.Home
+    }
+}
+
+pub fn set_layout_action(mut s: State, layout: PageLayout) {
+    if s.input.gesture == Gesture.Idle {
+        stop_fling_for_touch(mut s)
+        s.view.page_layout = layout
+        s.view.page_layout_auto = false
+        if s.page_slot() is .Some((ni, _)) {
+            s.doc.notebooks[ni].layout = page_layout_code(layout)
+            mark_dirty(mut s)
+        }
+        if is_continuous_layout(s) {
+            let (px, py) = scroll_pan_for_page(s, s.page_ix, canvas_area_w(s), canvas_area_h(s))
+            s.view.pan_x = px
+            s.view.pan_y = py
+        } else {
+            s.view.pan_x = 0.0
+            s.view.pan_y = 0.0
+        }
+        clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+        if is_continuous_layout(s) { note_zoom_activity(mut s) }
+    }
+
+}
+
+pub fn cycle_layout_action(mut s: State) {
+    if s.input.gesture == Gesture.Idle {
+        let next = if s.view.page_layout == PageLayout.Single { PageLayout.Vertical }
+            else if s.view.page_layout == PageLayout.Vertical { PageLayout.Horizontal }
+            else { PageLayout.Single }
+        let _ = on(mut s, Msg.SetLayout(next), ui.Cmds.new<Msg>())
+    }
+
+}

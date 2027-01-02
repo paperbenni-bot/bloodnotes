@@ -799,6 +799,34 @@ pub struct HostState {
     pub pending_add_page: bool = false
 }
 
+/// Clears one-shot host requests, pending lazy-page followups and the cached open archive
+/// whenever the open document changes (folder reload, demo switch, new library).
+pub fn HostState.reset_session(mut h: HostState) {
+    h.dirty = false
+    h.save_requested = false
+    h.save_id = 0u64
+    h.folder_requested = false
+    h.folder_refresh_requested = false
+    h.pending_embed_import = false
+    h.nb_archive_id = 0u64
+    h.nb_archive.clear()
+    h.import_pdf_requested = false
+    h.export_requested = false
+    h.notice = ""
+    h.open_url_requested = false
+    h.open_url_value = ""
+    h.save_settings_requested = false
+    h.library_dirty = false
+    h.delete_requested = false
+    h.delete_file = ""
+    h.delete_thumb_id = 0u64
+    h.load_all_pages_requested = false
+    h.load_page_ix_plus1 = 0u64
+    h.load_style_page_ix_plus1 = 0u64
+    h.pending_delete_confirm = false
+    h.pending_add_page = false
+}
+
 /// Updater banner state and one-shot installer requests.
 pub struct UpdateState {
     pub stage: UpdateStage = .Idle
@@ -1111,9 +1139,13 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.home_folder = 0u64
     s.search_text = ""
     s.search = SearchState {}
+    s.paper = PaperDraft {}
+    s.page_mgr = PageManagerState {}
+    s.pie = PieState {}
     s.overlay = Overlay.Closed
     s.overlay_id = 0u64
     s.overlay_text = ""
+    s.overlay_color = 0u64
     s.pages_open = false
     s.tool = TOOL_PEN
     s.last_shape_tool = TOOL_LINE
@@ -1129,20 +1161,7 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.page_thumbs.nb_id = 0u64
     s.page_thumbs.file = ""
     s.page_thumbs.epoch = 0u64
-    s.host.library_dirty = false
-    s.host.delete_requested = false
-    s.host.delete_file = ""
-    s.host.delete_thumb_id = 0u64
-    s.host.load_all_pages_requested = false
-    s.host.load_page_ix_plus1 = 0u64
-    s.host.pending_delete_confirm = false
-    s.host.pending_add_page = false
-    s.host.save_requested = false
-    s.host.save_id = 0u64
-    s.host.dirty = false
-    s.host.nb_archive_id = 0u64
-    s.host.nb_archive.clear()
-    s.host.pending_embed_import = false
+    s.host.reset_session()
     reset_view(mut s)
     reset_history(mut s)
     invalidate_ink_cache(mut s)

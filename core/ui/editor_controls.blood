@@ -1,0 +1,435 @@
+/// Editor controls: options pill, bottom toolbar, palettes, size chips and mode toggles.
+namespace bn
+
+@derive(Copy, Eq)
+priv enum SwatchLook {
+    Filled
+    Outline
+}
+
+fn swatch_dot(mut v: ui.View<Msg>, s: State, key: str, color: u32, selected: bool, look: SwatchLook, label: str, move action: Msg) {
+    let outline_only = look == .Outline
+    let outer = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 13.0
+        border_w: if selected { 1.5 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    let dot = v.style(ui.Style {
+        bg: .Some(if outline_only { rgba(0xFFFFFF, 0.0) } else { ui.Color.from_rgb(color, 1.0) })
+        radius: 9.0
+        border_w: if outline_only { 2.2 } else { 1.0 }
+        border: .Some(if outline_only { ui.Color.from_rgb(color, 1.0) } else { rgba(0x1D1F24, 0.10) })
+    })
+    v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: outer, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(action.clone())
+        attach_bar_action(mut v, .Options, TIP_NONE, action.clone(), s.input.bar_drag_moved)
+        v.describe_label(label)
+        v.rect("d", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: dot })
+    }
+}
+
+fn color_dot(mut v: ui.View<Msg>, s: State, key: str, color: u32, selected: bool, ix: u64, kind: PaletteKind, look: SwatchLook) {
+    let label = if look == .Outline { "Stroke color ${ix + 1u64} (outline)" }
+        else if kind == .Fill { "Fill color ${ix + 1u64}" }
+        else { "Color ${ix + 1u64}" }
+    swatch_dot(mut v, s, key, color, selected, look, label, Msg.PaletteTap { kind, ix })
+}
+
+fn fill_none_swatch(mut v: ui.View<Msg>, s: State, key: str, selected: bool, move action: Msg) {
+    let outer = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 13.0
+        border_w: if selected { 1.5 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    let sw = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 9.0
+        border_w: 1.2
+        border: .Some(COL_LINE)
+    })
+    v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: outer, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(action.clone())
+        attach_bar_action(mut v, .Options, TIP_NONE, action.clone(), s.input.bar_drag_moved)
+        v.describe_label("No fill")
+        v.stack("d", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: sw, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.col("x", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.image("i", ui.Size { w: 10.0, h: 10.0 }, s.icon_image(ICON_X, false))
+            }
+        }
+    }
+}
+
+fn fill_none_dot(mut v: ui.View<Msg>, s: State, key: str, selected: bool) {
+    fill_none_swatch(mut v, s, key, selected, Msg.SelectFillNone)
+}
+
+fn size_chip(mut v: ui.View<Msg>, s: State, key: str, ix: u64, selected: bool) {
+    let chip = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 13.0
+    })
+    let dot_size: f32 = 5.5 + ix.to_f32() * 3.2
+    let dot = v.style(ui.Style { bg: .Some(if selected { COL_ACCENT } else { COL_MUTED }), radius: dot_size * 0.5 })
+    v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: chip, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(Msg.SetSize(ix.to_u8()))
+        attach_bar_action(mut v, .Options, TIP_NONE, Msg.SetSize(ix.to_u8()), s.input.bar_drag_moved)
+        v.rect("d", ui.Box { w: .Fixed(dot_size), h: .Fixed(dot_size), style: dot })
+    }
+}
+
+fn shape_tool_icon(tool: u8) -> u64 {
+    if tool == TOOL_ELLIPSE { ICON_ELLIPSE }
+    else if tool == TOOL_RECT { ICON_RECTANGLE }
+    else if tool == TOOL_TRIANGLE { ICON_TRIANGLE }
+    else { ICON_LINE }
+}
+
+fn select_tool_icon(tool: u8) -> u64 {
+    if tool == TOOL_SELECT_RECT { ICON_SELECT_RECT } else { ICON_LASSO }
+}
+
+fn subtool_chip(mut v: ui.View<Msg>, s: State, key: str, icon: u64, tip: u8, selected: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 9.0
+        border_w: if selected { 1.2 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        attach_options_action(mut v, s, tip, move msg)
+        v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(icon, false))
+    }
+}
+
+fn eraser_mode_chip(mut v: ui.View<Msg>, s: State, key: str, label: str, tip: u8, selected: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 10.0
+        border_w: if selected { 1.2 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    v.row(key, ui.Box { w: .Fixed(60.0), h: .Fixed(30.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        attach_options_action(mut v, s, tip, move msg)
+        v.describe_label(label)
+        v.text("t", label, v.style(text_style(font(11.5, ui.FACE_BOLD), if selected { COL_ACCENT } else { COL_MUTED })))
+    }
+}
+
+fn options_pill(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 22.0
+        shadow_blur: 14.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.09
+        clip_children: true
+    })
+    let hint_st = v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED))
+    let is_text_tool = s.tool == TOOL_TEXT
+    let compact = options_compact(s)
+    let gap = if compact { 2.0 } else { 3.0 }
+    let padx = if compact { 6.0 } else { 8.0 }
+    let pill_h = if compact { 38.0 } else { 40.0 }
+    let content_w = options_content_w(s)
+    let view_w = options_view_w(s)
+    let offset = options_scroll_offset(s)
+    v.stack("opts_view", ui.Box {
+        w: .Fixed(view_w), h: .Fixed(pill_h), style: st, align: .Start, justify: .Center
+    }) { mut v =>
+        v.row("opts", ui.Box {
+            w: .Fixed(content_w), h: .Fixed(pill_h), align: .Center, gap, pad: ui.Insets.xy(padx, 0.0)
+        }) { mut v =>
+        if s.tool == TOOL_ERASER || s.input.stylus_button_down {
+            eraser_mode_chip(mut v, s, "erase_whole", "Whole", TIP_ERASER_WHOLE, !s.eraser_partial, Msg.SetEraserPartial(false))
+            eraser_mode_chip(mut v, s, "erase_part", "Partial", TIP_ERASER_PARTIAL, s.eraser_partial, Msg.SetEraserPartial(true))
+        } else if is_select_tool(s.tool) {
+            subtool_chip(mut v, s, "t_lasso", ICON_LASSO, TIP_LASSO, s.tool == TOOL_LASSO, Msg.SetTool(TOOL_LASSO))
+            subtool_chip(mut v, s, "t_rectsel", ICON_SELECT_RECT, TIP_SELECT_RECT, s.tool == TOOL_SELECT_RECT, Msg.SetTool(TOOL_SELECT_RECT))
+            v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
+            vdivider(mut v, "vsep", 20.0)
+            v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
+            if selection_count(s) > 0u64 {
+                let sel_col = selection_stroke_color(s)
+                let sel_ix: Option<u64> = match sel_col {
+                    .Some(c) => palette_find_color(s, .Pen, c),
+                    .None => Option.None
+                }
+                for i in 0..palette_kind_len(.Pen) {
+                    let is_cur = match sel_ix {
+                        .Some(k) => k == i,
+                        .None => false
+                    }
+                    swatch_dot(mut v, s, "c$i", palette_slot_color(s, .Pen, i), is_cur, .Outline,
+                        "Recolor selection: stroke color ${i + 1u64}",
+                        Msg.SelectionPaletteTap { kind: .Pen, ix: i })
+                }
+                if selection_has_fillable(s) {
+                    v.spacer("gsf0", .Fixed(1.0), .Fixed(1.0))
+                    vdivider(mut v, "vsep_sfill", 20.0)
+                    v.spacer("gsf1", .Fixed(1.0), .Fixed(1.0))
+                    let sel_fill = selection_fill_color(s)
+                    let none_sel = match sel_fill {
+                        .Some(f) => f == FILL_NONE,
+                        .None => false
+                    }
+                    fill_none_swatch(mut v, s, "fill_none", none_sel, Msg.SelectionFillNone)
+                    let fill_ix: Option<u64> = match sel_fill {
+                        .Some(f) if f != FILL_NONE => palette_find_color(s, .Fill, f),
+                        _ => Option.None
+                    }
+                    for i in 0..palette_kind_len(.Fill) {
+                        let is_cur = match fill_ix {
+                            .Some(k) => k == i,
+                            .None => false
+                        }
+                        swatch_dot(mut v, s, "f$i", palette_slot_color(s, .Fill, i), is_cur, .Filled,
+                            "Refill selection: fill color ${i + 1u64}",
+                            Msg.SelectionPaletteTap { kind: .Fill, ix: i })
+                    }
+                }
+                v.spacer("gsel0", .Fixed(1.0), .Fixed(1.0))
+                vdivider(mut v, "vsep_sel", 20.0)
+                v.spacer("gsel1", .Fixed(1.0), .Fixed(1.0))
+                v.row("sel_n", ui.Box { w: .Fixed(76.0), h: .Hug, align: .Center, justify: .Center }) { mut v =>
+                    v.text("t", "${selection_count(s)} sel.", v.style(text_style(font(11.5, ui.FACE_SEMIBOLD), COL_INK)))
+                }
+                let aspect_on = s.sel_keep_aspect
+                let aspect_st = v.style(ui.Style {
+                    bg: .Some(if aspect_on { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+                    hover_bg: .Some(COL_HOVER)
+                    pressed_bg: .Some(COL_PRESSED)
+                    radius: 10.0
+                    border_w: if aspect_on { 1.0 } else { 0.0 }
+                    border: .Some(if aspect_on { COL_ACCENT } else { COL_LINE })
+                })
+                v.row("sel_aspect", ui.Box {
+                    w: .Fixed(60.0), h: .Fixed(30.0), style: aspect_st, align: .Center, justify: .Center
+                }) { mut v =>
+                    v.on_click(Msg.ToggleSelAspect)
+                    attach_options_action(mut v, s, TIP_NONE, Msg.ToggleSelAspect)
+                    v.describe_label(if aspect_on { "Unlock aspect ratio" } else { "Lock aspect ratio" })
+                    v.text("t", "Aspect", v.style(text_style(font(11.5, ui.FACE_BOLD), if aspect_on { COL_ACCENT } else { COL_MUTED })))
+                }
+                let del_st = v.style(ui.Style {
+                    bg: .Some(COL_DANGER_SOFT)
+                    hover_bg: .Some(rgba(0xE5484D, 0.18))
+                    pressed_bg: .Some(rgba(0xE5484D, 0.26))
+                    radius: 13.0
+                })
+                v.row("sel_del", ui.Box {
+                    w: .Fixed(26.0), h: .Fixed(26.0), style: del_st, align: .Center, justify: .Center
+                }) { mut v =>
+                    v.on_click(Msg.DeleteSelection)
+                    attach_options_action(mut v, s, TIP_DELETE_SELECTION, Msg.DeleteSelection)
+                    v.describe_label("Delete selection")
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_TRASH, false))
+                }
+            } else {
+                let hint = if s.tool == TOOL_LASSO { "Draw around ink or text to select" } else { "Drag a box around ink or text" }
+                v.col("hint", ui.Box { w: .Fixed(188.0), h: .Hug, justify: .Center }) { mut v =>
+                    v.text("t", hint, hint_st)
+                }
+            }
+        } else if compact {
+            let is_shape = is_shape_tool(s.tool)
+            if !is_text_tool {
+                subtool_chip(mut v, s, "t_line", ICON_LINE, TIP_LINE, s.tool == TOOL_LINE, Msg.SetTool(TOOL_LINE))
+                subtool_chip(mut v, s, "t_ellipse", ICON_ELLIPSE, TIP_ELLIPSE, s.tool == TOOL_ELLIPSE, Msg.SetTool(TOOL_ELLIPSE))
+                subtool_chip(mut v, s, "t_rect", ICON_RECTANGLE, TIP_RECT, s.tool == TOOL_RECT, Msg.SetTool(TOOL_RECT))
+                subtool_chip(mut v, s, "t_tri", ICON_TRIANGLE, TIP_TRIANGLE, s.tool == TOOL_TRIANGLE, Msg.SetTool(TOOL_TRIANGLE))
+                v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
+                vdivider(mut v, "vsep", 20.0)
+                v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
+            }
+            if is_shape {
+                let sn = palette_kind_len(.Pen)
+                for i in 0..sn {
+                    color_dot(mut v, s, "c$i", palette_slot_color(s, .Pen, i), s.pen_color_ix == i, i, .Pen, .Outline)
+                }
+                if shape_supports_fill(s.tool) {
+                    v.spacer("gfr0", .Fixed(1.0), .Fixed(1.0))
+                    vdivider(mut v, "vsep_fill", 20.0)
+                    v.spacer("gfr1", .Fixed(1.0), .Fixed(1.0))
+                    fill_none_dot(mut v, s, "fill_none", s.fill_color == FILL_NONE)
+                    let fn_pal = palette_kind_len(.Fill)
+                    for i in 0..fn_pal {
+                        let sel = s.fill_color != FILL_NONE && s.fill_color_ix == i
+                        color_dot(mut v, s, "f$i", palette_slot_color(s, .Fill, i), sel, i, .Fill, .Filled)
+                    }
+                }
+            } else {
+                let n = palette_kind_len(.Pen)
+                let text_col = if s.text.active { s.text.color } else { s.pen_color }
+                let cur: Option<u64> = if is_text_tool && s.text.active {
+                    palette_find_color(s, .Pen, text_col)
+                } else { Option.Some(s.pen_color_ix) }
+                for i in 0..n {
+                    let is_cur = match cur {
+                        .Some(c) => c == i,
+                        .None => false
+                    }
+                    color_dot(mut v, s, "c$i", palette_slot_color(s, .Pen, i), is_cur, i, .Pen, .Filled)
+                }
+            }
+            v.spacer("g2", .Fixed(1.0), .Fixed(1.0))
+            vdivider(mut v, "vsep2", 20.0)
+            v.spacer("g3", .Fixed(1.0), .Fixed(1.0))
+            let size_cur = if is_text_tool && s.text.active { text_size_ix(s.text.size) } else { s.size_ix.to_u64() }
+            for i in 0..3u64 {
+                size_chip(mut v, s, "s$i", i, size_cur == i)
+            }
+            if is_text_tool && s.text.active {
+                v.spacer("g4", .Fixed(1.0), .Fixed(1.0))
+                vdivider(mut v, "vsep3", 20.0)
+                v.spacer("g5", .Fixed(1.0), .Fixed(1.0))
+                let del_st = v.style(ui.Style {
+                    bg: .Some(COL_DANGER_SOFT)
+                    hover_bg: .Some(rgba(0xE5484D, 0.16))
+                    pressed_bg: .Some(rgba(0xE5484D, 0.24))
+                    radius: 13.0
+                })
+                v.row("text_del", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: del_st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.DeleteText)
+                    attach_options_action(mut v, s, TIP_DELETE_TEXT, Msg.DeleteText)
+                    v.describe_label("Delete text")
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_TRASH, false))
+                }
+                let done_st = v.style(ui.Style {
+                    bg: .Some(COL_ACCENT)
+                    hover_bg: .Some(COL_ACCENT_PRESSED)
+                    pressed_bg: .Some(COL_ACCENT_DEEP)
+                    radius: 13.0
+                })
+                v.row("text_done", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: done_st, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.CommitText)
+                    attach_options_action(mut v, s, TIP_DONE_TEXT, Msg.CommitText)
+                    v.describe_label("Done editing text")
+                    v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_CHECK, true))
+                }
+            }
+        } else {
+            let kind = palette_kind_for_tool(s.tool)
+            let n = palette_kind_len(kind)
+            let cur = if kind == .Highlight { s.hl_color_ix } else { s.pen_color_ix }
+            for i in 0..n {
+                color_dot(mut v, s, "c$i", palette_slot_color(s, kind, i), cur == i, i, kind, .Filled)
+            }
+            v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
+            vdivider(mut v, "vsep", 20.0)
+            v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
+            for i in 0..3u64 {
+                size_chip(mut v, s, "s$i", i, s.size_ix.to_u64() == i)
+            }
+        }
+        }
+        v.margin_x(-offset, 0.0)
+    }
+    attach_bar_scroll_drag(mut v, .Options)
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dx, dy, .. } => .Send(Msg.ScrollBy { area: .Options, dy: dx + dy, t_ns: ev.time_ns })
+            _ => .Pass
+        }
+    }
+}
+
+/// Bottom-bar mode toggle: accent = this pointer source draws with the active tool, plain =
+/// it pans/scrolls. Press-and-hold shows the anchored tooltip; dragging horizontally scrolls
+/// the toolbar instead of activating the button.
+fn mode_toggle_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, draws: bool, tip: u8, label: str, move msg: Msg) {
+    let action_st = v.style(ui.Style {
+        bg: .Some(if draws { COL_ACCENT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(if draws { COL_ACCENT_PRESSED } else { COL_HOVER })
+        pressed_bg: .Some(if draws { COL_ACCENT_PRESSED } else { COL_PRESSED })
+        radius: 18.0
+        animate: true
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    v.row(key, ui.Box { w: .Fixed(TOOLBAR_BTN), h: .Fixed(TOOLBAR_BTN), style: action_st, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        attach_bar_action(mut v, .Toolbar, tip, move msg, s.input.bar_drag_moved)
+        v.describe_label(label)
+        v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(icon, draws))
+    }
+}
+
+/// Bottom tool palette. The pill is clipped to the viewport and scrolls horizontally when
+/// its wider content (e.g. after the stylus-only toggle appears, or on narrow phones) no
+/// longer fits; drags anywhere on the toolbar and wheel deltas both scroll it.
+fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 25.0
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.10
+        clip_children: true
+    })
+    let content_w = toolbar_content_w(s)
+    let view_w = toolbar_view_w(s)
+    let offset = toolbar_scroll_offset(s)
+    let can_undo = s.history.undo.len() > 0u64 && s.input.gesture == Gesture.Idle
+    let can_redo = s.history.redo.len() > 0u64 && s.input.gesture == Gesture.Idle
+    let held_erase = s.input.stylus_button_down
+    v.stack("toolbar_view", ui.Box {
+        w: .Fixed(view_w), h: .Fixed(TOOLBAR_H), style: st, align: .Start, justify: .Center
+    }) { mut v =>
+        v.row("toolbar", ui.Box {
+            w: .Fixed(content_w), h: .Fixed(TOOLBAR_H), align: .Center, gap: TOOLBAR_GAP,
+            pad: ui.Insets.xy(TOOLBAR_PAD_X, 0.0)
+        }) { mut v =>
+            tool_button(mut v, s, "pen", ICON_PEN, if !held_erase && s.tool == TOOL_PEN { .Active } else { .Idle }, TIP_PEN, Msg.SetTool(TOOL_PEN))
+            tool_button(mut v, s, "hl", ICON_HIGHLIGHTER, if !held_erase && s.tool == TOOL_HIGHLIGHT { .Active } else { .Idle }, TIP_HIGHLIGHTER, Msg.SetTool(TOOL_HIGHLIGHT))
+            tool_button(mut v, s, "er", ICON_ERASER, if held_erase || s.tool == TOOL_ERASER { .Active } else { .Idle }, TIP_ERASER, Msg.SetTool(TOOL_ERASER))
+            tool_button(mut v, s, "text", ICON_TEXT, if !held_erase && s.tool == TOOL_TEXT { .Active } else { .Idle }, TIP_TEXT_TOOL, Msg.SetTool(TOOL_TEXT))
+            let shape_icon = if is_shape_tool(s.tool) { shape_tool_icon(s.tool) } else { shape_tool_icon(s.last_shape_tool) }
+            tool_button(mut v, s, "shapes", shape_icon, if !held_erase && is_shape_tool(s.tool) { .Active } else { .Idle }, TIP_SHAPES, Msg.SetTool(s.last_shape_tool))
+            let sel_icon = if is_select_tool(s.tool) { select_tool_icon(s.tool) } else { select_tool_icon(s.last_select_tool) }
+            tool_button(mut v, s, "select", sel_icon, if !held_erase && is_select_tool(s.tool) { .Active } else { .Idle }, TIP_SELECT, Msg.SetTool(s.last_select_tool))
+            v.spacer("g1", .Fixed(2.0), .Fixed(1.0))
+            vdivider(mut v, "sep1", 22.0)
+            v.spacer("g2", .Fixed(2.0), .Fixed(1.0))
+            tool_button(mut v, s, "undo", ICON_UNDO, if can_undo { .Idle } else { .Disabled }, TIP_UNDO, Msg.Undo)
+            tool_button(mut v, s, "redo", ICON_REDO, if can_redo { .Idle } else { .Disabled }, TIP_REDO, Msg.Redo)
+            v.spacer("g3", .Fixed(2.0), .Fixed(1.0))
+            vdivider(mut v, "sep2", 22.0)
+            v.spacer("g4", .Fixed(2.0), .Fixed(1.0))
+            mode_toggle_button(
+                mut v, s, "finger_toggle", ICON_POINTER, s.finger_draw, TIP_FINGER_MODE,
+                if s.finger_draw { "Finger draws" } else { "Finger scrolls" },
+                Msg.ToggleFingerMode
+            )
+            if s.input.stylus_seen {
+                mode_toggle_button(
+                    mut v, s, "stylus_toggle", ICON_STYLUS, s.stylus_draw, TIP_STYLUS_MODE,
+                    if s.stylus_draw { "Stylus draws" } else { "Stylus scrolls" },
+                    Msg.ToggleStylusMode
+                )
+            }
+        }
+        v.margin_x(-offset, 0.0)
+    }
+    attach_bar_scroll_drag(mut v, .Toolbar)
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dx, dy, .. } => .Send(Msg.ScrollBy { area: .Toolbar, dy: dx + dy, t_ns: ev.time_ns })
+            _ => .Pass
+        }
+    }
+}

@@ -1,0 +1,21 @@
+/// Shared helpers for the split core test files.
+namespace bn
+
+fn new_editor() -> State {
+    let s = State.new()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    fire(mut s, Msg.CreateNotebook(TEMPLATE_RULED))
+    s
+}
+
+fn draw_line(mut s: State, x0: f32, y0: f32, x1: f32, y1: f32) {
+    fire(mut s, Msg.Press { mode: Gesture.Draw, x: x0, y: y0, p: 0.4 })
+    fire(mut s, Msg.Move { x: x1, y: y1, p: 0.8 })
+    fire(mut s, Msg.Release)
+}
+
+fn page_of(s: State) -> Page {
+    let .Some((ni, pi)) = s.page_slot() else { return Page {} }
+    s.doc.notebooks[ni].pages[pi].clone()
+}

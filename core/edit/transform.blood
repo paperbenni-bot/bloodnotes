@@ -50,8 +50,8 @@ pub fn selection_knob_point(b: InkBBox, scale: f32) -> (f32, f32) {
 
 /// Position of a scaling handle in page coordinates.
 pub fn selection_handle_point(b: InkBBox, h: SelectionHandle) -> (f32, f32) {
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
+    let cx = b.center_x()
+    let cy = b.center_y()
     match h {
         .ScaleTopLeft => (b.x0, b.y0),
         .ScaleTop => (cx, b.y0),
@@ -67,8 +67,8 @@ pub fn selection_handle_point(b: InkBBox, h: SelectionHandle) -> (f32, f32) {
 
 /// Fixed anchor point (opposite handle / opposite edge midpoint) for a scaling handle.
 pub fn selection_handle_anchor(b: InkBBox, h: SelectionHandle) -> (f32, f32) {
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
+    let cx = b.center_x()
+    let cy = b.center_y()
     match h {
         .ScaleTopLeft => (b.x1, b.y1),
         .ScaleTop => (cx, b.y1),
@@ -93,7 +93,7 @@ pub fn selection_handle_hit(s: State, x: f32, y: f32, scale: f32) -> SelectionHa
     if dx * dx + dy * dy <= kr * kr { return .Rotate }
     // Shrink the hit radius for very thin selections so midpoint handles on opposite edges
     // never swallow taps/drags in the move area between them.
-    let min_dim = std.num.min<f32>(b.x1 - b.x0, b.y1 - b.y0)
+    let min_dim = std.num.min<f32>(b.width(), b.height())
     let r = std.num.min<f32>(SEL_HANDLE_HIT / sc, std.num.max<f32>(3.0 / sc, min_dim * 0.3))
     let best_d = r * r
     let best = SelectionHandle.Miss
@@ -133,8 +133,8 @@ pub fn selection_map_point(s: State, b: InkBBox, x: f32, y: f32) -> (f32, f32) {
     let sy = s.input.sel_scale_y
     let qx = ax + (x - ax) * sx
     let qy = ay + (y - ay) * sy
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
+    let cx = b.center_x()
+    let cy = b.center_y()
     let c1x = ax + (cx - ax) * sx
     let c1y = ay + (cy - ay) * sy
     let theta = s.input.sel_rot * 3.14159265 / 180.0
@@ -165,10 +165,7 @@ pub fn selection_live_bbox(s: State) -> Option<InkBBox> {
     if s.input.sel_action == .Idle { return selection_bbox(s) }
     let b = s.input.sel_bbox
     match s.input.sel_action {
-        .Move => .Some(InkBBox {
-            x0: b.x0 + s.input.sel_dx, y0: b.y0 + s.input.sel_dy,
-            x1: b.x1 + s.input.sel_dx, y1: b.y1 + s.input.sel_dy,
-        }),
+        .Move => .Some(b.translated(s.input.sel_dx, s.input.sel_dy)),
         .Scale => {
             let ax = s.input.sel_anchor_x
             let ay = s.input.sel_anchor_y
@@ -185,10 +182,12 @@ pub fn selection_live_bbox(s: State) -> Option<InkBBox> {
             let theta = s.input.sel_rot * 3.14159265 / 180.0
             let c = std.f32.abs(std.f32.cos(theta))
             let sn = std.f32.abs(std.f32.sin(theta))
-            let cx = (b.x0 + b.x1) * 0.5 + s.input.sel_dx
-            let cy = (b.y0 + b.y1) * 0.5 + s.input.sel_dy
-            let hw = ((b.x1 - b.x0) * c + (b.y1 - b.y0) * sn) * 0.5
-            let hh = ((b.x1 - b.x0) * sn + (b.y1 - b.y0) * c) * 0.5
+            let cx = b.center_x() + s.input.sel_dx
+            let cy = b.center_y() + s.input.sel_dy
+            let bw = b.width()
+            let bh = b.height()
+            let hw = (bw * c + bh * sn) * 0.5
+            let hh = (bw * sn + bh * c) * 0.5
             .Some(InkBBox { x0: cx - hw, y0: cy - hh, x1: cx + hw, y1: cy + hh })
         }
         .Idle => selection_bbox(s),
@@ -277,8 +276,8 @@ pub fn start_selection_transform(
         }
     }
     s.input.sel_preview = move tris
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
+    let cx = b.center_x()
+    let cy = b.center_y()
     s.input.sel_bbox = b
     s.input.sel_action = action
     s.input.sel_handle = handle
@@ -316,8 +315,8 @@ fn update_selection_scale(mut s: State, x: f32, y: f32) {
     let (hx, hy) = selection_handle_point(b, h)
     let odx = hx - ax
     let ody = hy - ay
-    let bw = std.num.max<f32>(b.x1 - b.x0, 0.001)
-    let bh = std.num.max<f32>(b.y1 - b.y0, 0.001)
+    let bw = std.num.max<f32>(b.width(), 0.001)
+    let bh = std.num.max<f32>(b.height(), 0.001)
     let min_k: f32 = 0.05
     let max_k: f32 = 20.0
     let corner = selection_handle_is_corner(h)
@@ -400,8 +399,8 @@ fn update_selection_scale(mut s: State, x: f32, y: f32) {
 pub fn update_selection_transform(mut s: State, x: f32, y: f32) {
     if s.input.sel_action == .Idle { return }
     let b = s.input.sel_bbox
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
+    let cx = b.center_x()
+    let cy = b.center_y()
     let (pw, ph) = s.page_size()
     let old_dx = s.input.sel_dx
     let old_dy = s.input.sel_dy
@@ -494,8 +493,8 @@ pub fn selection_transform_text(s: State, old: TextBox) -> TextBox {
         },
         .Rotate => {
             let h = text_box_height_in(s, old)
-            let cx = (b.x0 + b.x1) * 0.5
-            let cy = (b.y0 + b.y1) * 0.5
+            let cx = b.center_x()
+            let cy = b.center_y()
             let ocx = old.x + old.w * 0.5
             let ocy = old.y + h * 0.5
             let theta = s.input.sel_rot * 3.14159265 / 180.0
@@ -536,7 +535,7 @@ pub fn selection_transform_text(s: State, old: TextBox) -> TextBox {
                 x: 0.0, y: 0.0, w: nw, text: old.text.clone(), size: nsz, color: old.color, rot: old.rot
             }
             let nh = text_box_height_in(s, probe)
-            let sel_cy = (b.y0 + b.y1) * 0.5
+            let sel_cy = b.center_y()
             let ny = if ay < sel_cy - 0.01 { ny0 }
                 else if ay > sel_cy + 0.01 { ny1 - nh }
                 else { (ny0 + ny1) * 0.5 - nh * 0.5 }
@@ -700,8 +699,8 @@ pub fn finish_selection_transform(mut s: State, commit: bool) {
 /// Agent helper: drag the current selection by a page-point delta (or leave the preview active).
 pub fn agent_selection_move(mut s: State, dx: f32, dy: f32, preview_only: bool) {
     let .Some(b) = selection_bbox(s) else { return }
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
+    let cx = b.center_x()
+    let cy = b.center_y()
     fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 1_000_000u64 })
     fire(mut s, Msg.Move { x: cx + dx, y: cy + dy, p: 0.55, t_ns: 2_000_000u64 })
     if !preview_only { fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 }) }
@@ -713,8 +712,8 @@ pub fn agent_selection_scale(mut s: State, factor: f32) {
     let .Some(b) = selection_bbox(s) else { return }
     let px = b.x1
     let py = b.y1
-    let tx = b.x0 + (b.x1 - b.x0) * factor
-    let ty = b.y0 + (b.y1 - b.y0) * factor
+    let tx = b.x0 + b.width() * factor
+    let ty = b.y0 + b.height() * factor
     fire(mut s, Msg.Press { mode: Gesture.Select, x: px, y: py, p: 0.55, t_ns: 1_000_000u64 })
     fire(mut s, Msg.Move { x: tx, y: ty, p: 0.55, t_ns: 2_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
@@ -724,8 +723,8 @@ pub fn agent_selection_scale(mut s: State, factor: f32) {
 pub fn agent_selection_rotate(mut s: State, degrees: f32) {
     let .Some(b) = selection_bbox(s) else { return }
     let pg = editor_page_geom(s, s.view.width, s.view.height)
-    let cx = (b.x0 + b.x1) * 0.5
-    let cy = (b.y0 + b.y1) * 0.5
+    let cx = b.center_x()
+    let cy = b.center_y()
     let (kx, ky) = selection_knob_point(b, pg.scale)
     let rad = std.f32.sqrt((kx - cx) * (kx - cx) + (ky - cy) * (ky - cy))
     let a0 = std.f32.atan2(ky - cy, kx - cx)

@@ -24,58 +24,17 @@ fn push_line(mut out: Vec<Seg>, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, ink:
     out.push(Seg { x0, y0, cx: x0, cy: y0, x1, y1, w: std.num.max<f32>(0.5, w), ink, caps, kind: 0u8 })
 }
 
-/// Template pattern segments in page points transformed through `g`. `spacing` is the
-/// effective pattern spacing (0 uses the template default).
+/// Template pattern segments transformed into canvas coordinates through `g`.
 fn template_segs(mut out: Vec<Seg>, template: u8, spacing: f32, g: PageGeom, alpha: f32, pw: f32, ph: f32) {
-    let sc = g.scale
-    let sp = template_effective_spacing(template, spacing)
-    if template == TEMPLATE_RULED {
-        if sp <= 0.0 { return }
-        let ink = ui.Color.from_rgb(0xD9DDE7u32, alpha)
-        let y: f32 = 92.0
-        while y < ph - 54.0 {
-            push_line(mut out, g.x + 44.0 * sc, g.y + y * sc, g.x + (pw - 38.0) * sc, g.y + y * sc, 0.8 * sc, ink, 0u32)
-            y += sp
-        }
-    } else if template == TEMPLATE_GRID {
-        if sp <= 0.0 { return }
-        let ink = ui.Color.from_rgb(0xDCE0EAu32, alpha)
-        let x: f32 = 36.0
-        while x < pw - 30.0 {
-            push_line(mut out, g.x + x * sc, g.y + 36.0 * sc, g.x + x * sc, g.y + (ph - 36.0) * sc, 0.7 * sc, ink, 0u32)
-            x += sp
-        }
-        let y: f32 = 36.0
-        while y < ph - 30.0 {
-            push_line(mut out, g.x + 36.0 * sc, g.y + y * sc, g.x + (pw - 36.0) * sc, g.y + y * sc, 0.7 * sc, ink, 0u32)
-            y += sp
-        }
-    } else if template == TEMPLATE_DOTS {
-        if sp <= 0.0 { return }
-        let ink = ui.Color.from_rgb(0xAEB5C4u32, alpha)
-        let y: f32 = 38.0
-        while y < ph - 30.0 {
-            let x: f32 = 38.0
-            while x < pw - 30.0 {
-                let px = g.x + x * sc
-                let py = g.y + y * sc
-                push_line(mut out, px, py, px + 0.001, py, std.num.max<f32>(1.4, 2.2 * sc), ink, ui.CAP_ROUND)
-                x += sp
-            }
-            y += sp
-        }
-    } else if template == TEMPLATE_MUSIC {
-        if sp <= 0.0 { return }
-        let ink = ui.Color.from_rgb(0xD5D9E2u32, alpha)
-        let line_gap = std.num.clamp<f32>(sp / 9.0, 4.0, 14.0)
-        let top: f32 = 64.0
-        while top + line_gap * 4.0 < ph - 54.0 {
-            for li in 0..5u64 {
-                let y = top + line_gap * li.to_f32()
-                push_line(mut out, g.x + 46.0 * sc, g.y + y * sc, g.x + (pw - 24.0) * sc, g.y + y * sc, 0.8 * sc, ink, 0u32)
-            }
-            top += sp
-        }
+    let pat = paper_pattern(template, spacing, pw, ph)
+    for i in 0..pat.len() {
+        let p = pat[i]
+        let ink = ui.Color.from_rgb(p.color, alpha)
+        let w = if p.dot { std.num.max<f32>(1.4, p.width * g.scale) } else { p.width * g.scale }
+        let caps: u32 = if p.dot { ui.CAP_ROUND } else { 0u32 }
+        push_line(
+            mut out, g.x + p.x0 * g.scale, g.y + p.y0 * g.scale,
+            g.x + p.x1 * g.scale, g.y + p.y1 * g.scale, w, ink, caps)
     }
 }
 
@@ -151,21 +110,21 @@ fn paper_pick(s: State, form: PaperForm) -> PaperPick {
             } else { TEMPLATE_RULED }
         } else { template_for_add_kind(kind) }
         let sz = if s.page_mgr.add_size_ix == PAGE_SIZE_KEEP { PAGE_SIZE_KEEP }
-            else { std.num.min<u64>(s.page_mgr.add_size_ix, PAGE_SIZE_COUNT - 1u64) }
+            else { clamp_size_ix(s.page_mgr.add_size_ix) }
         return PaperPick {
             template: t
-            spacing_ix: std.num.min<u64>(s.page_mgr.add_spacing_ix, 2u64)
+            spacing_ix: clamp_density_ix(s.page_mgr.add_spacing_ix)
             size_ix: sz
             landscape: s.page_mgr.add_landscape
             duplicate: dup
         }
     }
-    let t = std.num.min<u64>(s.paper.template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
+    let t = clamp_template(s.paper.template)
     let sz = if form == .EditPage && s.paper.size_ix == PAGE_SIZE_KEEP { PAGE_SIZE_KEEP }
         else if s.paper.size_ix < PAGE_SIZE_COUNT { s.paper.size_ix } else { 0u64 }
     PaperPick {
         template: t
-        spacing_ix: std.num.min<u64>(s.paper.spacing_ix, 2u64)
+        spacing_ix: clamp_density_ix(s.paper.spacing_ix)
         size_ix: sz
         landscape: s.paper.landscape
         duplicate: false
@@ -254,13 +213,8 @@ fn paper_choice_chip(mut v: ui.View<Msg>, key: str, label: str, selected: bool, 
     }
 }
 
-fn paper_tile(
-    mut v: ui.View<Msg>, s: State, form: PaperForm, pick: PaperPick, template: u8,
-    tile_w: f32, preview_h: f32, selected: bool
-) {
-    let spacing = template_spacing_option(template, pick.spacing_ix)
-    let (pw, ph) = paper_dims_for_pick(s, form, pick)
-    let st = v.style(ui.Style {
+fn paper_tile_style(mut v: ui.View<Msg>, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
         bg: .Some(COL_SURFACE)
         hover_bg: .Some(COL_CARD_HOVER)
         pressed_bg: .Some(COL_HOVER)
@@ -274,8 +228,31 @@ fn paper_tile(
         animate: true
         transition: .Curve(motion.SETTLE.enter)
     })
-    let pv_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 11.0, clip_children: true, border_w: 1.0, border: .Some(COL_LINE) })
-    let name_st = v.style(text_style(font(12.0, ui.FACE_BOLD), if selected { COL_ACCENT } else { COL_INK }))
+}
+
+fn paper_tile_name_style(mut v: ui.View<Msg>, selected: bool) -> ui.StyleId {
+    v.style(text_style(font(12.0, ui.FACE_BOLD), if selected { COL_ACCENT } else { COL_INK }))
+}
+
+fn paper_tile_preview_style(mut v: ui.View<Msg>, selected_bg: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if selected_bg { COL_ACCENT_SOFT } else { COL_CHIP_OFF })
+        radius: 11.0
+        clip_children: true
+        border_w: 1.0
+        border: .Some(COL_LINE)
+    })
+}
+
+fn paper_tile(
+    mut v: ui.View<Msg>, s: State, form: PaperForm, pick: PaperPick, template: u8,
+    tile_w: f32, preview_h: f32, selected: bool
+) {
+    let spacing = template_spacing_option(template, pick.spacing_ix)
+    let (pw, ph) = paper_dims_for_pick(s, form, pick)
+    let st = paper_tile_style(mut v, selected)
+    let pv_st = paper_tile_preview_style(mut v, false)
+    let name_st = paper_tile_name_style(mut v, selected)
     let box_w = std.num.max<f32>(20.0, tile_w - 12.0)
     v.col("tpl_${template}", ui.Box { w: .Fixed(tile_w), h: .Hug, style: st, gap: 6.0, align: .Center }) { mut v =>
         v.on_click(paper_msg_template(form, template))
@@ -292,28 +269,9 @@ fn paper_tile(
 fn paper_duplicate_tile(
     mut v: ui.View<Msg>, s: State, tile_w: f32, preview_h: f32, selected: bool
 ) {
-    let st = v.style(ui.Style {
-        bg: .Some(COL_SURFACE)
-        hover_bg: .Some(COL_CARD_HOVER)
-        pressed_bg: .Some(COL_HOVER)
-        radius: 16.0
-        pad: ui.Insets.all(6.0)
-        border_w: if selected { 1.8 } else { 0.0 }
-        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
-        shadow_blur: 10.0
-        shadow_dy: 3.0
-        shadow_alpha: 0.05
-        animate: true
-        transition: .Curve(motion.SETTLE.enter)
-    })
-    let pv_st = v.style(ui.Style {
-        bg: .Some(if selected { COL_ACCENT_SOFT } else { COL_CHIP_OFF })
-        radius: 11.0
-        clip_children: true
-        border_w: 1.0
-        border: .Some(COL_LINE)
-    })
-    let name_st = v.style(text_style(font(12.0, ui.FACE_BOLD), if selected { COL_ACCENT } else { COL_INK }))
+    let st = paper_tile_style(mut v, selected)
+    let pv_st = paper_tile_preview_style(mut v, selected)
+    let name_st = paper_tile_name_style(mut v, selected)
     let box_w = std.num.max<f32>(20.0, tile_w - 12.0)
     v.col("tpl_dup", ui.Box { w: .Fixed(tile_w), h: .Hug, style: st, gap: 6.0, align: .Center }) { mut v =>
         v.on_click(Msg.SetAddPageKind(.Duplicate))

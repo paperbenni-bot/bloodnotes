@@ -1,0 +1,249 @@
+/// Stroke capture and eraser geometry/commit operations.
+namespace bn
+
+fn seg_dist2(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+    let vx = bx - ax
+    let vy = by - ay
+    let wx = px - ax
+    let wy = py - ay
+    let len2 = vx * vx + vy * vy
+    let t = if len2 > 0.00001 { std.num.clamp<f32>((wx * vx + wy * vy) / len2, 0.0, 1.0) } else { 0.0 }
+    let dx = px - (ax + t * vx)
+    let dy = py - (ay + t * vy)
+    dx * dx + dy * dy
+}
+
+fn erase_hit(st: Stroke, x: f32, y: f32) -> bool {
+    let reach = ERASER_RADIUS + st.size * 0.5
+    let r2 = reach * reach
+    let n = st.points.len()
+    if n == 0u64 { return false }
+    if n == 1u64 {
+        let dx = st.points[0].x - x
+        let dy = st.points[0].y - y
+        return dx * dx + dy * dy <= r2
+    }
+    for i in 1..n {
+        let a = st.points[i - 1u64]
+        let b = st.points[i]
+        if seg_dist2(a.x, a.y, b.x, b.y, x, y) <= r2 { return true }
+    }
+    false
+}
+
+fn erase_at(mut s: State, x: f32, y: f32) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let any = for i in 0..page.strokes.len() {
+        if erase_hit(page.strokes[i], x, y) { break true }
+    } else { false }
+    if !any { return }
+    commit_pending(mut s)
+    let page2 = s.doc.notebooks[ni].pages[pi]
+    let kept: Vec<Stroke> = []
+    for i in 0..page2.strokes.len() {
+        if !erase_hit(page2.strokes[i], x, y) { kept.push(page2.strokes[i].clone()) }
+    }
+    s.doc.notebooks[ni].pages[pi].strokes = move kept
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    mark_dirty(mut s)
+}
+
+fn add_erase_targets(mut s: State, x: f32, y: f32) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let page = s.doc.notebooks[ni].pages[pi]
+    for i in 0..page.strokes.len() {
+        if !erase_hit(page.strokes[i], x, y) { continue }
+        let present = for k in 0..s.input.erase_targets.len() {
+            if s.input.erase_targets[k] == i { break true }
+        } else { false }
+        if !present { s.input.erase_targets.push(i) }
+    }
+}
+
+/// Removes the strokes collected by the whole-object eraser preview. Call on release.
+fn commit_whole_erase(mut s: State) -> bool {
+    let n_targets = s.input.erase_targets.len()
+    if n_targets == 0u64 { return false }
+    let .Some((ni, pi)) = s.page_slot() else {
+        s.input.erase_targets.clear()
+        return false
+    }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let kept: Vec<Stroke> = []
+    for i in 0..page.strokes.len() {
+        let skip = for k in 0..n_targets {
+            if s.input.erase_targets[k] == i { break true }
+        } else { false }
+        if !skip { kept.push(page.strokes[i].clone()) }
+    }
+    if kept.len() == page.strokes.len() {
+        s.input.erase_targets.clear()
+        return false
+    }
+    commit_pending(mut s)
+    s.doc.notebooks[ni].pages[pi].strokes = move kept
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    mark_dirty(mut s)
+    s.input.erase_targets.clear()
+    true
+}
+
+fn lerp_pt(a: Pt, b: Pt, t: f32) -> Pt {
+    Pt { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, p: a.p + (b.p - a.p) * t }
+}
+
+fn close_erase_piece(mut out: Vec<Stroke>, st: Stroke, mut cur: Vec<Pt>) {
+    if cur.len() == 0u64 { return }
+    let pts = std.mem.replace(mut cur, [])
+    out.push(Stroke { tool: st.tool, color: st.color, size: st.size, points: move pts })
+}
+
+/// Cuts one stroke around an eraser disc, appending the surviving pieces to `out`. The stroke
+/// is replaced by zero, one or more smaller strokes split at the circle boundary; a stroke
+/// whose centreline never enters the disc is re-emitted unchanged. Returns true if it changed.
+fn erase_partial_stroke(st: Stroke, x: f32, y: f32, mut out: Vec<Stroke>) -> bool {
+    let r = ERASER_RADIUS + st.size * 0.5
+    let r2 = r * r
+    let n = st.points.len()
+    if n == 0u64 { return false }
+    if n == 1u64 {
+        let p0 = st.points[0]
+        let dx = p0.x - x
+        let dy = p0.y - y
+        if dx * dx + dy * dy <= r2 { return true }
+        out.push(st.clone())
+        return false
+    }
+    let changed = false
+    let cur: Vec<Pt> = []
+    for i in 1..n {
+        let a = st.points[i - 1u64]
+        let b = st.points[i]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let fx = a.x - x
+        let fy = a.y - y
+        let A = dx * dx + dy * dy
+        let C = fx * fx + fy * fy - r2
+        let has_inside = false
+        let s_t: f32 = 0.0
+        let e_t: f32 = 1.0
+        if A < 1.0e-9 {
+            if C <= 0.0 { has_inside = true }
+        } else {
+            let B = 2.0 * (fx * dx + fy * dy)
+            let disc = B * B - 4.0 * A * C
+            if disc > 0.0 {
+                let sq = std.f32.sqrt(disc)
+                let r1 = (-B - sq) / (2.0 * A)
+                let r2b = (-B + sq) / (2.0 * A)
+                let lo = std.num.max<f32>(r1, 0.0)
+                let hi = std.num.min<f32>(r2b, 1.0)
+                if hi > lo {
+                    has_inside = true
+                    s_t = lo
+                    e_t = hi
+                }
+            }
+        }
+        if !has_inside {
+            if cur.len() == 0u64 { cur.push(a) }
+            cur.push(b)
+        } else {
+            changed = true
+            // Prefix outside the disc (a..entry) becomes its own piece.
+            if s_t > 0.0001 {
+                if cur.len() == 0u64 { cur.push(a) }
+                cur.push(lerp_pt(a, b, s_t))
+                close_erase_piece(mut out, st, mut cur)
+            } else {
+                close_erase_piece(mut out, st, mut cur)
+            }
+            // Suffix outside the disc (exit..b) starts a fresh piece.
+            if e_t < 0.9999 {
+                cur.push(lerp_pt(a, b, e_t))
+                cur.push(b)
+            }
+        }
+    }
+    close_erase_piece(mut out, st, mut cur)
+    changed
+}
+
+fn erase_partial_at(mut s: State, x: f32, y: f32) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let kept: Vec<Stroke> = []
+    let any = false
+    for i in 0..page.strokes.len() {
+        let st = page.strokes[i]
+        if !erase_hit(st, x, y) {
+            kept.push(st.clone())
+        } else if erase_partial_stroke(st, x, y, mut kept) {
+            any = true
+        } else {
+            kept.push(st.clone())
+        }
+    }
+    if !any { return }
+    commit_pending(mut s)
+    s.doc.notebooks[ni].pages[pi].strokes = move kept
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    mark_dirty(mut s)
+}
+
+/// Applies one eraser sample according to the selected mode. Whole-object mode only collects
+/// preview targets until release; partial mode trims/splits strokes immediately.
+fn erase_point(mut s: State, x: f32, y: f32) {
+    if s.eraser_partial {
+        erase_partial_at(mut s, x, y)
+    } else {
+        add_erase_targets(mut s, x, y)
+    }
+}
+
+fn append_point(mut s: State, x: f32, y: f32, p: f32) {
+    let n = s.input.current.points.len()
+    let pc = std.num.clamp<f32>(p, 0.0, 1.0)
+    let smooth = pc
+    if n > 0u64 {
+        let last = s.input.current.points[n - 1u64]
+        let dx = x - last.x
+        let dy = y - last.y
+        // Capture radius is expressed in screen space (about 0.65 dp) and converted back to
+        // page points through zoom, so zoomed-in writing keeps sub-pixel detail while
+        // jitter at fit zoom is still filtered.
+        let zoom = std.num.max<f32>(s.view.zoom, 0.25)
+        let min_d = std.num.clamp<f32>(0.65 / zoom, 0.018, 1.4)
+        if dx * dx + dy * dy < min_d * min_d { return }
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        // Distance-adaptive one-pole pressure filter: dense/slow samples are smoothed
+        // harder (suppresses pen noise), fast strokes stay responsive.
+        let alpha = std.num.clamp<f32>(0.35 + dist * 0.15, 0.35, 0.78)
+        smooth = last.p * (1.0 - alpha) + pc * alpha
+    }
+    if n >= 10000u64 { return }
+    s.input.current.points.push(Pt { x, y, p: smooth })
+}
+
+fn finish_stroke(mut s: State) {
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    if s.input.current.points.len() == 0u64 { return }
+    commit_pending(mut s)
+    let st = s.input.current.clone()
+    let bb = stroke_page_bbox(st)
+    let tool = st.tool
+    s.doc.notebooks[ni].pages[pi].strokes.push(move st)
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    s.input.current = Stroke {}
+    note_ink_append(mut s, tool, bb)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    mark_dirty(mut s)
+}

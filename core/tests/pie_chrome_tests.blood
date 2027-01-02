@@ -1,0 +1,445 @@
+/// Pie menus, canvas hold/tap gestures and hidden chrome stability.
+namespace bn
+
+test "pie layout fits up to eight items around the center, clamps near edges and overflows to a list" {
+    let items8 = pie_test_icon_items(8u64)
+    let g = pie_layout_items(items8, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert !g.overflow && g.pie_count == 8u64 && g.radius > 0.0
+    // Every entry fits in the safe screen bounds.
+    assert g.bounds_x0 >= 10.0 - 0.01 && g.bounds_y0 >= 10.0 - 0.01
+    assert g.bounds_x1 <= 401.0 + 0.01 && g.bounds_y1 <= 850.0 + 0.01
+    assert !pie_test_layout_overlaps(items8, g)
+    // Even spacing and no overlapping circles for icon-only menus.
+    for i in 0..8u64 {
+        let ai = pie_slot_angle(i, 8u64)
+        let xi = g.center_x + std.f32.cos(ai) * g.radius
+        let yi = g.center_y + std.f32.sin(ai) * g.radius
+        for j in i + 1u64..8u64 {
+            let aj = pie_slot_angle(j, 8u64)
+            let xj = g.center_x + std.f32.cos(aj) * g.radius
+            let yj = g.center_y + std.f32.sin(aj) * g.radius
+            let dx = xi - xj
+            let dy = yi - yj
+            assert dx * dx + dy * dy >= (PIE_ITEM_SIZE * 0.999) * (PIE_ITEM_SIZE * 0.999)
+        }
+    }
+    // Labeled entries are pills wider than a bare circle and get the same non-overlap guarantee
+    // by growing the radius when necessary.
+    let labeled8 = pie_test_items(8u64)
+    let lg8 = pie_layout_items(labeled8, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert lg8.radius > g.radius
+    assert !pie_test_layout_overlaps(labeled8, lg8)
+    // Pushing the anchor into the top-left and bottom-right corners shifts the whole menu inside.
+    let edge_tl = pie_layout_items(items8, 0.0, 0.0, 411.0, 860.0, 20.0, 30.0, 15.0, 40.0)
+    assert edge_tl.bounds_x0 >= 20.0 + 10.0 - 0.01 && edge_tl.bounds_y0 >= 30.0 + 10.0 - 0.01
+    let edge_br = pie_layout_items(items8, 411.0, 860.0, 411.0, 860.0, 20.0, 30.0, 15.0, 40.0)
+    assert edge_br.bounds_x1 <= 411.0 - 15.0 - 10.0 + 0.01
+    assert edge_br.bounds_y1 <= 860.0 - 40.0 - 10.0 + 0.01
+    assert edge_br.bounds_x0 >= 20.0 + 10.0 - 0.01 && edge_br.bounds_y0 >= 30.0 + 10.0 - 0.01
+    // Menus with more than 8 items keep 3 upper bubbles (top, up-right, up-left) plus a list.
+    let items11 = pie_test_items(11u64)
+    let og = pie_layout_items(items11, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert og.overflow && og.pie_count == 3u64 && og.list_rows == 8u64 && og.list_h > 0.0
+    assert std.f32.abs(pie_slot_angle(0u64, 11u64) - (-1.57079632679f32)) < 0.001
+    assert pie_slot_angle(1u64, 11u64) > pie_slot_angle(0u64, 11u64)
+    assert pie_slot_angle(2u64, 11u64) < pie_slot_angle(0u64, 11u64)
+    assert og.list_y > og.center_y + PIE_HUB_RADIUS
+    assert og.list_y > og.center_y + std.f32.sin(pie_slot_angle(1u64, 11u64)) * og.radius + PIE_ITEM_RADIUS
+    assert og.bounds_y1 >= og.list_y + og.list_h - 0.01
+    assert og.bounds_x0 >= 10.0 - 0.01 && og.bounds_x1 <= 401.0 + 0.01
+    assert !pie_test_layout_overlaps(items11, og)
+    // Hit testing finds a whole pill entry (icon side and text side) and overflow list rows.
+    let s = new_editor()
+    s.pie.items = pie_test_items(11u64)
+    s.pie.active = true
+    s.pie.anchor_x = 205.5
+    s.pie.anchor_y = 430.0
+    let lg = pie_layout(s)
+    let a1 = pie_slot_angle(1u64, 11u64)
+    let b1x = lg.center_x + std.f32.cos(a1) * lg.radius
+    let b1y = lg.center_y + std.f32.sin(a1) * lg.radius
+    assert pie_item_hit(s, b1x, b1y) == 1u64
+    let p0w = pie_item_width(s.pie.items[0])
+    let p0x = lg.center_x
+    let p0y = lg.center_y - lg.radius
+    assert pie_item_hit(s, p0x - p0w * 0.5 + PIE_PILL_PAD_L + PIE_PILL_DISC * 0.5, p0y) == 0u64
+    assert pie_item_hit(s, p0x + p0w * 0.5 - PIE_PILL_PAD_R * 0.5, p0y) == 0u64
+    let row_y = lg.list_y + PIE_LIST_PAD_Y + PIE_LIST_ROW_H * 2.5
+    assert pie_item_hit(s, lg.list_x + lg.list_w * 0.5, row_y) == 5u64
+    assert pie_item_hit(s, 1.0, 1.0) == PIE_NO_ITEM
+    // The initial selection menu exposes copy, duplicate and cut as labeled pill entries.
+    let sel_items = pie_menu_items(.Selection)
+    assert sel_items.len() == 3u64
+    assert sel_items[0].action == .CopySelection && sel_items[1].action == .DuplicateSelection && sel_items[2].action == .CutSelection
+    assert sel_items[0].label == "Copy" && sel_items[1].label == "Duplicate" && sel_items[2].label == "Cut"
+    assert sel_items[0].icon == ICON_COPY && sel_items[1].icon == ICON_DUPLICATE && sel_items[2].icon == ICON_CUT
+    assert pie_item_width(sel_items[0]) > PIE_ITEM_SIZE
+    assert pie_item_width(PieItem { icon: ICON_COPY, label: "", action: .Noop }) == PIE_ITEM_SIZE
+    let sg = pie_layout_items(sel_items, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert !pie_test_layout_overlaps(sel_items, sg) && sg.radius >= 100.0
+    // Trigger placement stays inside the stage near the selection.
+    let ts = new_selection_editor()
+    let pg = editor_page_geom(ts, ts.view.width, ts.view.height)
+    let (tx, ty) = pie_trigger_pos(ts, pg, ts.view.width, ts.view.height)
+    assert tx >= PIE_TRIGGER_HIT * 0.5 && tx <= ts.view.width - PIE_TRIGGER_HIT * 0.5
+    assert ty >= PIE_TRIGGER_HIT * 0.5 && ty <= ts.view.height - PIE_TRIGGER_HIT * 0.5
+    // The trigger sits above the middle of the selection (where the rotate knob used to be),
+    // and the rotate knob is at the top-right corner instead.
+    let tb = selection_bbox(ts) ?? return
+    let scx = pg.x + (tb.x0 + tb.x1) * 0.5 * pg.scale
+    let scy0 = pg.y + tb.y0 * pg.scale
+    assert std.f32.abs(tx - scx) < 0.01
+    assert std.f32.abs(ty - (scy0 - PIE_TRIGGER_RISE)) < 0.01
+    let (knx, kny) = selection_knob_point(tb, pg.scale)
+    assert knx > tb.x1 && kny < tb.y0
+}
+
+test "three-item pies use equal angles and single-entry pies center their entry" {
+    let a0 = pie_slot_angle(0u64, 3u64)
+    let a1 = pie_slot_angle(1u64, 3u64)
+    let a2 = pie_slot_angle(2u64, 3u64)
+    let third = 6.28318530718 / 3.0
+    assert std.f32.abs((a1 - a0) - third) < 0.0001
+    assert std.f32.abs((a2 - a1) - third) < 0.0001
+    assert std.f32.abs((a0 + 6.28318530718 - a2) - third) < 0.0001
+    // Single-entry menus place their only entry at the center (radius zero).
+    let one: Vec<PieItem> = []
+    one.push(PieItem { icon: ICON_COPY, label: "Paste", action: .Noop })
+    let og = pie_layout_items(one, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert og.pie_count == 1u64 && og.radius == 0.0
+    assert std.f32.abs(og.center_x - 205.5) < 0.01 && std.f32.abs(og.center_y - 430.0) < 0.01
+    let s = new_editor()
+    s.pie.items = one
+    s.pie.active = true
+    s.pie.mode = .Tap
+    s.pie.anchor_x = 205.5
+    s.pie.anchor_y = 430.0
+    assert pie_item_hit(s, 205.5, 430.0) == 0u64
+    assert pie_item_hit(s, 205.5, 360.0) == PIE_NO_ITEM
+}
+
+test "pie tap mode needs an explicit item click while hold mode triggers from drag direction" {
+    let s = new_selection_editor()
+    assert selection_count(s) == 1u64
+    assert s.clipboard.strokes.len() == 0u64
+    // Pressing the trigger opens the menu immediately in pending mode; a quick release
+    // commits persistent tap mode, and stale hold ticks are ignored.
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    assert s.pie.trigger_down && s.pie.active && s.pie.mode == .Pending
+    assert s.pie.menu == .Selection && s.pie.items.len() == 3u64
+    let seq_tap = s.pie.trigger_seq
+    fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Tap && s.pie.menu == .Selection
+    assert s.pie.items.len() == 3u64
+    fire(mut s, Msg.PieHoldTick { seq: seq_tap })
+    assert s.pie.active && s.pie.mode == .Tap
+    // Moving over an item and releasing (or releasing the trigger there) does not activate it.
+    let tg = pie_layout(s)
+    let a0 = pie_slot_angle(0u64, 3u64)
+    let ix = tg.center_x + std.f32.cos(a0) * tg.radius
+    let iy = tg.center_y + std.f32.sin(a0) * tg.radius
+    fire(mut s, Msg.PieTriggerMove { x: ix, y: iy })
+    fire(mut s, Msg.PieTriggerUp { x: ix, y: iy })
+    assert s.pie.active && s.pie.mode == .Tap && s.clipboard.strokes.len() == 0u64
+    assert pie_item_hit(s, ix, iy) == 0u64
+    assert pie_item_hit(s, ix, iy + tg.radius) == PIE_NO_ITEM
+    fire(mut s, Msg.PieActivate(0u64))
+    assert !s.pie.active && s.pie.mode == .Idle && s.pie.items.len() == 0u64
+    assert s.clipboard.strokes.len() == 1u64 && selection_count(s) == 1u64
+    // Hold: the visible pending menu switches to hold mode on the hold timer (or as soon as
+    // the finger slides off the trigger); releasing in a direction triggers that entry.
+    let undo_before = s.history.undo.len()
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Pending
+    let seq_hold = s.pie.trigger_seq
+    fire(mut s, Msg.PieHoldTick { seq: seq_hold })
+    assert s.pie.active && s.pie.mode == .Hold && s.pie.held == PIE_NO_ITEM
+    let hg = pie_layout(s)
+    let a1 = pie_slot_angle(1u64, 3u64)
+    let dx1 = std.f32.cos(a1)
+    let dy1 = std.f32.sin(a1)
+    fire(mut s, Msg.PieTriggerMove { x: hg.center_x + dx1 * 72.0, y: hg.center_y + dy1 * 72.0 })
+    assert s.pie.held == 1u64
+    fire(mut s, Msg.PieTriggerMove { x: 205.0, y: 430.0 })
+    assert s.pie.held == PIE_NO_ITEM
+    fire(mut s, Msg.PieTriggerMove { x: hg.center_x + dx1 * 72.0, y: hg.center_y + dy1 * 72.0 })
+    let before_dup = page_of(s)
+    fire(mut s, Msg.PieTriggerUp { x: hg.center_x + dx1 * 72.0, y: hg.center_y + dy1 * 72.0 })
+    assert !s.pie.active && !s.pie.trigger_down && s.pie.mode == .Idle
+    let after_dup = page_of(s)
+    assert after_dup.strokes.len() == before_dup.strokes.len() + 1u64
+    assert std.f32.abs(after_dup.strokes[1].points[0].x - (before_dup.strokes[0].points[0].x + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 1u64
+    assert s.history.undo.len() == undo_before + 1u64
+    // Sliding off the trigger while still pending switches to hold immediately, without
+    // waiting for the hold timer.
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Pending
+    let seq_slide = s.pie.trigger_seq
+    fire(mut s, Msg.PieTriggerMove { x: 235.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Hold
+    fire(mut s, Msg.PieHoldTick { seq: seq_slide })
+    assert s.pie.mode == .Hold
+    fire(mut s, Msg.PieTriggerCancel)
+    assert !s.pie.trigger_down && !s.pie.active
+    // Cancel aborts a pending press and invalidates its timer too.
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    let seq_cancel = s.pie.trigger_seq
+    fire(mut s, Msg.PieTriggerCancel)
+    assert !s.pie.trigger_down && !s.pie.active
+    fire(mut s, Msg.PieHoldTick { seq: seq_cancel })
+    assert !s.pie.active && s.pie.mode == .Idle
+}
+
+test "selection copy, duplicate and cut work with strokes and text as single undo steps" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 220.0, 150.0)
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 260.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Clipboard me"))
+    fire(mut s, Msg.CommitText)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 50.0, y: 80.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 360.0, y: 420.0, p: 0.55, t_ns: 2_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_200_000u64 })
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    let orig = page_of(s)
+    let orig_txt = orig.texts[0]
+    // Copy fills the in-memory clipboard without changing the page or undo history.
+    let undo0 = s.history.undo.len()
+    assert selection_copy(mut s)
+    assert s.clipboard.strokes.len() == 1u64 && s.clipboard.texts.len() == 1u64
+    assert s.clipboard.texts[0].text == "Clipboard me"
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    assert s.history.undo.len() == undo0
+    // Duplicate offsets both strokes and text, selects the copies and is one undoable edit.
+    assert selection_duplicate(mut s)
+    let dup = page_of(s)
+    assert dup.strokes.len() == 2u64 && dup.texts.len() == 2u64
+    assert std.f32.abs(dup.strokes[1].points[0].x - (orig.strokes[0].points[0].x + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert std.f32.abs(dup.strokes[1].points[0].y - (orig.strokes[0].points[0].y + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert std.f32.abs(dup.texts[1].x - (orig_txt.x + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert std.f32.abs(dup.texts[1].y - (orig_txt.y + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert dup.texts[1].text == orig_txt.text && dup.texts[1].w == orig_txt.w
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 1u64
+    assert s.input.text_selection.len() == 1u64 && s.input.text_selection[0] == 1u64
+    assert s.history.undo.len() == undo0 + 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    assert selection_count(s) == 0u64
+    fire(mut s, Msg.Redo)
+    assert page_of(s).strokes.len() == 2u64 && page_of(s).texts.len() == 2u64
+    // Reselect the original objects and cut them via the tap-mode pie menu.
+    fire(mut s, Msg.Undo)
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 50.0, y: 80.0, p: 0.55, t_ns: 3_000_000u64 })
+    fire(mut s, Msg.Move { x: 360.0, y: 420.0, p: 0.55, t_ns: 3_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_200_000u64 })
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    let undo_cut = s.history.undo.len()
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Tap
+    fire(mut s, Msg.PieActivate(2u64))
+    assert !s.pie.active && selection_count(s) == 0u64
+    assert page_of(s).strokes.len() == 0u64 && page_of(s).texts.len() == 0u64
+    assert s.clipboard.strokes.len() == 1u64 && s.clipboard.texts.len() == 1u64
+    assert s.clipboard.texts[0].text == "Clipboard me"
+    assert s.history.undo.len() == undo_cut + 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    assert page_of(s).texts[0].text == "Clipboard me"
+    assert selection_count(s) == 0u64
+}
+
+test "pie closes on back, tool changes and selection clear without losing the selection on escape" {
+    let s = new_selection_editor()
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Tap
+    // Back dismisses the open pie first and keeps the selection on the editor.
+    fire(mut s, Msg.Back)
+    assert !s.pie.active && s.screen == Screen.Editor && selection_count(s) == 1u64
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
+    assert s.pie.active
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    assert !s.pie.active && selection_count(s) == 0u64
+    // Clearing selection also closes and cancels a pending trigger.
+    let s2 = new_selection_editor()
+    fire(mut s2, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    assert s2.pie.trigger_down
+    clear_selection(mut s2)
+    assert !s2.pie.trigger_down && !s2.pie.active && selection_count(s2) == 0u64
+}
+
+test "canvas hold opens a single-entry paste pie and pastes clipboard at the press point" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 220.0, 150.0)
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 260.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Paste me"))
+    fire(mut s, Msg.CommitText)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 50.0, y: 80.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 360.0, y: 420.0, p: 0.55, t_ns: 2_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_200_000u64 })
+    assert selection_copy(mut s)
+    clear_selection(mut s)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    let undo_before = s.history.undo.len()
+    set_pointer_sample(mut s, 0.5, PointerKind.Finger)
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 205.0, y: 430.0, p: 0.55, t_ns: 3_000_000_000u64 })
+    assert s.input.pointer_down && s.input.press_finger_gesture
+    let seq = s.input.hold_seq
+    fire(mut s, Msg.CanvasHoldTick { seq })
+    assert s.pie.active && s.pie.menu == .Context && s.pie.mode == .Tap
+    assert s.pie.items.len() == 1u64 && s.pie.items[0].action == .PasteClipboard
+    assert s.pie.items[0].label == "Paste" && s.pie.items[0].icon == ICON_PASTE
+    assert !s.input.pointer_down && s.input.gesture == Gesture.Idle
+    let g = pie_layout(s)
+    assert g.radius == 0.0
+    assert std.f32.abs(g.center_x - 205.0) < 0.01 && std.f32.abs(g.center_y - 430.0) < 0.01
+    // Lifting the finger after the long press does not toggle chrome or start a tap.
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_400_000_000u64 })
+    assert !s.chrome_hidden && !s.input.tap_pending
+    // Activating Paste inserts both objects centered on the press point, selected, as one undo.
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    let (tpx, tpy) = screen_to_page(pg, 205.0, 430.0)
+    fire(mut s, Msg.PieActivate(0u64))
+    assert !s.pie.active
+    let pasted = page_of(s)
+    assert pasted.strokes.len() == 2u64 && pasted.texts.len() == 2u64
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 1u64
+    assert s.input.text_selection.len() == 1u64 && s.input.text_selection[0] == 1u64
+    assert s.history.undo.len() == undo_before + 1u64
+    let sb = stroke_page_bbox(pasted.strokes[1])
+    let tb = text_box_aabb_in(s, pasted.texts[1])
+    let cx = std.num.min<f32>(sb.x0, tb.x0) + (std.num.max<f32>(sb.x1, tb.x1) - std.num.min<f32>(sb.x0, tb.x0)) * 0.5
+    let cy = std.num.min<f32>(sb.y0, tb.y0) + (std.num.max<f32>(sb.y1, tb.y1) - std.num.min<f32>(sb.y0, tb.y0)) * 0.5
+    let (pw, ph) = s.page_size()
+    assert std.f32.abs(cx - std.num.clamp<f32>(tpx, 0.0, pw)) < 0.5
+    assert std.f32.abs(cy - std.num.clamp<f32>(tpy, 0.0, ph)) < 0.5
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    assert selection_count(s) == 0u64
+    // Pasting an empty clipboard is a no-op.
+    s.clipboard.strokes.clear()
+    s.clipboard.texts.clear()
+    assert !selection_paste_at(mut s, 200.0, 300.0)
+}
+
+test "canvas single tap waits, double tap zooms at the tapped point, and movement cancels hold" {
+    let s = new_editor()
+    set_pointer_sample(mut s, 0.5, PointerKind.Finger)
+    // Single tap toggles chrome only after the confirm delay.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 150.0, y: 350.0, p: 0.55, t_ns: 1_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_080_000_000u64 })
+    assert s.input.tap_pending && !s.chrome_hidden
+    let single_seq = s.input.tap_seq
+    fire(mut s, Msg.CanvasTapTick { seq: single_seq })
+    assert s.chrome_hidden
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden
+    // Double tap toggles 2x zoom anchored on the tapped page point, without toggling chrome.
+    let g0 = editor_page_geom(s, s.view.width, s.view.height)
+    let (px0, py0) = screen_to_page(g0, 150.0, 350.0)
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 150.0, y: 350.0, p: 0.55, t_ns: 2_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_080_000_000u64 })
+    assert s.input.tap_pending
+    let first_seq = s.input.tap_seq
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 154.0, y: 352.0, p: 0.55, t_ns: 2_150_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_200_000_000u64 })
+    assert !s.input.tap_pending
+    assert std.f32.abs(s.view.zoom - 2.0) < 0.001
+    let g1 = editor_page_geom(s, s.view.width, s.view.height)
+    assert std.f32.abs((g1.x + px0 * g1.scale) - 150.0) < 1.0
+    assert std.f32.abs((g1.y + py0 * g1.scale) - 350.0) < 1.0
+    fire(mut s, Msg.CanvasTapTick { seq: first_seq })
+    assert !s.chrome_hidden
+    // A second double tap zooms back out to fit.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 150.0, y: 350.0, p: 0.55, t_ns: 2_500_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_560_000_000u64 })
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 150.0, y: 350.0, p: 0.55, t_ns: 2_620_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_680_000_000u64 })
+    assert std.f32.abs(s.view.zoom - 1.0) < 0.001
+    assert s.view.pan_x == 0.0 && s.view.pan_y == 0.0
+    // Moving cancels the pending hold timer; sliding off the press does not open the menu.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 400.0, p: 0.55, t_ns: 3_000_000_000u64 })
+    let hold_seq = s.input.hold_seq
+    fire(mut s, Msg.Move { x: 230.0, y: 400.0, p: 0.55, t_ns: 3_050_000_000u64 })
+    fire(mut s, Msg.CanvasHoldTick { seq: hold_seq })
+    assert !s.pie.active
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_060_000_000u64 })
+    assert !s.pie.active
+    // Holding past tap time without moving opens the paste menu even if the timer raced release.
+    fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 400.0, p: 0.55, t_ns: 4_000_000_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_400_000_000u64 })
+    assert s.pie.active && s.pie.menu == .Context && s.pie.mode == .Tap
+}
+
+test "hiding chrome does not shift width-limited single, horizontal or vertical content" {
+    // Single page portrait (width-limited): toggling chrome must not move or rescale the page,
+    // even when Android immersive zeroes the safe insets at the same time.
+    let s = new_editor()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    set_safe_insets(mut s, 32.0, 16.0)
+    let s0 = editor_page_geom(s, 411.0, 860.0)
+    assert layout_width_limited(s, 411.0, 860.0 - (32.0 + EDITOR_TOP_H) - (16.0 + EDITOR_BOTTOM_H))
+    toggle_chrome(mut s)
+    // Hidden chrome/full-screen ignores safe insets so content can extend behind system bars.
+    assert editor_chrome_top(s) == 0.0 && editor_chrome_bottom(s) == 0.0
+    let s1 = editor_page_geom(s, 411.0, 860.0)
+    assert std.f32.abs(s1.x - s0.x) < 0.001 && std.f32.abs(s1.y - s0.y) < 0.001
+    assert std.f32.abs(s1.scale - s0.scale) < 0.0001
+    set_safe_insets(mut s, 0.0, 0.0)
+    let s2 = editor_page_geom(s, 411.0, 860.0)
+    assert std.f32.abs(s2.x - s0.x) < 0.001 && std.f32.abs(s2.y - s0.y) < 0.001
+    assert std.f32.abs(s2.scale - s0.scale) < 0.0001
+    // Same stability while zoomed and panned.
+    toggle_chrome(mut s)
+    set_safe_insets(mut s, 32.0, 16.0)
+    fire(mut s, Msg.ZoomBy { factor: 1.5 })
+    fire(mut s, Msg.EditorWheel { dx: 20.0, dy: 30.0 })
+    let z0 = editor_page_geom(s, 411.0, 860.0)
+    toggle_chrome(mut s)
+    set_safe_insets(mut s, 0.0, 0.0)
+    let z1 = editor_page_geom(s, 411.0, 860.0)
+    assert std.f32.abs(z1.x - z0.x) < 0.001 && std.f32.abs(z1.y - z0.y) < 0.001
+    assert std.f32.abs(z1.scale - z0.scale) < 0.0001
+    // Horizontal continuous pages keep their strip y/scale as well.
+    let h = new_editor()
+    h.view.width = 411.0
+    h.view.height = 860.0
+    set_safe_insets(mut h, 32.0, 16.0)
+    fire(mut h, Msg.AddPage)
+    fire(mut h, Msg.SetLayout(PageLayout.Horizontal))
+    let h0 = continuous_page_geom(h, 0u64, 411.0, 860.0)
+    toggle_chrome(mut h)
+    set_safe_insets(mut h, 0.0, 0.0)
+    let h1 = continuous_page_geom(h, 0u64, 411.0, 860.0)
+    assert std.f32.abs(h1.x - h0.x) < 0.001 && std.f32.abs(h1.y - h0.y) < 0.001
+    assert std.f32.abs(h1.scale - h0.scale) < 0.0001
+    // Vertical continuous pages keep their strip top anchored via the last shown safe top.
+    let v = new_editor()
+    v.view.width = 411.0
+    v.view.height = 860.0
+    set_safe_insets(mut v, 32.0, 16.0)
+    fire(mut v, Msg.AddPage)
+    fire(mut v, Msg.SetLayout(PageLayout.Vertical))
+    let v0 = continuous_page_geom(v, 0u64, 411.0, 860.0)
+    toggle_chrome(mut v)
+    set_safe_insets(mut v, 0.0, 0.0)
+    let v1 = continuous_page_geom(v, 0u64, 411.0, 860.0)
+    assert std.f32.abs(v1.x - v0.x) < 0.001 && std.f32.abs(v1.y - v0.y) < 0.001
+    assert std.f32.abs(v1.scale - v0.scale) < 0.0001
+    // Showing chrome again before the host refreshes insets still uses the shown anchor.
+    toggle_chrome(mut v)
+    let v2 = continuous_page_geom(v, 0u64, 411.0, 860.0)
+    assert std.f32.abs(v2.x - v0.x) < 0.001 && std.f32.abs(v2.y - v0.y) < 0.001
+    assert std.f32.abs(v2.scale - v0.scale) < 0.0001
+}
+

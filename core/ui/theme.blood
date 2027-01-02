@@ -51,16 +51,13 @@ pub fn text_style(f: ui.Font, color: ui.Color) -> ui.Style {
 }
 
 pub fn ink_color(rgb_hex: u32, tool: u8) -> ui.Color {
-    let r: u8 = ((rgb_hex >> 16u32) & 0xFFu32).to_u8()
-    let g: u8 = ((rgb_hex >> 8u32) & 0xFFu32).to_u8()
-    let b: u8 = (rgb_hex & 0xFFu32).to_u8()
-    if tool == TOOL_HIGHLIGHT { ui.Color.srgb(r, g, b, 0.48) } else { ui.Color.srgb(r, g, b, 1.0) }
+    let (ri, gi, bi) = color_rgb_parts(rgb_hex)
+    if tool == TOOL_HIGHLIGHT { ui.Color.srgb(ri.to_u8(), gi.to_u8(), bi.to_u8(), 0.48) }
+    else { ui.Color.srgb(ri.to_u8(), gi.to_u8(), bi.to_u8(), 1.0) }
 }
 
 /// Explicit-alpha colour for selection highlights and lasso previews.
 pub fn ink_tint(rgb_hex: u32, alpha: f32) -> ui.Color {
-    let r: u8 = ((rgb_hex >> 16u32) & 0xFFu32).to_u8()
-    let g: u8 = ((rgb_hex >> 8u32) & 0xFFu32).to_u8()
-    let b: u8 = (rgb_hex & 0xFFu32).to_u8()
-    ui.Color.srgb(r, g, b, alpha)
+    let (r, g, b) = color_rgb_parts(rgb_hex)
+    ui.Color.srgb(r.to_u8(), g.to_u8(), b.to_u8(), alpha)
 }
