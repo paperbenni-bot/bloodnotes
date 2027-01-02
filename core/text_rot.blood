@@ -1,0 +1,170 @@
+/// Rotated text box textures for hosts where pkg/ui ignores `Style.rotation` (Linux). The
+/// core collects the boxes that need an oriented texture (visible committed pages plus a live
+/// selection preview); the Linux host rasterizes/uploads them and marks them with an image id.
+/// Android never populates `s.rot_text_images` and keeps rendering rotated text natively.
+namespace bn
+
+const ROT_TEXT_SLOT_PAGE: u64 = 0x1000000000000000u64
+const ROT_TEXT_SLOT_SEL: u64 = 0x2000000000000000u64
+const ROT_TEXT_MAX_PX: f32 = 4096.0
+
+/// Stable cache slot for a committed text box on notebook `ni`, page `pi`, index `ti`.
+pub fn rot_text_page_slot(ni: u64, pi: u64, ti: u64) -> u64 {
+    ROT_TEXT_SLOT_PAGE | ((ni & 0xFFFFu64) << 32u64) | ((pi & 0xFFFFu64) << 16u64) | (ti & 0xFFFFu64)
+}
+
+/// Stable cache slot for the `k`-th selected text box's live transform preview.
+pub fn rot_text_sel_slot(k: u64) -> u64 {
+    ROT_TEXT_SLOT_SEL | (k & 0xFFFFu64)
+}
+
+/// Device pixels per page point at the current view/display scale.
+pub fn rot_text_px_scale(s: State, view_scale: f32) -> f32 {
+    let dpr = if s.view.display_scale > 0.0 && std.f32.is_finite(s.view.display_scale) {
+        s.view.display_scale
+    } else {
+        1.0
+    }
+    view_scale * dpr
+}
+
+/// Finds a prepared rotated-text texture matching the box's current content/rotation/scale.
+pub fn rot_text_lookup(
+    s: State, slot: u64, text: str, size: f32, w: f32, color: u32, rot: f32, scale: f32,
+) -> Option<RotTextImage> {
+    let list = s.rot_text_images
+    for i in 0..list.len() {
+        let e = list.get_cloned(i) ?? RotTextImage {}
+        if e.slot == slot && e.color == color && e.image != 0u32 && e.text == text
+            && std.f32.abs(e.size - size) < 0.01 && std.f32.abs(e.w - w) < 0.01
+            && std.f32.abs(e.rot - rot) < 0.05 && std.f32.abs(e.scale - scale) < 0.01
+        {
+            return .Some(e)
+        }
+    }
+    .None
+}
+
+fn rot_text_spec(s: State, slot: u64, tb: TextBox, view_scale: f32, dpr: f32) -> Option<RotTextImage> {
+    if tb.text.len() == 0u64 { return .None }
+    if !(view_scale > 0.0) || !std.f32.is_finite(view_scale) { return .None }
+    if !(tb.w > 0.0) || !std.f32.is_finite(tb.rot) { return .None }
+    if std.f32.abs(tb.rot) < 0.05 { return .None }
+    let layout = text_box_layout(s, tb)
+    let line_h = if layout.line_h > 0.0 && std.f32.is_finite(layout.line_h) {
+        layout.line_h
+    } else {
+        std.num.max<f32>(tb.size, 1.0) * TEXT_LINE_H
+    }
+    let base = if layout.base > 0.0 && std.f32.is_finite(layout.base) {
+        layout.base
+    } else {
+        std.num.max<f32>(tb.size, 1.0) * 0.88
+    }
+    let box_h = if layout.height > 0.0 && std.f32.is_finite(layout.height) {
+        layout.height
+    } else {
+        std.num.max<f32>(tb.size, 1.0) * TEXT_LINE_H + 2.0
+    }
+    let lines = std.text.join(text_layout_lines_text(tb.text, layout), "\n")
+    let theta = tb.rot * 3.14159265 / 180.0
+    let ac = std.f32.abs(std.f32.cos(theta))
+    let as = std.f32.abs(std.f32.sin(theta))
+    let aabb_w = (tb.w * ac + box_h * as) * view_scale
+    let aabb_h = (tb.w * as + box_h * ac) * view_scale
+    let want_scale = view_scale * dpr
+    let max_logical = std.num.max<f32>(aabb_w, aabb_h)
+    let max_px = max_logical * dpr
+    let factor = if max_px > ROT_TEXT_MAX_PX { ROT_TEXT_MAX_PX / max_px } else { 1.0 }
+    let px_scale = want_scale * factor
+    if !(px_scale > 0.0) || !std.f32.is_finite(px_scale) { return .None }
+    let box_w_px = std.num.clamp<i64>(std.f32.ceil(tb.w * px_scale).to_i64(), 1i64, 4096i64).to_u32()
+    let box_h_px = std.num.clamp<i64>(std.f32.ceil(box_h * px_scale).to_i64(), 1i64, 4096i64).to_u32()
+    let out_w_px = std.num.clamp<i64>(
+        std.f32.ceil(box_w_px.to_f32() * ac + box_h_px.to_f32() * as).to_i64(), 1i64, 4096i64
+    ).to_u32()
+    let out_h_px = std.num.clamp<i64>(
+        std.f32.ceil(box_w_px.to_f32() * as + box_h_px.to_f32() * ac).to_i64(), 1i64, 4096i64
+    ).to_u32()
+    .Some(RotTextImage {
+        slot
+        text: tb.text.clone()
+        size: tb.size
+        w: tb.w
+        color: tb.color
+        rot: tb.rot
+        scale: want_scale
+        lines
+        font_px: std.num.max<f32>(tb.size * px_scale, 1.0)
+        line_h_px: std.num.max<f32>(line_h * px_scale, 1.0)
+        base_px: base * px_scale
+        box_w_px
+        box_h_px
+        out_w_px
+        out_h_px
+        aabb_w
+        aabb_h
+        image: 0u32
+    })
+}
+
+/// True when an existing uploaded entry already matches `spec` (so no raster/upload needed).
+pub fn rot_text_spec_matches(e: RotTextImage, spec: RotTextImage) -> bool {
+    e.slot == spec.slot && e.image != 0u32 && e.text == spec.text && e.lines == spec.lines
+        && e.color == spec.color
+        && std.f32.abs(e.size - spec.size) < 0.001 && std.f32.abs(e.w - spec.w) < 0.001
+        && std.f32.abs(e.rot - spec.rot) < 0.001 && std.f32.abs(e.scale - spec.scale) < 0.001
+        && std.f32.abs(e.font_px - spec.font_px) < 0.001
+        && std.f32.abs(e.line_h_px - spec.line_h_px) < 0.001
+        && std.f32.abs(e.base_px - spec.base_px) < 0.001
+        && e.box_w_px == spec.box_w_px && e.box_h_px == spec.box_h_px
+        && e.out_w_px == spec.out_w_px && e.out_h_px == spec.out_h_px
+}
+
+/// Collects every rotated text box that needs a Linux fallback texture this frame: committed
+/// boxes on the visible pages and selected text transformed during a live move/scale/rotate.
+pub fn rot_text_collect(s: State) -> Vec<RotTextImage> {
+    let out: Vec<RotTextImage> = []
+    if s.screen != Screen.Editor { return move out }
+    let .Some((ni, page_ix)) = s.page_slot() else { return move out }
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    let view_scale = pg.scale
+    let dpr = if s.view.display_scale > 0.0 && std.f32.is_finite(s.view.display_scale) {
+        s.view.display_scale
+    } else {
+        1.0
+    }
+    let (lo, hi) = visible_page_range(s, s.view.width, s.view.height)
+    let pages = s.doc.notebooks[ni].pages
+    let pi = lo
+    while pi <= hi {
+        if pi < pages.len() {
+            let page = pages[pi]
+            for ti in 0..page.texts.len() {
+                if s.text.active && !s.text.is_new && pi == page_ix && ti == s.text.index {
+                    continue
+                }
+                let tb = page.texts[ti]
+                if rot_text_spec(s, rot_text_page_slot(ni, pi, ti), tb, view_scale, dpr) is .Some(spec) {
+                    out.push(move spec)
+                }
+            }
+        }
+        pi += 1u64
+    }
+    if s.input.gesture == Gesture.MoveSelection && s.input.sel_action != .Idle
+        && s.input.text_selection.len() > 0u64 && page_ix < pages.len()
+    {
+        let page = if s.input.pending_valid { s.input.pending_page.clone() } else { pages[page_ix].clone() }
+        for k in 0..s.input.text_selection.len() {
+            let ti = s.input.text_selection[k]
+            if ti < page.texts.len() {
+                let tb = selection_transform_text(s, page.texts[ti])
+                if rot_text_spec(s, rot_text_sel_slot(k), tb, view_scale, dpr) is .Some(spec) {
+                    out.push(move spec)
+                }
+            }
+        }
+    }
+    move out
+}

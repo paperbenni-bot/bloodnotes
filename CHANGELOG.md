@@ -2,6 +2,14 @@
 
 Release notes and the version-by-version history of Bloodnotes. See the [releases page](https://github.com/paperbenni-bot/bloodnotes/releases) for downloadable builds.
 
+## Unreleased — text tool width handle, text selection rotation, safe text scaling and tap-outside dismissal
+
+- **Text width handle.** The active text box shows a draggable width handle on its right edge (rotated boxes drag along their local reading direction). Width updates live while the box height follows the wrapped draft and the font size stays fixed; Done commits width+height with the rest of the draft as one undo step and Cancel restores the starting width.
+- **Text boxes rotate in selections.** The rotate knob now appears and works for text-only and mixed ink+text selections, previewing and committing rotation with the same undo step; rotated text boxes hit-test, reopen and export to PDF along their rotated bounds. On Linux, where pkg/ui's shell ignores `Style.rotation`, rotated boxes and live previews render through a cached FreeType/HarfBuzz RGBA texture fallback, and editing a rotated box opens it upright before restoring its angle on commit. Tests cover preview transforms, rotated hit-testing, mixed selection undo and Linux upright editing.
+- **Scaling text down never grows the font.** Corner scaling now derives font size from the geometric mean of both axis factors, so narrowing a selected text box cannot wrap into a taller block or enlarge the font; horizontal side handles change wrap width only and vertical side handles scale font size.
+- **Tap outside dismisses text editing first.** With the text tool active, tapping outside the active editing box commits and closes it (dismissing the Android keyboard) without creating another box; a second tap creates the next box. Continuous-layout taps on another visible page behave the same.
+- **Quality.** 85 pure-Blood tests, lint/dead-code clean, 36 Lucide icons bundled.
+
 ## v0.18.0 — AppImage release, pkg/ui multiline text editor, independent finger/stylus modes, scrollable bottom pills, editable color palettes, shape fills and selection recoloring
 
 Editable color palettes with an HSV picker, shape stroke+fill colors, selection recolor/refill, horizontally scrollable bottom pills, independent finger/stylus draw-scroll modes, pkg/ui's real multiline text editor, and the CI AppImage release.

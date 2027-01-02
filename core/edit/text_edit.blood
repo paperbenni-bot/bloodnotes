@@ -109,6 +109,10 @@ pub fn clear_text_edit(mut s: State) {
     s.text.draft = ""
     s.text.doc = .None
     s.text.owner = .None
+    s.text.width_drag_active = false
+    s.text.width_drag_start_w = TEXT_BOX_DEFAULT_W
+    s.text.detach_rot = false
+    s.text.rot_restore = 0.0
 }
 
 /// Commits the draft box into the page (if it has text) and pushes one undo snapshot.
@@ -121,6 +125,7 @@ pub fn finish_text_edit(mut s: State, save: bool) {
         return
     }
     let draft = std.text.trim(s.text.draft).clone()
+    let new_rot = if s.text.detach_rot { s.text.rot_restore } else { s.text.rot }
     if s.page_slot() is .Some((ni, pi)) {
         let page = s.doc.notebooks[ni].pages[pi]
         if !s.text.is_new && s.text.index < page.texts.len() {
@@ -131,10 +136,10 @@ pub fn finish_text_edit(mut s: State, save: bool) {
                 commit_pending(mut s)
                 note_ink_structural(mut s)
                 s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
-            } else if draft != old.text || s.text.color != old.color || s.text.size != old.size || s.text.x != old.x || s.text.y != old.y || s.text.w != old.w || s.text.rot != old.rot {
+            } else if draft != old.text || s.text.color != old.color || s.text.size != old.size || s.text.x != old.x || s.text.y != old.y || s.text.w != old.w || new_rot != old.rot {
                 snapshot_page(mut s)
                 let tb = TextBox {
-                    x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color, rot: s.text.rot
+                    x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color, rot: new_rot
                 }
                 s.doc.notebooks[ni].pages[pi].texts[s.text.index] = move tb
                 commit_pending(mut s)
@@ -144,7 +149,7 @@ pub fn finish_text_edit(mut s: State, save: bool) {
         } else if s.text.is_new && draft.len() > 0u64 {
             let (pw, ph) = s.page_size()
             let tb = clamp_text_box_in(s, TextBox {
-                x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color, rot: s.text.rot
+                x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color, rot: new_rot
             }, pw, ph)
             snapshot_page(mut s)
             s.doc.notebooks[ni].pages[pi].texts.push(move tb)
@@ -178,7 +183,18 @@ pub fn delete_text_edit(mut s: State) {
 /// Handles a text-tool tap at page point `(x, y)`: opens an existing box for editing or starts
 /// a new box at the tapped position. Returns true so the caller can focus the text editor.
 pub fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
-    if s.text.active { finish_text_edit(mut s, true) }
+    if s.text.active {
+        // A tap inside the active editing box keeps editing; a tap outside commits the draft
+        // and is consumed so it dismisses the keyboard instead of creating another box.
+        let active_tb = TextBox {
+            x: s.text.x, y: s.text.y, w: s.text.w, text: s.text.draft.clone(),
+            size: s.text.size, color: s.text.color, rot: s.text.rot
+        }
+        let ah = text_box_height_in(s, active_tb)
+        if text_box_hit_h(active_tb, ah, x, y) { return true }
+        finish_text_edit(mut s, true)
+        return false
+    }
     let .Some((ni, pi)) = s.page_slot() else { return false }
     let page = s.doc.notebooks[ni].pages[pi]
     let (pw, ph) = s.page_size()
@@ -192,7 +208,10 @@ pub fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
         s.text.w = tb.w
         s.text.size = tb.size
         s.text.color = tb.color
-        s.text.rot = tb.rot
+        let detach = s.host.linux_desktop && std.f32.abs(tb.rot) > 0.05
+        s.text.detach_rot = detach
+        s.text.rot_restore = if detach { tb.rot } else { 0.0 }
+        s.text.rot = if detach { 0.0 } else { tb.rot }
         s.text.draft = tb.text.clone()
         sync_text_document(mut s, s.text.draft.clone())
         text_selection_to_end(mut s)
@@ -211,9 +230,51 @@ pub fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
     s.text.size = text_size_for_ix(s.size_ix)
     s.text.color = s.pen_color
     s.text.rot = 0.0
+    s.text.detach_rot = false
+    s.text.rot_restore = 0.0
     s.text.draft = ""
     sync_text_document(mut s, "")
     return true
+}
+
+/// Projects a screen-space drag delta onto a text box's local x axis (clockwise `rot`
+/// degrees, y-down) and converts it to page points. Used by the active width handle so a
+/// rotated box grows/shrinks along its own reading direction.
+pub fn text_width_drag_delta(rot: f32, dx: f32, dy: f32, scale: f32) -> f32 {
+    let sc = std.num.max<f32>(scale, 0.05)
+    let theta = rot * 3.14159265 / 180.0
+    let local = dx * std.f32.cos(theta) + dy * std.f32.sin(theta)
+    local / sc
+}
+
+pub fn begin_text_width_drag(mut s: State) {
+    if !s.text.active { return }
+    s.text.width_drag_active = true
+    s.text.width_drag_start_w = s.text.w
+}
+
+pub fn update_text_width_drag(mut s: State, dx_page: f32) {
+    if !s.text.active || !s.text.width_drag_active || !std.f32.is_finite(dx_page) { return }
+    let (pw, _) = s.page_size()
+    let max_w = std.num.max<f32>(TEXT_BOX_MIN_W, pw - s.text.x - 8.0)
+    let nw = std.num.clamp<f32>(s.text.width_drag_start_w + dx_page, TEXT_BOX_MIN_W, max_w)
+    if nw != s.text.w {
+        s.text.w = nw
+        s.content_rev += 1u64
+    }
+}
+
+pub fn end_text_width_drag(mut s: State) {
+    s.text.width_drag_active = false
+}
+
+pub fn cancel_text_width_drag(mut s: State) {
+    if !s.text.active || !s.text.width_drag_active { return }
+    s.text.width_drag_active = false
+    if s.text.w != s.text.width_drag_start_w {
+        s.text.w = s.text.width_drag_start_w
+        s.content_rev += 1u64
+    }
 }
 
 /// Agent script helper: set the text tool, place a committed text box at normalized page

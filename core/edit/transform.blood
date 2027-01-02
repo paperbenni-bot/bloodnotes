@@ -455,8 +455,18 @@ pub fn selection_transform_text(s: State, old: TextBox) -> TextBox {
             let nx1 = ax + (old.x + old.w - ax) * sx
             let ny0 = ay + (old.y - ay) * sy
             let ny1 = ay + (old.y + old_h - ay) * sy
+            let corner = selection_handle_is_corner(s.input.sel_handle)
+            let vertical_side = s.input.sel_handle == .ScaleTop || s.input.sel_handle == .ScaleBottom
+            // Text height is derived from wrapping, not an independent axis. For corners the
+            // geometric mean of both axis factors makes wrapped height scale like `sy` while
+            // font size follows `sqrt(sx * sy)`: shrinking either axis can never grow the font
+            // or the rendered block height, and a 2x * 0.5x drag keeps the same font size.
+            // Horizontal side handles adjust wrap width only; vertical side handles scale the
+            // font size.
+            let font_k = if corner { std.f32.sqrt(sx * sy) }
+                else if vertical_side { sy } else { 1.0 }
             let nw = std.num.max<f32>(12.0, nx1 - nx0)
-            let nsz = std.num.max<f32>(4.0, old.size * sy)
+            let nsz = std.num.max<f32>(4.0, old.size * font_k)
             let probe = TextBox {
                 x: 0.0, y: 0.0, w: nw, text: old.text.clone(), size: nsz, color: old.color, rot: old.rot
             }

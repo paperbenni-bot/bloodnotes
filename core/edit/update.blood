@@ -747,9 +747,7 @@ fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -
             if selection_count(s) > 0u64 {
                 let handle = selection_handle_hit(s, x, y, pg.scale)
                 if handle == .Rotate {
-                    // Rotation applies to ink selections; text boxes support move/scale.
-                    if s.input.text_selection.len() == 0u64
-                        && start_selection_transform(mut s, .Rotate, handle, x, y) { return false }
+                    if start_selection_transform(mut s, .Rotate, handle, x, y) { return false }
                 } else if selection_handle_is_scale(handle) {
                     if start_selection_transform(mut s, .Scale, handle, x, y) { return false }
                 } else if selection_contains_point(s, x, y) {
@@ -1041,6 +1039,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.size_ix = std.num.min<u64>(ix.to_u64(), 2u64).to_u8()
                 if s.text.active {
                     s.text.size = text_size_for_ix(s.size_ix)
+                    s.content_rev += 1u64
                     cmds.focus(page_text_editor_id(s.page_ix))
                 }
             }
@@ -1060,6 +1059,21 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .TextEdited(change) => {
             apply_text_editor_change(mut s, change)
+        }
+        .TextWidthDragStart => {
+            begin_text_width_drag(mut s)
+            if s.text.active { cmds.focus(page_text_editor_id(s.page_ix)) }
+        }
+        .TextWidthDrag { dx } => {
+            update_text_width_drag(mut s, dx)
+        }
+        .TextWidthDragEnd => {
+            end_text_width_drag(mut s)
+            if s.text.active { cmds.focus(page_text_editor_id(s.page_ix)) }
+        }
+        .TextWidthDragCancel => {
+            cancel_text_width_drag(mut s)
+            if s.text.active { cmds.focus(page_text_editor_id(s.page_ix)) }
         }
         .CommitText => {
             finish_text_edit(mut s, true)
@@ -1194,9 +1208,13 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .PressAt { page, mode, x, y, p, t_ns } => {
             // Touch-down on another visible page in continuous layout: make that page active
-            // and start drawing/erasing there in the same gesture.
+            // and start drawing/erasing there in the same gesture. With the text tool an
+            // outside tap while editing only commits/dismisses the active box first.
             stop_fling_for_touch(mut s)
-            if s.text.active { finish_text_edit(mut s, true) }
+            if s.text.active {
+                finish_text_edit(mut s, true)
+                if mode == Gesture.Text { return move cmds }
+            }
             let n = layout_page_count(s)
             if page < n && page != s.page_ix {
                 if s.input.gesture == Gesture.Idle {

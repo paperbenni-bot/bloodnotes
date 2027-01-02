@@ -196,6 +196,11 @@ pub enum Msg {
     OpenFolder(u64)
     LeaveFolder
     SetTextDraft(str)
+    /// Active text-tool width-handle drag (deltas are cumulative along the text box local x axis).
+    TextWidthDragStart
+    TextWidthDrag { dx: f32 }
+    TextWidthDragEnd
+    TextWidthDragCancel
     CommitText
     CancelText
     DeleteText
@@ -679,6 +684,39 @@ pub struct TextEditState {
     pub owner: Option<ui.authority.Owner> = .None
     /// Monotonic per-session document id counter (never reused across doc lifetimes).
     pub doc_seq: u64 = 0u64
+    /// Active drag of the text-tool width handle (captures width at press).
+    pub width_drag_active: bool = false
+    pub width_drag_start_w: f32 = TEXT_BOX_DEFAULT_W
+    /// Linux fallback: a rotated box is edited upright (pkg/ui's Linux shell ignores
+    /// Style.rotation); `rot_restore` carries the rotation back on commit.
+    pub detach_rot: bool = false
+    pub rot_restore: f32 = 0.0
+}
+
+/// Uploaded RGBA texture for a rotated text box on hosts whose pkg/ui renderer ignores
+/// `Style.rotation` (the Linux desktop/headless shell). Filled by the Linux host before each
+/// frame; empty on Android, where pkg/ui's native rotation cards draw text directly.
+pub struct RotTextImage {
+    pub slot: u64 = 0u64
+    pub text: str = ""
+    pub size: f32 = 0.0
+    pub w: f32 = 0.0
+    pub color: u32 = 0u32
+    pub rot: f32 = 0.0
+    /// Desired device pixels per page point (view scale * display scale) used for lookup.
+    pub scale: f32 = 0.0
+    /// Wrapped lines joined by `\n`, plus the rasterizer's pixel metrics.
+    pub lines: str = ""
+    pub font_px: f32 = 0.0
+    pub line_h_px: f32 = 0.0
+    pub base_px: f32 = 0.0
+    pub box_w_px: u32 = 0u32
+    pub box_h_px: u32 = 0u32
+    pub out_w_px: u32 = 0u32
+    pub out_h_px: u32 = 0u32
+    pub aabb_w: f32 = 0.0
+    pub aabb_h: f32 = 0.0
+    pub image: u32 = 0u32
 }
 
 /// Complete application state, grouped by domain so call sites read as sentences
@@ -758,6 +796,8 @@ pub struct State {
     pub text: TextEditState = TextEditState {}
     /// Host-measured wrapped text layouts (keyed by text/size/width/path_breaks).
     pub text_layouts: TextLayoutCache = TextLayoutCache {}
+    /// Linux fallback textures for rotated text boxes (empty on Android).
+    pub rot_text_images: Vec<RotTextImage> = []
     pub search: SearchState = SearchState {}
     pub host: HostState = HostState {}
     pub update: UpdateState = UpdateState {}

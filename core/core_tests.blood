@@ -1947,6 +1947,136 @@ test "side handles scale a selected text box on one axis from the opposite edge"
     assert std.f32.abs(scaled.size - orig.size) < 0.01
 }
 
+test "corner scaling text down shrinks font instead of growing the wrapped block" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 70.0, y: 100.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Scaling this paragraph down should shrink the font instead of wrapping into a bigger block."))
+    fire(mut s, Msg.CommitText)
+    let orig = page_of(s).texts[0]
+    let orig_h = text_box_height_in(s, orig)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 20.0, y: 60.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 500.0, y: 400.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.text_selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let bw = b.x1 - b.x0
+    let bh = b.y1 - b.y0
+    // Drag the bottom-right corner far inward horizontally and only slightly vertically (off
+    // the diagonal so aspect snapping does not make it uniform).
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: b.x1, y: b.y1, p: 0.55, t_ns: 4_000_000u64 })
+    fire(mut s, Msg.Move { x: b.x0 + bw * 0.35, y: b.y0 + bh * 0.85, p: 0.55, t_ns: 4_100_000u64 })
+    assert s.input.sel_scale_x < 0.4 && s.input.sel_scale_y > 0.8 && s.input.sel_scale_y < 0.9
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    let shrunk = page_of(s).texts[0]
+    let expect_size = orig.size * std.f32.sqrt(0.35 * 0.85)
+    assert shrunk.size < orig.size
+    assert std.f32.abs(shrunk.size - expect_size) < 0.05
+    assert shrunk.w < orig.w
+    let shrunk_h = text_box_height_in(s, shrunk)
+    assert shrunk_h <= orig_h + 0.01
+    fire(mut s, Msg.Undo)
+    let back = page_of(s).texts[0]
+    assert std.f32.abs(back.size - orig.size) < 0.01 && std.f32.abs(back.w - orig.w) < 0.01
+    assert std.f32.abs(text_box_height_in(s, back) - orig_h) < 0.01
+}
+
+test "text tool width handle resizes wrap width with dynamic height and undo" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 120.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("The width handle wraps this draft into more lines as the box shrinks horizontally."))
+    fire(mut s, Msg.CommitText)
+    let draft = page_of(s).texts[0].text.clone()
+    let w0 = page_of(s).texts[0].w
+    let size0 = page_of(s).texts[0].size
+    let probe0 = TextBox { x: 0.0, y: 0.0, w: w0, text: draft.clone(), size: size0, color: s.text.color, rot: s.text.rot }
+    let h0 = text_box_height_in(s, probe0)
+    let bx = page_of(s).texts[0]
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: bx.x + 10.0, y: bx.y + 8.0, p: 0.55, t_ns: 1_500_000u64 })
+    assert s.text.active && !s.text.is_new && std.f32.abs(s.text.w - w0) < 0.01
+    fire(mut s, Msg.TextWidthDragStart)
+    assert s.text.width_drag_active && s.text.width_drag_start_w == w0
+    // Deltas are cumulative from the press, so the second value moves the same width.
+    fire(mut s, Msg.TextWidthDrag { dx: -80.0 })
+    assert std.f32.abs(s.text.w - (w0 - 80.0)) < 0.01
+    assert s.text.size == size0
+    let probe1 = TextBox { x: 0.0, y: 0.0, w: s.text.w, text: draft.clone(), size: size0, color: s.text.color, rot: s.text.rot }
+    let h1 = text_box_height_in(s, probe1)
+    assert h1 > h0
+    fire(mut s, Msg.TextWidthDrag { dx: -60.0 })
+    assert std.f32.abs(s.text.w - (w0 - 60.0)) < 0.01
+    fire(mut s, Msg.TextWidthDrag { dx: -80.0 })
+    fire(mut s, Msg.TextWidthDragEnd)
+    assert !s.text.width_drag_active && std.f32.abs(s.text.w - (w0 - 80.0)) < 0.01
+    // Commit stores the dragged width with the wrapped height in one undo step.
+    let u0 = s.history.undo.len()
+    fire(mut s, Msg.CommitText)
+    assert page_of(s).texts.len() == 1u64
+    let saved = page_of(s).texts[0]
+    assert std.f32.abs(saved.w - (w0 - 80.0)) < 0.01
+    assert saved.size == size0
+    assert std.f32.abs(text_box_height_in(s, saved) - h1) < 0.01
+    assert s.history.undo.len() == u0 + 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).texts.len() == 1u64 && std.f32.abs(page_of(s).texts[0].w - w0) < 0.01
+    // Reopen, verify min/max clamping and that cancel restores the starting width.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: bx.x + 10.0, y: bx.y + 8.0, p: 0.55, t_ns: 2_000_000u64 })
+    assert s.text.active && !s.text.is_new && s.text.index == 0u64
+    fire(mut s, Msg.TextWidthDragStart)
+    fire(mut s, Msg.TextWidthDrag { dx: -10000.0 })
+    assert std.f32.abs(s.text.w - TEXT_BOX_MIN_W) < 0.01
+    let (pw, _) = s.page_size()
+    fire(mut s, Msg.TextWidthDrag { dx: 10000.0 })
+    let max_w = std.num.max<f32>(TEXT_BOX_MIN_W, pw - s.text.x - 8.0)
+    assert std.f32.abs(s.text.w - max_w) < 0.01
+    fire(mut s, Msg.TextWidthDragCancel)
+    assert !s.text.width_drag_active && std.f32.abs(s.text.w - w0) < 0.01
+    // Rotation projects the screen drag along the box's local x axis.
+    assert std.f32.abs(text_width_drag_delta(90.0, 0.0, 20.0, 2.0) - 10.0) < 0.001
+    assert std.f32.abs(text_width_drag_delta(180.0, -20.0, 0.0, 2.0) - 10.0) < 0.001
+}
+
+test "tap outside active text edit commits and dismisses before creating another box" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 120.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("First box"))
+    assert s.text.active && s.text.is_new
+    // First outside tap commits/closes the active box without creating a new one.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 200.0, y: 500.0, p: 0.55, t_ns: 2_000_000u64 })
+    assert !s.text.active
+    let p1 = page_of(s)
+    assert p1.texts.len() == 1u64 && p1.texts[0].text == "First box"
+    // Second tap at the same spot creates the new box.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 200.0, y: 500.0, p: 0.55, t_ns: 3_000_000u64 })
+    assert s.text.active && s.text.is_new
+    assert std.f32.abs(s.text.x - 200.0) < 0.5 && std.f32.abs(s.text.y - 500.0) < 0.5
+    fire(mut s, Msg.SetTextDraft("Second box"))
+    // Tapping inside the active box keeps editing.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: s.text.x + 8.0, y: s.text.y + 8.0, p: 0.55, t_ns: 3_500_000u64 })
+    assert s.text.active && s.text.is_new && s.text.draft == "Second box"
+    // Another outside tap commits it and still creates nothing.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 650.0, p: 0.55, t_ns: 4_000_000u64 })
+    assert !s.text.active
+    assert page_of(s).texts.len() == 2u64 && page_of(s).texts[1].text == "Second box"
+    // Reopening an existing box and tapping outside commits the edit and dismisses it.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: p1.texts[0].x + 10.0, y: p1.texts[0].y + 8.0, p: 0.55, t_ns: 5_000_000u64 })
+    assert s.text.active && !s.text.is_new && s.text.index == 0u64
+    fire(mut s, Msg.SetTextDraft("First edited"))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 200.0, y: 700.0, p: 0.55, t_ns: 6_000_000u64 })
+    assert !s.text.active
+    assert page_of(s).texts.len() == 2u64 && page_of(s).texts[0].text == "First edited"
+    // Continuous-layout touch-down on another visible page also dismisses first.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 100.0, y: 700.0, p: 0.55, t_ns: 7_000_000u64 })
+    assert s.text.active
+    fire(mut s, Msg.SetTextDraft("Pressed elsewhere"))
+    fire(mut s, Msg.PressAt { page: 0u64, mode: Gesture.Text, x: 300.0, y: 700.0, p: 0.55, t_ns: 8_000_000u64 })
+    assert !s.text.active
+    assert page_of(s).texts.len() == 3u64 && page_of(s).texts[2].text == "Pressed elsewhere"
+}
+
 test "folders move between parents safely and breadcrumbs expose their chain" {
     let s = new_editor()
     let school = add_folder_at(mut s.doc, "School", 0u32, 0u64)
@@ -2160,8 +2290,13 @@ test "text boxes are selectable, movable, scaled, rotated and deleted by the sel
     let scaled = page_of(s).texts[0]
     assert std.f32.abs(scaled.size - orig.size * 1.5) < 0.01
     assert std.f32.abs(scaled.w - orig.w * 1.5) < 0.01
-    // Text selections do not rotate (rotation handle is ink-only); drag-view stays stable.
+    // Text selections participate in rotation: drag the knob 30 degrees clockwise.
     assert s.input.text_selection.len() == 1u64
+    agent_selection_rotate(mut s, 30.0)
+    let rotated = page_of(s).texts[0]
+    assert std.f32.abs(rotated.rot - 30.0) < 0.5
+    let rb = selection_bbox(s) ?? return
+    assert rb.x1 - rb.x0 > rb.y1 - rb.y0
     // Delete removes the selected text box; undo restores it.
     fire(mut s, Msg.DeleteSelection)
     assert page_of(s).texts.len() == 0u64 && selection_count(s) == 0u64
@@ -2182,6 +2317,141 @@ test "text boxes are selectable, movable, scaled, rotated and deleted by the sel
     fire(mut s, Msg.Move { x: lx0, y: ly0, p: 0.55, t_ns: 7_400_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 7_500_000u64 })
     assert s.input.text_selection.len() == 1u64
+}
+
+test "rotated text boxes hit-test and reopen along their rotated bounds" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 160.0, y: 380.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Rotate me"))
+    fire(mut s, Msg.CommitText)
+    let orig = page_of(s).texts[0]
+    let ob = text_box_aabb_in(s, orig)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: ob.x0 - 12.0, y: ob.y0 - 12.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: ob.x1 + 12.0, y: ob.y1 + 12.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.text_selection.len() == 1u64
+    agent_selection_rotate(mut s, 90.0)
+    let rot = page_of(s).texts[0]
+    assert std.f32.abs(rot.rot - 90.0) < 0.5
+    let rh = text_box_height_in(s, rot)
+    let cx = rot.x + rot.w * 0.5
+    let cy = rot.y + rh * 0.5
+    // The rotated box is tall and narrow: points along its local reading axis hit, points on
+    // the old unrotated right side miss.
+    assert text_box_hit_in(s, page_of(s), cx, cy + 100.0) == .Some(0u64)
+    assert text_box_hit_in(s, page_of(s), cx + 100.0, cy) is .None
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    // Tapping the rotated box reopens it with its rotation preserved.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: cx, y: cy + 100.0, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.text.active && !s.text.is_new && std.f32.abs(s.text.rot - 90.0) < 0.5
+    // A tap outside commits/dismisses; the next tap starts a new box instead of reopening.
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: cx + 100.0, y: cy, p: 0.55, t_ns: 5_000_000u64 })
+    assert !s.text.active && page_of(s).texts.len() == 1u64
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: cx + 100.0, y: cy, p: 0.55, t_ns: 6_000_000u64 })
+    assert s.text.active && s.text.is_new && s.text.rot == 0.0
+}
+
+test "rotated text fallback specs cover committed boxes and live selection previews" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 160.0, y: 380.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Rotate me"))
+    fire(mut s, Msg.CommitText)
+    let orig = page_of(s).texts[0]
+    let ob = text_box_aabb_in(s, orig)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: ob.x0 - 12.0, y: ob.y0 - 12.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: ob.x1 + 12.0, y: ob.y1 + 12.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    let b = selection_bbox(s) ?? return
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    let ky = b.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
+    let dist = cy - ky
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: ky, p: 0.55, t_ns: 4_000_000u64 })
+    fire(mut s, Msg.Move { x: cx + dist, y: cy, p: 0.55, t_ns: 4_100_000u64 })
+    assert s.input.sel_action == .Rotate && s.input.pending_valid
+    let mid = rot_text_collect(s)
+    assert mid.len() == 1u64 && mid[0].slot == rot_text_sel_slot(0u64)
+    assert std.f32.abs(mid[0].rot - 90.0) < 0.5 && mid[0].text == "Rotate me"
+    assert mid[0].out_h_px > mid[0].out_w_px
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    let done = rot_text_collect(s)
+    assert done.len() == 1u64 && done[0].slot == rot_text_page_slot(0u64, 0u64, 0u64)
+    assert std.f32.abs(done[0].rot - 90.0) < 0.5 && done[0].out_h_px > done[0].out_w_px
+    assert rot_text_lookup(s, done[0].slot, "Rotate me", done[0].size, done[0].w, done[0].color, done[0].rot, done[0].scale) is .None
+    let ready = done[0].clone()
+    ready.image = 7u32
+    s.rot_text_images.push(move ready)
+    let hit = rot_text_lookup(s, done[0].slot, "Rotate me", done[0].size, done[0].w, done[0].color, done[0].rot, done[0].scale) ?? return
+    assert hit.image == 7u32
+    // Linux edits a rotated box upright (pkg/ui's Linux shell ignores Style.rotation) and
+    // restores the rotation on commit; the width handle stays aligned with the editor.
+    s.host.linux_desktop = true
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    let rt = page_of(s).texts[0]
+    let rh = text_box_height_in(s, rt)
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: rt.x + rt.w * 0.5, y: rt.y + rh * 0.5, p: 0.55, t_ns: 5_000_000u64 })
+    assert s.text.active && !s.text.is_new && s.text.detach_rot
+    assert s.text.rot == 0.0 && std.f32.abs(s.text.rot_restore - 90.0) < 0.5
+    fire(mut s, Msg.SetTextDraft("Edited"))
+    fire(mut s, Msg.TextWidthDragStart)
+    fire(mut s, Msg.TextWidthDrag { dx: -40.0 })
+    fire(mut s, Msg.TextWidthDragEnd)
+    fire(mut s, Msg.CommitText)
+    let saved = page_of(s).texts[0]
+    assert saved.text == "Edited" && std.f32.abs(saved.rot - 90.0) < 0.5
+    assert saved.w < rt.w
+    assert !s.text.detach_rot && s.text.rot_restore == 0.0
+}
+
+test "mixed ink and text selections rotate together with live preview and undo" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 150.0, y: 380.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Mixed"))
+    fire(mut s, Msg.CommitText)
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 420.0, 200.0, 420.0)
+    let orig = page_of(s)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 80.0, y: 360.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 450.0, y: 450.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let pg = editor_page_geom(s, s.view.width, s.view.height)
+    let ky = b.y0 - SEL_KNOB_GAP / std.num.max<f32>(pg.scale, 0.05)
+    let dist = cy - ky
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: ky, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.sel_action == .Rotate
+    fire(mut s, Msg.Move { x: cx + dist, y: cy, p: 0.55, t_ns: 4_100_000u64 })
+    // Mid-drag preview transforms both object kinds without mutating page data yet.
+    assert s.input.pending_valid
+    let preview = selection_transform_text(s, s.input.pending_page.texts[0])
+    assert std.f32.abs(preview.rot - 90.0) < 0.5
+    let prev_page = transform_selection_page(s, s.input.pending_page)
+    assert std.f32.abs(prev_page.texts[0].rot - 90.0) < 0.5
+    let orig_p0 = orig.strokes[0].points[0]
+    let prev_p0 = prev_page.strokes[0].points[0]
+    assert std.f32.abs(prev_p0.y - (cy + (orig_p0.x - cx))) < 0.5
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_200_000u64 })
+    let rotated = page_of(s)
+    assert rotated.texts.len() == 1u64 && rotated.strokes.len() == 1u64
+    assert std.f32.abs(rotated.texts[0].rot - 90.0) < 0.5
+    let sb = stroke_page_bbox(rotated.strokes[0])
+    assert sb.y1 - sb.y0 > sb.x1 - sb.x0
+    // One undo reverts both the text rotation and the stroke points.
+    fire(mut s, Msg.Undo)
+    let back = page_of(s)
+    assert back.texts[0].rot == 0.0
+    assert std.f32.abs(back.strokes[0].points[0].x - orig_p0.x) < 0.01
+    assert std.f32.abs(back.strokes[0].points[0].y - orig_p0.y) < 0.01
 }
 
 test "native Wayland toggle is Linux-only and upstream issue link is preserved" {

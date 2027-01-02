@@ -38,16 +38,18 @@
    strokes around its disc with a live preview while dragging).
    The select button offers **Lasso** and **Rectangle** selection: loop or box around strokes
    and text boxes (selected objects are tinted with a bounding box, eight compact scale handles
-   — four corners and four side midpoints — and a rotate knob; text-only selections hide the
-   rotate knob). With a selection active the options pill shows an outline-only stroke palette
+   — four corners and four side midpoints — and a rotate knob for strokes and text boxes). With
+   a selection active the options pill shows an outline-only stroke palette
    to recolor selected ink/text and, for selected closed shapes, the fill palette (including
    No fill) to refill them; each change is one undo step, and tapping the currently applied
    swatch opens the picker and applies the replacement to the selection. Drag inside
    to move; drag a corner to scale freely from the opposite corner (it snaps to the original
    aspect ratio when dragged near the diagonal); drag a side midpoint to scale only that axis;
    tap **Aspect** in the options pill to lock the aspect ratio for uniform scaling from the
-   opposite corner/edge; or drag the knob to rotate (strokes only). Everything is page-clamped,
-   previewed cheaply, and committed as one undo step; press the icon-only trash button (hold it
+   opposite corner/edge; or drag the knob to rotate strokes and text boxes. Corner scaling a
+   text box combines both axis factors so shrinking it never grows the font or wrapped block
+   height. Everything is page-clamped, previewed cheaply, and committed as one undo step; press
+   the icon-only trash button (hold it
    for the Delete selection tooltip) to remove the selection. Tap empty space, switch tools or
    press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
    tooltip; the top bar order is Back, then Search. The **T** text tool places editable text
@@ -55,9 +57,13 @@
    page using pkg/ui's real multiline editor (native caret/selection, Shift/Ctrl/word/line
    selection, clipboard, undo/redo, IME preedit, Enter newlines); the Android keyboard opens as
    soon as the box starts editing (or desktop keys type). Pick a pen colour and text size in the
-   options pill, press Done/check or Back to commit (one undo step), or Delete to remove the
-   box. Text wraps to its box width using the same measured layout as selection bbox/hit-testing,
-   thumbnails/page previews and annotated PDF export (real selectable text). If you use a stylus, holding its barrel button
+   options pill, drag the width handle on the right edge of the active box to resize its wrap
+   width while height follows the draft (font size stays fixed), press Done/check or Back to
+   commit (one undo step), or Delete to remove the box. Tapping outside the active box commits
+   and dismisses editing first; a second tap starts a new box. Text wraps to its box width using
+   the same measured layout as selection bbox/hit-testing, thumbnails/page previews and
+   annotated PDF export (real selectable text). On Linux, editing a rotated box opens it upright
+   and restores its angle on commit. If you use a stylus, holding its barrel button
    temporarily turns the pen into an eraser (including mid-stroke) and releasing returns to the
    selected pen/highlighter. On Linux desktop, X11/XWayland is the default: the app uses XInput
    2.4 on a second XCB connection for tablet pressure, eraser tip and barrel button without

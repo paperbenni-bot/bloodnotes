@@ -9,8 +9,13 @@ Package {
         symbols: ["bn_linux_*"]
         common: Link {
             c_sources: ["host_linux.c"]
-            c_flags: ["-std=c11"]
-            libs: ["xcb", "xcb-xinput"]
+            c_flags: [
+                "-std=c11",
+                "-I/usr/include/freetype2",
+                "-I/usr/include/harfbuzz",
+                "-I/usr/include/fontconfig",
+            ]
+            libs: ["xcb", "xcb-xinput", "freetype", "harfbuzz", "fontconfig"]
             ld_flags: ["-pthread"]
         }
     }

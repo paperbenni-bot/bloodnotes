@@ -39,6 +39,11 @@
 #include <unistd.h>
 #include <xcb/xcb.h>
 #include <xcb/xinput.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <hb.h>
+#include <hb-ft.h>
+#include <fontconfig/fontconfig.h>
 
 #define BN_DEV_MAX 16
 #define BN_MT_SLOTS 10
@@ -1502,3 +1507,268 @@ void bn_linux_view_size_set(float w, float h) {
 
 float bn_linux_view_width(void) { return (float)atomic_load(&g_view_w_q4) / 16.0f; }
 float bn_linux_view_height(void) { return (float)atomic_load(&g_view_h_q4) / 16.0f; }
+
+
+// --- rotated text rasterizer -------------------------------------------------
+// pkg/ui's Linux shell ignores Style.rotation, so the app renders rotated text boxes
+// (and their live selection previews) as RGBA textures through FreeType/HarfBuzz with the
+// same Fontconfig sans-serif face pkg/ui's text engine uses. An upright coverage mask is
+// cached per (lines, size, box, line metrics); each angle rotates that mask into the output.
+
+#define BN_RT_CACHE 8
+#define BN_RT_MAX_DIM 4096u
+#define BN_RT_MAX_AREA (8u * 1024u * 1024u)
+
+typedef struct {
+    int      used;
+    uint64_t hash;
+    uint64_t last_use;
+    uint32_t w, h;
+    float    size_px, line_h_px, base_px;
+    uint64_t text_len;
+    uint8_t *text;
+    uint8_t *mask;
+} BnRtMask;
+
+static FT_Library g_rt_ft;
+static FT_Face    g_rt_face;
+static int        g_rt_face_state; /* 0 untried, 1 ok, -1 failed */
+static BnRtMask   g_rt_cache[BN_RT_CACHE];
+static uint64_t   g_rt_clock;
+
+static int bn_rt_face_ready(void) {
+    if (g_rt_face_state != 0) return g_rt_face_state > 0;
+    g_rt_face_state = -1;
+    if (!FcInit()) return 0;
+    FcPattern *pat = FcPatternBuild(NULL,
+        FC_FAMILY, FcTypeString, (const FcChar8 *)"sans-serif",
+        FC_WEIGHT, FcTypeInteger, FC_WEIGHT_REGULAR,
+        (char *)NULL);
+    if (!pat) return 0;
+    FcConfigSubstitute(NULL, pat, FcMatchPattern);
+    FcDefaultSubstitute(pat);
+    FcResult res = FcResultNoMatch;
+    FcPattern *m = FcFontMatch(NULL, pat, &res);
+    char path[1024];
+    int index = 0;
+    int ok = 0;
+    if (res == FcResultMatch && m) {
+        FcChar8 *file = NULL;
+        if (FcPatternGetString(m, FC_FILE, 0, &file) == FcResultMatch && file) {
+            snprintf(path, sizeof(path), "%s", (const char *)file);
+            if (FcPatternGetInteger(m, FC_INDEX, 0, &index) != FcResultMatch) index = 0;
+            if (index >= 0) ok = 1;
+        }
+    }
+    if (m) FcPatternDestroy(m);
+    FcPatternDestroy(pat);
+    if (!ok) return 0;
+    if (FT_Init_FreeType(&g_rt_ft) != 0) return 0;
+    if (FT_New_Face(g_rt_ft, path, index, &g_rt_face) != 0) {
+        FT_Done_FreeType(g_rt_ft);
+        g_rt_ft = NULL;
+        return 0;
+    }
+    g_rt_face_state = 1;
+    return 1;
+}
+
+static uint64_t bn_rt_hash(const uint8_t *text, uint64_t len, uint32_t w, uint32_t h,
+                           float size_px, float line_h_px, float base_px) {
+    uint64_t hash = 0xcbf29ce484222325uLL;
+    const uint8_t *p = text;
+    for (uint64_t i = 0; i < len; i++) {
+        hash = (hash ^ (uint64_t)p[i]) * 0x00000100000001b3uLL;
+    }
+    uint32_t u;
+    memcpy(&u, &w, 4); hash = (hash ^ u) * 0x00000100000001b3uLL;
+    memcpy(&u, &h, 4); hash = (hash ^ u) * 0x00000100000001b3uLL;
+    memcpy(&u, &size_px, 4); hash = (hash ^ u) * 0x00000100000001b3uLL;
+    memcpy(&u, &line_h_px, 4); hash = (hash ^ u) * 0x00000100000001b3uLL;
+    memcpy(&u, &base_px, 4); hash = (hash ^ u) * 0x00000100000001b3uLL;
+    hash = (hash ^ (hash >> 30u)) * 0xbf58476d1ce4e5b9uLL;
+    hash = (hash ^ (hash >> 27u)) * 0x94d049bb133111ebuLL;
+    return hash ^ (hash >> 31u);
+}
+
+static uint8_t *bn_rt_build_mask(const uint8_t *text, uint64_t len, uint32_t w, uint32_t h,
+                                 float size_px, float line_h_px, float base_px) {
+    if (!bn_rt_face_ready() || w == 0u || h == 0u || w > BN_RT_MAX_DIM || h > BN_RT_MAX_DIM) return NULL;
+    if ((uint64_t)w * (uint64_t)h > BN_RT_MAX_AREA) return NULL;
+    if (!(size_px > 0.0f) || !isfinite(size_px) || !isfinite(line_h_px) || !isfinite(base_px)) return NULL;
+    if (FT_Set_Char_Size(g_rt_face, 0, (FT_F26Dot6)lroundf(size_px * 64.0f), 72, 72) != 0) return NULL;
+    uint8_t *mask = (uint8_t *)calloc((size_t)w * (size_t)h, 1u);
+    if (!mask) return NULL;
+    hb_font_t *hb = hb_ft_font_create_referenced(g_rt_face);
+    hb_buffer_t *buf = hb_buffer_create();
+    if (!hb || !hb_buffer_allocation_successful(buf)) {
+        if (buf) hb_buffer_destroy(buf);
+        if (hb) hb_font_destroy(hb);
+        free(mask);
+        return NULL;
+    }
+    uint64_t line_i = 0;
+    uint64_t pos = 0;
+    while (pos <= len) {
+        uint64_t end = pos;
+        while (end < len && text[end] != (uint8_t)'\n') end++;
+        if (end > pos) {
+            hb_buffer_clear_contents(buf);
+            hb_buffer_add_utf8(buf, (const char *)text + pos, (int)(end - pos), 0, (int)(end - pos));
+            hb_buffer_guess_segment_properties(buf);
+            hb_shape(hb, buf, NULL, 0);
+            unsigned int count = 0;
+            const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, &count);
+            const hb_glyph_position_t *adv = hb_buffer_get_glyph_positions(buf, &count);
+            float pen_x = 0.0f;
+            float baseline = (float)line_i * line_h_px + base_px;
+            for (unsigned int i = 0; i < count; i++) {
+                uint32_t gid = info[i].codepoint;
+                if (gid == 0u) gid = FT_Get_Char_Index(g_rt_face, '?');
+                if (gid != 0u && FT_Load_Glyph(g_rt_face, gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+                    FT_GlyphSlot gl = g_rt_face->glyph;
+                    if (gl->format != FT_GLYPH_FORMAT_BITMAP) {
+                        (void)FT_Render_Glyph(gl, FT_RENDER_MODE_NORMAL);
+                    }
+                    const FT_Bitmap *bm = &gl->bitmap;
+                    if (gl->format == FT_GLYPH_FORMAT_BITMAP && bm->buffer &&
+                        bm->pixel_mode == FT_PIXEL_MODE_GRAY && bm->width > 0u && bm->rows > 0u) {
+                        int gx = (int)lroundf(pen_x + (float)adv[i].x_offset / 64.0f) + gl->bitmap_left;
+                        int gy = (int)lroundf(baseline - (float)adv[i].y_offset / 64.0f) - gl->bitmap_top;
+                        uint32_t bw = bm->width, bh = bm->rows;
+                        size_t stride = bm->pitch >= 0 ? (size_t)bm->pitch : (size_t)(-(ptrdiff_t)bm->pitch);
+                        for (uint32_t row = 0; row < bh; row++) {
+                            int dy = gy + (int)row;
+                            if (dy < 0 || (uint32_t)dy >= h) continue;
+                            const uint8_t *src = bm->buffer + (size_t)(bm->pitch >= 0 ? row : bh - 1u - row) * stride;
+                            for (uint32_t col = 0; col < bw; col++) {
+                                int dx = gx + (int)col;
+                                if (dx < 0 || (uint32_t)dx >= w) continue;
+                                uint8_t cov = src[col];
+                                if (cov == 0u) continue;
+                                uint8_t *dst = &mask[(size_t)dy * w + (size_t)dx];
+                                if (cov > *dst) *dst = cov;
+                            }
+                        }
+                    }
+                }
+                pen_x += (float)adv[i].x_advance / 64.0f;
+            }
+            line_i++;
+        } else {
+            line_i++;
+        }
+        if (end >= len) break;
+        pos = end + 1u;
+    }
+    hb_buffer_destroy(buf);
+    hb_font_destroy(hb);
+    return mask;
+}
+
+static const BnRtMask *bn_rt_mask_get(const uint8_t *text, uint64_t len, uint32_t w, uint32_t h,
+                                      float size_px, float line_h_px, float base_px) {
+    uint64_t hash = bn_rt_hash(text, len, w, h, size_px, line_h_px, base_px);
+    int free_ix = -1;
+    int oldest = 0;
+    for (int i = 0; i < BN_RT_CACHE; i++) {
+        BnRtMask *e = &g_rt_cache[i];
+        if (!e->used) {
+            if (free_ix < 0) free_ix = i;
+            continue;
+        }
+        if (e->hash == hash && e->w == w && e->h == h && e->text_len == len &&
+            fabsf(e->size_px - size_px) < 1e-4f && fabsf(e->line_h_px - line_h_px) < 1e-4f &&
+            fabsf(e->base_px - base_px) < 1e-4f &&
+            (len == 0u || memcmp(e->text, text, (size_t)len) == 0)) {
+            e->last_use = ++g_rt_clock;
+            return e;
+        }
+        if (e->last_use < g_rt_cache[oldest].last_use) oldest = i;
+    }
+    uint8_t *mask = bn_rt_build_mask(text, len, w, h, size_px, line_h_px, base_px);
+    if (!mask) return NULL;
+    int slot = free_ix >= 0 ? free_ix : oldest;
+    BnRtMask *e = &g_rt_cache[slot];
+    if (e->used) {
+        free(e->mask);
+        free(e->text);
+        memset(e, 0, sizeof(*e));
+    }
+    e->text = (uint8_t *)malloc(len > 0u ? (size_t)len : 1u);
+    if (!e->text) {
+        free(mask);
+        return NULL;
+    }
+    if (len > 0u) memcpy(e->text, text, (size_t)len);
+    e->used = 1;
+    e->hash = hash;
+    e->last_use = ++g_rt_clock;
+    e->w = w;
+    e->h = h;
+    e->size_px = size_px;
+    e->line_h_px = line_h_px;
+    e->base_px = base_px;
+    e->text_len = len;
+    e->mask = mask;
+    return e;
+}
+
+uint64_t bn_linux_rot_text_rgba(
+    const uint8_t *lines, uint64_t lines_len,
+    uint64_t box_w_px, uint64_t box_h_px,
+    float size_px, float line_h_px, float base_px,
+    float rot_deg, uint32_t rgb,
+    uint64_t out_w, uint64_t out_h,
+    uint8_t *out, uint64_t out_cap
+) {
+    if (!lines && lines_len > 0u) return 0u;
+    if (lines_len > 1024u * 1024u) return 0u;
+    if (box_w_px == 0u || box_h_px == 0u || out_w == 0u || out_h == 0u) return 0u;
+    if (out_w > BN_RT_MAX_DIM || out_h > BN_RT_MAX_DIM) return 0u;
+    if (box_w_px > BN_RT_MAX_DIM || box_h_px > BN_RT_MAX_DIM) return 0u;
+    uint64_t need = out_w * out_h * 4u;
+    if (!out || out_cap < need || need > 64u * 1024u * 1024u) return 0u;
+    const uint8_t *text = lines_len > 0u ? lines : (const uint8_t *)"";
+    const BnRtMask *mask = bn_rt_mask_get(text, lines_len, (uint32_t)box_w_px, (uint32_t)box_h_px,
+                                         size_px, line_h_px, base_px);
+    if (!mask) return 0u;
+    uint8_t cr = (uint8_t)((rgb >> 16u) & 255u);
+    uint8_t cg = (uint8_t)((rgb >> 8u) & 255u);
+    uint8_t cb = (uint8_t)(rgb & 255u);
+    float theta = rot_deg * 3.14159265358979323846f / 180.0f;
+    float cth = cosf(theta), sth = sinf(theta);
+    float bw = (float)mask->w, bh = (float)mask->h;
+    float ocx = (float)out_w * 0.5f, ocy = (float)out_h * 0.5f;
+    for (uint64_t oy = 0u; oy < out_h; oy++) {
+        for (uint64_t ox = 0u; ox < out_w; ox++) {
+            float ux = (float)ox + 0.5f - ocx;
+            float uy = (float)oy + 0.5f - ocy;
+            float lx = ux * cth + uy * sth + bw * 0.5f;
+            float ly = -ux * sth + uy * cth + bh * 0.5f;
+            float cov = 0.0f;
+            if (lx > 0.0f && ly > 0.0f && lx < bw && ly < bh) {
+                float sx = lx - 0.5f, sy = ly - 0.5f;
+                int x0 = (int)floorf(sx), y0 = (int)floorf(sy);
+                float fx = sx - (float)x0, fy = sy - (float)y0;
+                float a00 = 0.0f, a10 = 0.0f, a01 = 0.0f, a11 = 0.0f;
+                if (x0 >= 0 && y0 >= 0 && x0 < (int)mask->w && y0 < (int)mask->h)
+                    a00 = (float)mask->mask[(size_t)y0 * mask->w + (size_t)x0] / 255.0f;
+                if (x0 + 1 >= 0 && y0 >= 0 && x0 + 1 < (int)mask->w && y0 < (int)mask->h)
+                    a10 = (float)mask->mask[(size_t)y0 * mask->w + (size_t)(x0 + 1)] / 255.0f;
+                if (x0 >= 0 && y0 + 1 >= 0 && x0 < (int)mask->w && y0 + 1 < (int)mask->h)
+                    a01 = (float)mask->mask[(size_t)(y0 + 1) * mask->w + (size_t)x0] / 255.0f;
+                if (x0 + 1 >= 0 && y0 + 1 >= 0 && x0 + 1 < (int)mask->w && y0 + 1 < (int)mask->h)
+                    a11 = (float)mask->mask[(size_t)(y0 + 1) * mask->w + (size_t)(x0 + 1)] / 255.0f;
+                cov = (a00 * (1.0f - fx) + a10 * fx) * (1.0f - fy)
+                    + (a01 * (1.0f - fx) + a11 * fx) * fy;
+            }
+            size_t at = (size_t)(oy * out_w + ox) * 4u;
+            out[at + 0u] = cr;
+            out[at + 1u] = cg;
+            out[at + 2u] = cb;
+            out[at + 3u] = (uint8_t)lroundf(fmaxf(0.0f, fminf(1.0f, cov)) * 255.0f);
+        }
+    }
+    return 1u;
+}

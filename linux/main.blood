@@ -497,6 +497,7 @@ fn linux_on(
         }
     }
     let _ = bnhost.refresh_text_layouts(mut s, s.host.window_host)
+    prepare_rot_text(mut s, s.host.window_host)
     prepare_pdf_view(mut s, s.host.window_host)
     let _ = bnhost.prepare_pdf_hi_pages(mut s, s.host.window_host)
     let _ = bnhost.prepare_pdf_thumbs(mut s, s.host.window_host)
@@ -753,6 +754,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
             // Headless renders capture at 2x; render PDF views at that same pixel density.
             bn.set_display_scale(mut state, 2.0)
         }
+        provide { LinuxHost } {
+            prepare_rot_text(mut state, host)
+        }
         let scene = ui.Scene.new<bn.Msg>(win_w, win_h)
         provide { bnpdf.Pdfium } {
             state.host.icons = bn.upload_icon_images(host)
@@ -786,6 +790,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                         if cmd.len() > 0u64 {
                             bn.run_script(mut state, cmd)
                             let _ = bnhost.refresh_text_layouts(mut state, host)
+                            provide { LinuxHost } {
+                                prepare_rot_text(mut state, host)
+                            }
                             prepare_pdf_view(mut state, host)
                             let _ = bnhost.prepare_pdf_thumbs(mut state, host)
                             bnhost.wait_pdf_ready(mut state, host)
@@ -825,6 +832,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                     // Real pan events refresh the ink tile grid while keeping the cached PDF
                     // viewport transform (backed by the full-page low-res sheet).
                     bn.prepare_ink_cache(mut state, host)
+                }
+                provide { LinuxHost } {
+                    prepare_rot_text(mut state, host)
                 }
                 sh.run_with(mut scene, mut state, 16u64, bn.draw, bn.on)
             }

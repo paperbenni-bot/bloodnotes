@@ -13,6 +13,12 @@ extern service LinuxHost {
     fn view_size_set(w: f32, h: f32) = "bn_linux_view_size_set"
     fn view_width() -> f32 = "bn_linux_view_width"
     fn view_height() -> f32 = "bn_linux_view_height"
+    fn rot_text_rgba(
+        lines: [u8], box_w_px: u64, box_h_px: u64,
+        size_px: f32, line_h_px: f32, base_px: f32,
+        rot_deg: f32, color: u32,
+        out_w: u64, out_h: u64, mut out: [u8],
+    ) -> u64 = "bn_linux_rot_text_rgba"
 }
 
 /// Feeds the latest tablet sample into shared state before the host routes an event.
@@ -44,4 +50,75 @@ fn linux_draw(s: bn.State, mut v: ui.View<bn.Msg>) needs { LinuxHost } {
     let vp = v.vp()
     LinuxHost.view_size_set(vp.w, vp.h)
     bn.draw(s, mut v)
+}
+
+
+/// Keeps `s.rot_text_images` in sync with rotated text boxes visible this frame. Exact matches
+/// reuse their uploaded image; changed boxes rasterize/rotate into their previous image id;
+/// stale entries release their textures. No-op without a window host.
+pub fn prepare_rot_text(mut s: bn.State, host: u64) needs { ui.WindowHost, LinuxHost } {
+    if host == 0u64 { return }
+    let specs = bn.rot_text_collect(s)
+    let old = std.mem.take(mut s.rot_text_images)
+    let used_old = Vec.filled<u8>(old.len(), 0u8)
+    let next: Vec<bn.RotTextImage> = []
+    for i in 0..specs.len() {
+        let spec = specs.get_cloned(i) ?? bn.RotTextImage {}
+        let chosen = old.len()
+        let same_slot = old.len()
+        for j in 0..old.len() {
+            if used_old[j] != 0u8 { continue }
+            let e = old.get_cloned(j) ?? bn.RotTextImage {}
+            if e.slot != spec.slot { continue }
+            if same_slot == old.len() { same_slot = j }
+            if bn.rot_text_spec_matches(e, spec) { chosen = j }
+        }
+        if chosen < old.len() {
+            used_old[chosen] = 1u8
+            let e = old.get_cloned(chosen) ?? bn.RotTextImage {}
+            next.push(move e)
+        } else {
+            let old_img = 0u32
+            if same_slot < old.len() {
+                used_old[same_slot] = 1u8
+                let e = old.get_cloned(same_slot) ?? bn.RotTextImage {}
+                old_img = e.image
+            }
+            let entry = spec
+            let new_img = 0u32
+            let need = entry.out_w_px.to_u64() * entry.out_h_px.to_u64() * 4u64
+            if need > 0u64 && need <= 64u64 * 1024u64 * 1024u64 {
+                let buf = Vec.filled<u8>(need, 0u8)
+                let dst = buf.items.slice_mut(0u64, need)
+                let line_bytes = std.bytes.of_str(entry.lines)
+                let ok = LinuxHost.rot_text_rgba(
+                    line_bytes.view_of(),
+                    entry.box_w_px.to_u64(), entry.box_h_px.to_u64(),
+                    entry.font_px, entry.line_h_px, entry.base_px,
+                    entry.rot, entry.color,
+                    entry.out_w_px.to_u64(), entry.out_h_px.to_u64(),
+                    mut dst
+                )
+                if ok == 1u64 {
+                    new_img = ui.WindowHost.image(
+                        host, old_img.to_u64(), buf,
+                        entry.out_w_px.to_u64(), entry.out_h_px.to_u64()
+                    ).to_u32()
+                } else if old_img != 0u32 {
+                    let _ = ui.WindowHost.release_image(host, old_img.to_u64())
+                }
+            } else if old_img != 0u32 {
+                let _ = ui.WindowHost.release_image(host, old_img.to_u64())
+            }
+            entry.image = new_img
+            next.push(move entry)
+        }
+    }
+    for j in 0..old.len() {
+        if used_old[j] == 0u8 {
+            let e = old.get_cloned(j) ?? bn.RotTextImage {}
+            if e.image != 0u32 { let _ = ui.WindowHost.release_image(host, e.image.to_u64()) }
+        }
+    }
+    s.rot_text_images = move next
 }
