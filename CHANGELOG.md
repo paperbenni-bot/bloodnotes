@@ -2,6 +2,14 @@
 
 Release notes and the version-by-version history of Bloodnotes. See the [releases page](https://github.com/paperbenni-bot/bloodnotes/releases) for downloadable builds.
 
+## v0.20.0 — reusable pie menus, selection copy/duplicate/cut and hold-mode direction cone
+
+- **Reusable pie menus.** Blender-style radial menus support up to 8 entries: icon-only entries are circles, labeled entries are single capsule pills with an icon circle on the left and text on the right, and a small hub circle marks the center. Hold a trigger to drag toward an entry and release, or tap it to open a persistent menu that requires clicking an entry (hovering and releasing never triggers). Entries animate outward from the center with a non-overlapping auto-radius layout, labels fade in once there is room, and the whole menu shifts inside the screen/stage near edges. Menus with more than 8 entries keep the first 3 entries as upper pie bubbles (top, up-right, up-left) and place the rest in a context-menu list below.
+- **Selection context menu.** A three-dot trigger sits beside an active selection; tapping opens tap mode and holding opens hold mode. Hold mode highlights the chosen direction and draws a soft directional cone gradient from the pie center toward the finger. The menu contains Copy, Duplicate and Cut, closes on Back/Escape, tool changes, selection clearing, undo/redo, search, page manager and text editing, and is backed by a reusable item catalog/state machine for future pie menus.
+- **Selection actions.** Copy stores selected strokes and text boxes in an in-memory object clipboard. Duplicate offsets the selection copies and selects them; Cut copies then removes the selection. Duplicate and Cut are single undo/redo steps that update page revisions, dirty/save state and ink caches like other edits.
+- **Icons and tests.** Added Lucide copy, duplicate and scissors masks (39 bundled icons). Added tests for pie layout, edge clamping, overflow list geometry, tap vs. hold activation, stale hold timers, icon/label pill geometry, and copy/duplicate/cut undo behavior.
+- **Quality.** 92 pure-Blood tests, lint/dead-code clean, 39 Lucide icons bundled, signed APK and Linux build.
+
 ## v0.19.0 — cross-page selection drag, text tool width handle, text selection rotation, safe text scaling and tap-outside dismissal
 
 - **Cross-page selection drag.** In continuous vertical and horizontal layouts, dragging a selection past a page edge keeps it at the source edge until the entire selection fits on the adjacent page (skipping unloaded lazy pages), then previews and follows the pointer on that page. Release transfers the selected strokes and text boxes to the destination page in its coordinates, preserves existing destination content, keeps the moved objects selected, and records one two-page undo step that returns to the source page on undo and to the destination on redo. Single-page layouts still clamp to the current page.

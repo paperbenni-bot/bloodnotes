@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.19.0"
+pub const APP_VERSION: str = "0.20.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 pub const WAYLAND_ISSUE_URL: str = "https://github.com/anomalyco/blood/issues/14968"
 

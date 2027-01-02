@@ -1,7 +1,7 @@
 /// Pure notebook model, ink logic and Blood UI for Bloodnotes.
 Package {
     name: "bncore"
-    version: "0.19.0"
+    version: "0.20.0"
     caps: []
     deps: [
         Dep {

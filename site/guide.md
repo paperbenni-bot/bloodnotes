@@ -52,8 +52,12 @@
    keeps it clamped until the entire selection fits on the adjacent page, then follows the pointer
    onto that page; releasing moves it with one two-page undo step. Everything is page-clamped,
    previewed cheaply, and committed as one undo step; press the icon-only trash button (hold it
-   for the Delete selection tooltip) to remove the selection. Tap empty space, switch tools or
-   press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
+   for the Delete selection tooltip) to remove the selection. A three-dot button beside the
+   selection opens a pie menu with **Copy**, **Duplicate** and **Cut**: tap it to open a
+   persistent menu and click an entry, or press and hold it, drag toward an entry (a soft cone
+   gradient from the center follows your finger) and release. Duplicate offsets and selects the
+   copies; Duplicate and Cut are single undo steps for strokes and text boxes. Tap empty space,
+   switch tools or press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
    tooltip; the top bar order is Back, then Search. The **T** text tool places editable text
    boxes: tap empty page space to create one or tap an existing box to edit it inline on the
    page using pkg/ui's real multiline editor (native caret/selection, Shift/Ctrl/word/line

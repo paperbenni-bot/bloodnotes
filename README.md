@@ -18,9 +18,9 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.19.0, arm64-v8a, Android 9+)** | [bloodnotes-0.19.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.19.0.apk) |
-| **Linux single file (v0.19.0, x86_64)** | [bloodnotes-0.19.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.19.0-linux-x86_64) |
-| **Linux bundle (v0.19.0, x86_64)** | [bloodnotes-0.19.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.19.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.20.0, arm64-v8a, Android 9+)** | [bloodnotes-0.20.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.20.0.apk) |
+| **Linux single file (v0.20.0, x86_64)** | [bloodnotes-0.20.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.20.0-linux-x86_64) |
+| **Linux bundle (v0.20.0, x86_64)** | [bloodnotes-0.20.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.20.0-linux-x86_64.tar.gz) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
@@ -34,7 +34,7 @@ v0.2.1 can still find the next update.
 key, so Android will refuse to install over them — uninstall once. Every release from v0.2.2
 on uses the same release signing key, so in-app updates work from v0.2.2 onward.
 
-Linux: the single `bloodnotes-0.19.0-linux-x86_64` download is self-contained (PDFium is
+Linux: the single `bloodnotes-0.20.0-linux-x86_64` download is self-contained (PDFium is
 embedded and extracted to a per-user cache on launch); the `.tar.gz` contains the same
 single binary. The in-app updater replaces that one executable, so no sibling `libpdfium.so`
 is needed or moved around. CI also builds a versioned AppImage
@@ -431,11 +431,12 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
   layout.blood        fit/zoom/pan geometry, continuous layout scroll, side-scrubber mapping, limits
   thumbs.blood        shared note/page thumbnail geometry, RGBA cache encoding, paper+ink rasterizer
   page_mgr.blood      page-manager grid metrics, visible-page virtualization, kinetic scroll
+  pie.blood           reusable pie menu state, catalog, geometry, hit-testing and actions
   updater.blood       release tag parsing/comparison
   edit/
     update.blood      Msg dispatcher: tools, ink capture/erase, undo/redo, pages, layout
     shapes.blood      line/ellipse/rectangle/triangle parametric outline+fill stroke generation
-    selection.blood   lasso/rect hit-testing, bbox/clear, selection recolor/refill
+    selection.blood   lasso/rect hit-testing, bbox/clear, selection recolor/refill/copy/cut
     fling.blood       Android LSQ2 velocity + SplineOverScroller decay, host tick scheduling
     gesture.blood     two-finger pan/zoom end/settle helpers
   ink/
@@ -448,6 +449,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
   ui/
     draw.blood        top-level screen dispatcher
     editor.blood      page stage, tile grid / vector fallback, PDF layers, live wet ink, input
+    pie_ui.blood      selection trigger, animated pie entries/hub/cone and overflow list
     home.blood        library, empty state, folder gate, "+" menu
     templates.blood   template geometry and template picker
     widgets.blood     buttons, pills, banners, positioned page boxes
@@ -455,7 +457,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    88 host tests
+  core_tests.blood    92 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
@@ -532,7 +534,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19. On Linux the build needs `libxcb-xinp
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 88 tests
+blood test                                   # 92 tests
 
 # Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3
