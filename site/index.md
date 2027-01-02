@@ -21,7 +21,7 @@ features:
   - title: Ink that stays vector
     details: Every stroke is a filled variable-width ribbon (Catmull-Rom centreline, pressure-driven width, round caps, anti-aliased fringe). Zoom from 50% to 3200% stays crisp, and long wet strokes only re-tessellate their tail while writing.
   - title: Continuous PDF pages, vertical or side by side
-    details: PDFs open as a vertical stack of pages — scroll straight through instead of tapping arrows, or drag the full-height right-edge scrubber from first to last page. Idle background rendering prefetches adjacent pages at full resolution so neighbours stay crisp while scrolling. Cycle Single / Vertical / Horizontal from the page pill; the choice is saved per notebook, and tapping any visible page draws right there.
+    details: PDFs open as a vertical stack of pages — scroll straight through instead of tapping arrows, or drag the full-height right-edge scrubber from first to last page. Idle background rendering prefetches adjacent pages at full resolution so neighbours stay crisp while scrolling. Cycle Single / Vertical / Horizontal from the Pages sheet header; the choice is saved per notebook, and tapping any visible page draws right there.
   - title: Your folder, your files
     details: Each notebook is one .bnote ZIP archive in a folder you pick with Android's document picker or pass as --folder on Linux — metadata, one compressed entry per page (inflated only when shown), and optional embedded PDF. Folders live in a shared library.json beside your notes. No database, no lock-in.
   - title: Sync with Syncthing
@@ -69,12 +69,13 @@ features:
 
 ## Status
 
-vBNVERSIONTOKEN adds reusable pie menus and a selection context menu:
+vBNVERSIONTOKEN redesigns the document top bar and page workflows:
 
-- **Reusable pie menus:** support up to 8 entries as icon circles or capsule pills with a left icon circle and text, a centered hub circle, outward entry animation with label fade-in, edge-shifted screen clamping, and an overflow layout that keeps 3 upper pie bubbles plus a context-menu list when there are more than 8 entries. Hold a trigger to drag toward an entry and release, or tap it to open a persistent click-to-choose menu.
-- **Selection context menu:** a three-dot trigger beside the selection opens Copy, Duplicate and Cut; hold mode highlights the direction and shows a cone gradient from the center toward the finger. Duplicate and Cut are single undo steps, and Copy/Duplicate/Cut work on both strokes and text boxes.
-- **Earlier releases:** v0.19.0 added cross-page selection dragging in continuous layouts, the text-tool width handle, text selection rotation, safe text scaling, tap-outside dismissal, and Linux rotated-text rendering; v0.18.0 added editable color palettes with an HSV picker, shape stroke/fill colors, selection recolor/refill, scrollable bottom pills, finger/stylus modes, the pkg/ui multiline text editor, and AppImage releases.
-- 92 pure-Blood tests, lint/dead-code clean, 39 Lucide icons bundled, signed APK and Linux build.
+- **Top bar + zoom pill:** the editor top bar is Back, Search, a four-square Pages (page manager) button and a three-dot document menu (Export annotated PDF, Rename, Move to folder, Delete). The old centered page pill and top-level share button are gone. The transient zoom pill now includes the current page number; tapping it opens a Go to page dialog with a numeric keyboard on Android.
+- **Page manager add-page menu:** choose end / beginning / before-current placement and duplicate-current-page / ruled / completely blank page kind; layout cycling lives in the Pages header. Lazy pages load first and retry automatically.
+- **Pie/gesture polish:** pie triggers open immediately and classify quick release as persistent tap mode vs slide/hold as drag mode; rotate knob and pie trigger swapped positions; single-entry pies center their entry; long-press on empty canvas opens a Paste pie; single finger tap toggles UI after the double-tap window and double tap toggles 2x zoom at the tapped point; hidden UI stays anchored and extends behind system bars/notch on Android.
+- **Earlier releases:** v0.20.0 added reusable pie menus with Copy/Duplicate/Cut and a hold-mode direction cone; v0.19.0 added cross-page selection dragging, the text-tool width handle, text selection rotation, safe text scaling, tap-outside dismissal, and Linux rotated-text rendering.
+- 99 pure-Blood tests, lint/dead-code clean, 41 Lucide icons bundled, signed APK and Linux build.
 
 v0.14.0 added inline on-page text editing, selection scale/rotate and text selection, shared kinetic search scrolling, async page manager previews, hidden-chrome 100% fit and save-as PDF export.
 

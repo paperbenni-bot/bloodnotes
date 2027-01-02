@@ -18,9 +18,9 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.20.0, arm64-v8a, Android 9+)** | [bloodnotes-0.20.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.20.0.apk) |
-| **Linux single file (v0.20.0, x86_64)** | [bloodnotes-0.20.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.20.0-linux-x86_64) |
-| **Linux bundle (v0.20.0, x86_64)** | [bloodnotes-0.20.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.20.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.21.0, arm64-v8a, Android 9+)** | [bloodnotes-0.21.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.21.0.apk) |
+| **Linux single file (v0.21.0, x86_64)** | [bloodnotes-0.21.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.21.0-linux-x86_64) |
+| **Linux bundle (v0.21.0, x86_64)** | [bloodnotes-0.21.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.21.0-linux-x86_64.tar.gz) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
@@ -34,7 +34,7 @@ v0.2.1 can still find the next update.
 key, so Android will refuse to install over them — uninstall once. Every release from v0.2.2
 on uses the same release signing key, so in-app updates work from v0.2.2 onward.
 
-Linux: the single `bloodnotes-0.20.0-linux-x86_64` download is self-contained (PDFium is
+Linux: the single `bloodnotes-0.21.0-linux-x86_64` download is self-contained (PDFium is
 embedded and extracted to a per-user cache on launch); the `.tar.gz` contains the same
 single binary. The in-app updater replaces that one executable, so no sibling `libpdfium.so`
 is needed or moved around. CI also builds a versioned AppImage
@@ -99,9 +99,10 @@ refreshed only for major visual releases, not for every app release.
   move with notes via full paths, and delete recursively (descendant notes move to the parent).
   Folders can be moved into/out of other folders from their action sheet (cycles rejected),
   and the compact responsive grid fits up to eight columns on large tablets.
-  Template picker with Blank / Ruled / Grid / Dots, add pages, page navigation, and
-  Single / Vertical / Horizontal page layouts (PDFs default to vertical continuous; layout choice
-  persists per notebook).
+  Template picker with Blank / Ruled / Grid / Dots. The Pages sheet adds pages at the end,
+  beginning or before the current page as a duplicate of the current page, a ruled page or a
+  completely blank page, and cycles Single / Vertical / Horizontal page layouts (PDFs default to
+  vertical continuous; layout choice persists per notebook).
 - **Vector ink and drawing tools.** Pen and highlighter strokes store sampled points with
   pressure; the eraser has **Whole** (red preview of target strokes, removed on release) and
   **Partial** (splits/trims strokes around the eraser disc with live preview) modes in the
@@ -133,17 +134,19 @@ refreshed only for major visual releases, not for every app release.
   swatches), and selected closed shapes can be filled/refilled or switched back to No fill from
   the adjacent fill palette; each change is a single undoable edit. Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
-  The zoom pill is transient: it appears above the bottom bar after scroll/zoom activity and
-  fades out 1.2 s after the last pan, fling, pinch or navigation. Desktop zooms with Ctrl/Cmd +
-  wheel or Ctrl/Cmd + `=` / `-` / `0`. The page pill number opens the page manager: a virtualized
-  scrollable grid of real cached page thumbnails (tap to jump, rename, delete, add) with
-  pure-Blood kinetic touch scrolling on Android; only visible pages are rendered/cached and
-  persistent per-page cache files make warm opens instant, and previews render asynchronously
-  on the background worker while the grid scrolls. 100+ page notebooks grow the indicator
-  instead of truncating it. Two-finger pan and zoom work simultaneously, with pinch
+  The top bar has Back, Search, a four-square Pages button (page manager) and a three-dot
+  document menu (Export annotated PDF, Rename, Move to folder, Delete). The zoom pill is
+  transient: it appears above the bottom bar with the current page number and zoom controls after
+  scroll/zoom/page activity and fades out 1.2 s after the last pan, fling, pinch or navigation;
+  tapping the page number opens a numeric page-jump dialog. Desktop zooms with Ctrl/Cmd + wheel
+  or Ctrl/Cmd + `=` / `-` / `0`. The Pages button opens a virtualized scrollable grid of real
+  cached page thumbnails (tap to jump, rename, delete, add, cycle layout) with pure-Blood kinetic
+  touch scrolling on Android; only visible pages are rendered/cached and persistent per-page
+  cache files make warm opens instant, and previews render asynchronously on the background
+  worker while the grid scrolls. Two-finger pan and zoom work simultaneously, with pinch
   deadzone filtering so parallel two-finger scrolling never jitters the zoom. On Android, tapping
   Search or any dialog text field opens the system keyboard through the hidden-EditText IME
-  bridge with selection and caret sync.
+  bridge with selection and caret sync (the page-jump field opens the numeric keyboard).
 - **Text tool.** The **T** toolbar button places editable text boxes on any page: tap empty
   space to create, tap a box to edit it inline using pkg/ui's real multiline `View.editor` /
   `SharedDocument` (native 2D caret/selection, selection shortcuts, clipboard, undo/redo, IME
@@ -406,7 +409,7 @@ Commands (`;` or newline separated): `demo <name>`, `home`, `templates`, `new <b
 `open <index>`, `title <text>`, `page <n>`, `prev-page`, `next-page`, `add-page`,
 `tool <pen|highlighter|eraser|line|ellipse|rect|triangle|lasso|select-rect|text>`, `shape x0,y0,x1,y1`, `triangle x0,y0,x1,y1`, `eraser-mode <whole|partial>`,
 `select-rect x0,y0,x1,y1`, `select-lasso x0,y0,...`, `delete-selection`, `color <i>`, `fill-color <i>`, `palette <pen|hl|fill> <i> <RRGGBB>`, `picker [pen|hl|fill]`, `size <0|1|2>`, `zoom <f>`, `pan <x> <y>`,
-`layout <single|vertical|horizontal>`, `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`,
+`layout <single|vertical|horizontal>`, `gesture-pan <dx> <dy>`, `gesture-end`, `undo`, `redo`, `doc-menu`, `page-jump`, `add-page-menu`, `zoom-hint`,
 `stroke x,y,p x,y,p ...` (normalized page coordinates + pressure), `erase <x,y>`, `finger` / `stylus` / `stylus-seen` (mode toggles and detection), `scroll <pages|home-search|editor-search|toolbar|options> <dy>`.
 `--save` writes the changed notebook to the folder; `--export-pdf` writes the annotated PDF;
 `--dump` prints the in-memory document JSON without opening a window. `--import-pdf FILE` copies
@@ -463,7 +466,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    96 host tests
+  core_tests.blood    99 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
@@ -540,7 +543,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19. On Linux the build needs `libxcb-xinp
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 96 tests
+blood test                                   # 99 tests
 
 # Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3

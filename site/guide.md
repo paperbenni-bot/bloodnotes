@@ -61,7 +61,8 @@
    and text boxes. A single finger tap on empty canvas toggles the UI after a short double-tap
    window, and a double finger tap toggles 2x zoom at the tapped point. Tap empty space, switch
    tools or press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
-   tooltip; the top bar order is Back, then Search. The **T** text tool places editable text
+   tooltip; the top bar order is Back, Search, Pages, then the three-dot document menu at the
+   right. The **T** text tool places editable text
    boxes: tap empty page space to create one or tap an existing box to edit it inline on the
    page using pkg/ui's real multiline editor (native caret/selection, Shift/Ctrl/word/line
    selection, clipboard, undo/redo, IME preedit, Enter newlines); the Android keyboard opens as
@@ -86,15 +87,18 @@
    Bloodnotes.
    Undo/redo keeps 40 steps per page. Pen width follows stylus pressure and each stroke is
    drawn as a smooth filled ribbon; settled highlighter curves render as one clean alpha layer.
-   The top page pill changes pages,
-   adds a page and cycles the layout: **Single page → Vertical stack → Horizontal side by side**
-   (PDFs default to vertical; the choice is saved in notebook metadata). Tapping the page
-   number opens the **Pages** sheet: a virtualized, kinetic-scrolling grid that renders and
-   caches only the page thumbnails currently visible (per-page cache files are reused on later
-   opens) to jump to a page, rename it, delete it (PDF pages keep a stable PDF-page mapping; the
-   original PDF file is untouched) or add a page; the indicator grows for 100+ page notebooks. The zoom pill (50–3200%; tap the percentage to fit) is
-   transient: it sits above the bottom colour bar on the right, appears after an actual scroll
-   or zoom (drag, fling, pinch, page jump or scrubber), and fades out 1.2 s after activity stops.
+   The top-bar four-square **Pages** button opens the **Pages** sheet: a virtualized,
+   kinetic-scrolling grid that renders and caches only the page thumbnails currently visible
+   (per-page cache files are reused on later opens) to jump to a page, rename it, delete it
+   (PDF pages keep a stable PDF-page mapping; the original PDF file is untouched), add a page
+   or cycle the layout (**Single page → Vertical stack → Horizontal side by side**; PDFs default
+   to vertical and the choice is saved in notebook metadata). **Add page** opens a menu to pick
+   the placement (end, beginning or before the current page) and the page kind (duplicate the
+   current page, a ruled page or a completely blank page). The zoom pill (50–3200%; tap the
+   percentage to fit) is transient: it sits above the bottom colour bar on the right with the
+   current page number and zoom controls, appears after an actual scroll, zoom or page move
+   (drag, fling, pinch, page jump or scrubber), and fades out 1.2 s after activity stops. Tap the
+   page number in that pill for a Go to page dialog with a numeric keyboard.
    On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit;
    plain mouse wheel scrolls continuous layouts, pans a zoomed page, or turns pages at fit zoom.
    Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z undo/redo, Esc goes back and Delete/Backspace removes the
@@ -156,15 +160,16 @@
    full-resolution ink tiles at the current zoom DPI after settle, while zoom settles keep the
    old grid visible until the new full grid swaps in atomically. Adjacent/visible PDF pages
    also stay cached as full-page high-resolution textures (up to 2048 px, bounded cache).
-   Adding a page with **+** in a PDF notebook appends a ruled paper page after the PDF pages
-   (PDF pages keep their exact PDF page indices); write on it like any paper page. Tap the share
-   icon in the top-right of the editor to export a copy of the annotated PDF: Android opens the
+   Adding a ruled page with **Add page** in a PDF notebook keeps PDF pages' exact PDF page
+   indices; write on paper pages like any paper page. Tap the top-right three-dot document menu
+   and choose **Export annotated PDF** to export a copy of the annotated PDF: Android opens the
    system document save picker and interactive Linux asks with a zenity save dialog (the CLI
-   `--export-pdf` flag still writes automatically into the folder). The original text and links
+   `--export-pdf` flag still writes automatically into the folder). The same document menu can
+   rename the document, move it to another folder, or delete it. The original text and links
    are kept, every stroke is added as real PDF paths, and added paper pages become new PDF pages
-   with their ink. Text boxes are added as real PDF text objects too. The top-right export
-   button is disabled for paper-only notebooks. The search button in the editor (and the home
-   top search bar) also searches extracted PDF text and jumps to matching pages.
+   with their ink. Text boxes are added as real PDF text objects too. Export is disabled for
+   paper-only notebooks. The search button in the editor (and the home top search bar) also
+   searches extracted PDF text and jumps to matching pages.
 5. **Sync.** On Linux point `--folder` (or `~/Notes` through a symlink) at the same
    Syncthing folder you picked on Android. Opening the library on Android reloads the folder from
    disk, so changes synced from your desktop appear there.
