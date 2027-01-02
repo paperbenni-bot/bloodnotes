@@ -118,6 +118,7 @@ pub enum Overlay {
     RenamePage
     DeletePage
     MoveFolder
+    ColorPicker
 }
 
 pub enum Msg {
@@ -127,6 +128,16 @@ pub enum Msg {
     Back
     SetTool(u8)
     SetColor(u64)
+    /// Toolbar palette swatch tap: selects an unselected slot, or opens the picker when the
+    /// already-selected slot is tapped again.
+    PaletteTap { kind: PaletteKind, ix: u64 }
+    SelectionPaletteTap { kind: PaletteKind, ix: u64 }
+    SelectFillNone
+    SelectionFillNone
+    OpenColorPicker { kind: PaletteKind, ix: u64, from_selection: bool = false }
+    ColorPickerHue { hue: f32 }
+    ColorPickerSv { sat: f32, val: f32 }
+    ColorPickerConfirm
     SetSize(u8)
     Undo
     Redo
@@ -167,11 +178,11 @@ pub enum Msg {
     /// dismisses it. Every other message clears the tip, so stale tips cannot survive actions.
     HoldTipStart { tip: u8, x: f32, y: f32, w: f32, h: f32 }
     HoldTipCancel
-    /// Bottom toolbar horizontal drag lifecycle; drag deltas are cumulative from the press.
-    ToolbarDragStart { tip: u8, x: f32, y: f32, w: f32, h: f32 }
-    ToolbarDrag { dx: f32, dy: f32 }
-    ToolbarDragEnd
-    ToolbarDragCancel
+    /// Bottom-balance horizontal drag lifecycle (toolbar or options pill); deltas are cumulative.
+    BarDragStart { area: ScrollArea, tip: u8, x: f32, y: f32, w: f32, h: f32 }
+    BarDrag { dx: f32, dy: f32 }
+    BarDragEnd
+    BarDragCancel
     EditorWheel { dx: f32 = 0.0, dy: f32 = 0.0 }
     ZoomBy { factor: f32 }
     ScrollDrag { ratio: f32 }
@@ -328,10 +339,11 @@ pub struct InputState {
     pub gesture_moved: bool = false
     /// True while the side scroll pill is being dragged.
     pub scroll_drag_active: bool = false
-    /// Bottom toolbar horizontal drag state (start offset is captured on press).
-    pub toolbar_drag_active: bool = false
-    pub toolbar_drag_moved: bool = false
-    pub toolbar_drag_start_offset: f32 = 0.0
+    /// Bottom pill horizontal drag state (start offset is captured on press).
+    pub bar_drag_active: bool = false
+    pub bar_drag_moved: bool = false
+    pub bar_drag_area: ScrollArea = .Toolbar
+    pub bar_drag_start_offset: f32 = 0.0
     /// Two-finger gesture state: zoom gestures transform the cached texture; pan gestures
     /// re-render at reduced resolution and refresh at full resolution on release.
     pub zoom_gesture_active: bool = false
@@ -690,7 +702,13 @@ pub struct State {
     /// partial-object (trim/split strokes continuously where the eraser touches them).
     pub eraser_partial: bool = false
     pub pen_color: u32 = 0x23262D
+    pub pen_color_ix: u64 = 0u64
     pub hl_color: u32 = 0xFFE066
+    pub hl_color_ix: u64 = 0u64
+    /// Active shape fill colour (`FILL_NONE` = outline only) and its palette slot.
+    pub fill_color: u32 = FILL_NONE
+    pub fill_color_ix: u64 = 0u64
+    pub color_picker: ColorPickerState = ColorPickerState {}
     pub size_ix: u8 = 1u8
     // --- home "+" menu and PDF import options -------------------------------
     pub plus_menu_open: bool = false
@@ -703,8 +721,9 @@ pub struct State {
     /// styluses default to draw.
     pub finger_draw: bool = false
     pub stylus_draw: bool = true
-    /// Horizontal scroll offset of the bottom toolbar on narrow viewports.
+    /// Horizontal scroll offsets of the bottom toolbar and options pill on narrow viewports.
     pub toolbar_scroll: ScrollState = ScrollState {}
+    pub options_scroll: ScrollState = ScrollState {}
     /// Transient zoom-level pill visibility after scroll/zoom activity.
     pub zoom_hint_visible: bool = false
     pub zoom_hint_until_ns: u64 = 0u64
@@ -745,7 +764,9 @@ pub struct State {
 }
 
 pub fn State.new() -> State {
-    State {}
+    let s = State {}
+    ensure_doc_palettes(mut s.doc)
+    s
 }
 
 pub fn State.tool_size(s: State) -> f32 {
@@ -843,6 +864,7 @@ pub fn reset_view(mut s: State) {
 pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     clear_text_edit(mut s)
     s.doc = move doc
+    ensure_doc_palettes(mut s.doc)
     s.open_id = 0u64
     s.page_ix = 0u64
     s.screen = Screen.Home
@@ -854,9 +876,7 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
     s.hold_tip = TIP_NONE
-    scroll_reset(mut s.toolbar_scroll, 0.0)
-    s.input.toolbar_drag_active = false
-    s.input.toolbar_drag_moved = false
+    bar_scroll_reset(mut s)
     s.home_folder = 0u64
     s.search_text = ""
     s.search = SearchState {}

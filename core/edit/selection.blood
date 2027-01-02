@@ -239,3 +239,148 @@ pub fn selection_contains_point(s: State, x: f32, y: f32) -> bool {
     let pad = std.num.max<f32>(4.0, 10.0 / std.num.max<f32>(g.scale, 0.05))
     x >= b.x0 - pad && x <= b.x1 + pad && y >= b.y0 - pad && y <= b.y1 + pad
 }
+
+/// Recolors the current selection (strokes and text boxes) as one undoable edit.
+pub fn apply_selection_color(mut s: State, color: u32) {
+    if selection_count(s) == 0u64 || s.input.gesture != Gesture.Idle { return }
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let c = color & 0xFFFFFFu32
+    let page = s.doc.notebooks[ni].pages[pi].clone()
+    let changed = false
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < page.strokes.len() && page.strokes[idx].color != c { changed = true }
+    }
+    for k in 0..s.input.text_selection.len() {
+        let idx = s.input.text_selection[k]
+        if idx < page.texts.len() && page.texts[idx].color != c { changed = true }
+    }
+    if !changed { return }
+    snapshot_page(mut s)
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < s.doc.notebooks[ni].pages[pi].strokes.len() {
+            s.doc.notebooks[ni].pages[pi].strokes[idx].color = c
+        }
+    }
+    for k in 0..s.input.text_selection.len() {
+        let idx = s.input.text_selection[k]
+        if idx < s.doc.notebooks[ni].pages[pi].texts.len() {
+            s.doc.notebooks[ni].pages[pi].texts[idx].color = c
+        }
+    }
+    commit_pending(mut s)
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    mark_dirty(mut s)
+}
+
+/// True when the selection contains at least one closed shape stroke that supports a fill.
+pub fn selection_has_fillable(s: State) -> bool {
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    let page = s.doc.notebooks[ni].pages[pi]
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < page.strokes.len() && is_closed_shape_stroke(page.strokes[idx]) { return true }
+    }
+    false
+}
+
+/// Shared stroke/text colour of the selection, or None when mixed/empty.
+pub fn selection_stroke_color(s: State) -> Option<u32> {
+    if selection_count(s) == 0u64 { return .None }
+    let .Some((ni, pi)) = s.page_slot() else { return .None }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let found = false
+    let c: u32 = 0u32
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx >= page.strokes.len() { continue }
+        let sc = page.strokes[idx].color
+        if !found { c = sc; found = true } else if c != sc { return .None }
+    }
+    for k in 0..s.input.text_selection.len() {
+        let idx = s.input.text_selection[k]
+        if idx >= page.texts.len() { continue }
+        let tc = page.texts[idx].color
+        if !found { c = tc; found = true } else if c != tc { return .None }
+    }
+    if found { .Some(c) } else { .None }
+}
+
+/// Shared fill colour of selected closed shapes, or None when mixed/absent.
+pub fn selection_fill_color(s: State) -> Option<u32> {
+    let .Some((ni, pi)) = s.page_slot() else { return .None }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let found = false
+    let f: u32 = FILL_NONE
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx >= page.strokes.len() { continue }
+        let st = page.strokes[idx]
+        if !is_closed_shape_stroke(st) { continue }
+        if !found { f = st.fill; found = true } else if f != st.fill { return .None }
+    }
+    if found { .Some(f) } else { .None }
+}
+
+/// Applies a fill colour (or FILL_NONE) to selected closed shapes as one undoable edit.
+pub fn apply_selection_fill(mut s: State, fill: u32) {
+    if selection_count(s) == 0u64 || s.input.gesture != Gesture.Idle || !selection_has_fillable(s) { return }
+    let .Some((ni, pi)) = s.page_slot() else { return }
+    let target = if fill == FILL_NONE { FILL_NONE } else { fill & 0xFFFFFFu32 }
+    let page = s.doc.notebooks[ni].pages[pi].clone()
+    let changed = false
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < page.strokes.len() && is_closed_shape_stroke(page.strokes[idx])
+            && page.strokes[idx].fill != target {
+            changed = true
+        }
+    }
+    if !changed { return }
+    snapshot_page(mut s)
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < s.doc.notebooks[ni].pages[pi].strokes.len()
+            && is_closed_shape_stroke(s.doc.notebooks[ni].pages[pi].strokes[idx]) {
+            s.doc.notebooks[ni].pages[pi].strokes[idx].fill = target
+        }
+    }
+    commit_pending(mut s)
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    mark_dirty(mut s)
+}
+
+/// Selection-tool palette tap: applies a color to the selection, or opens the picker when the
+/// swatch representing the selection's current color is tapped again.
+pub fn selection_palette_tap(mut s: State, kind: PaletteKind, ix: u64) {
+    if s.input.gesture != Gesture.Idle || selection_count(s) == 0u64 { return }
+    if ix >= palette_kind_len(kind) { return }
+    let c = palette_slot_color(s, kind, ix)
+    if kind == .Fill {
+        if !selection_has_fillable(s) { return }
+        let cur = selection_fill_color(s)
+        let is_sel = match cur {
+            .Some(f) => f == c,
+            .None => false
+        }
+        if is_sel {
+            open_color_picker(mut s, .Fill, ix, true)
+        } else {
+            apply_selection_fill(mut s, c)
+        }
+    } else {
+        let cur = selection_stroke_color(s)
+        let is_sel = match cur {
+            .Some(sc) => sc == c,
+            .None => false
+        }
+        if is_sel {
+            open_color_picker(mut s, .Pen, ix, true)
+        } else {
+            apply_selection_color(mut s, c)
+        }
+    }
+}

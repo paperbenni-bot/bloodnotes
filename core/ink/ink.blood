@@ -408,6 +408,47 @@ priv fn finish_ribbon(mut out: Vec<InkTri>, mut stations: Vec<InkStation>, sampl
     }
 }
 
+/// Number of unique outline points for a closed shape polygon (drops the repeated seam).
+fn fill_point_count(st: Stroke) -> u64 {
+    let n = st.points.len()
+    if n < 3u64 { return 0u64 }
+    let p0 = st.points[0]
+    let pn = st.points[n - 1u64]
+    if std.f32.abs(p0.x - pn.x) < 0.0001 && std.f32.abs(p0.y - pn.y) < 0.0001 { n - 1u64 } else { n }
+}
+
+/// Emits a triangle fan filling a closed shape polygon with `ink`, transformed by `xf`.
+/// Shapes are convex (ellipse/rectangle/triangle), so a centroid fan is exact.
+fn append_fill_poly(mut out: Vec<InkTri>, st: Stroke, xf: Xform, ink: ui.Color) {
+    let n = fill_point_count(st)
+    if n < 3u64 { return }
+    let sc = xf.scale
+    let cx = 0.0
+    let cy = 0.0
+    for i in 0..n {
+        let p = st.points[i]
+        cx = cx + (xf.ox + p.x * sc)
+        cy = cy + (xf.oy + p.y * sc)
+    }
+    cx = cx / n.to_f32()
+    cy = cy / n.to_f32()
+    let col = premul_col(ink, 1.0)
+    let center = InkVertex { x: cx, y: cy, c: col }
+    for i in 0..n {
+        let a = st.points[i]
+        let b = st.points[(i + 1u64) % n]
+        let va = InkVertex { x: xf.ox + a.x * sc, y: xf.oy + a.y * sc, c: col }
+        let vb = InkVertex { x: xf.ox + b.x * sc, y: xf.oy + b.y * sc, c: col }
+        add_tri(mut out, center, va, vb)
+    }
+}
+
+/// Emits the fill triangles for a closed shape stroke, if it has a fill colour.
+pub fn stroke_fill_tris(mut out: Vec<InkTri>, st: Stroke, xf: Xform) {
+    if st.fill == FILL_NONE || !is_closed_shape_stroke(st) { return }
+    append_fill_poly(mut out, st, xf, ui.Color.from_rgb(st.fill, 1.0))
+}
+
 /// Tessellates a stroke with an explicit ink colour (solid or tinted selection/lasso overlay).
 pub fn stroke_tris_ink(mut out: Vec<InkTri>, st: Stroke, xf: Xform, predict: bool, ink: ui.Color) {
     let n = st.points.len()
@@ -433,7 +474,16 @@ pub fn stroke_tris_ink(mut out: Vec<InkTri>, st: Stroke, xf: Xform, predict: boo
 /// Tessellates one stroke into a single filled, variable-width ribbon polygon.
 /// `predict` appends a short, fading extrapolated tail (wet ink only; never persisted).
 pub fn stroke_tris(mut out: Vec<InkTri>, st: Stroke, xf: Xform, predict: bool) {
+    stroke_fill_tris(mut out, st, xf)
     stroke_tris_ink(mut out, st, xf, predict, ink_color(st.color, st.tool))
+}
+
+/// Tessellates fill + outline with an explicit tint (selection/eraser previews).
+pub fn stroke_tint_tris(mut out: Vec<InkTri>, st: Stroke, xf: Xform, ink: ui.Color) {
+    if st.fill != FILL_NONE && is_closed_shape_stroke(st) {
+        append_fill_poly(mut out, st, xf, ink)
+    }
+    stroke_tris_ink(mut out, st, xf, false, ink)
 }
 
 /// Half of a split wet stroke. `head` renders segments 0..=cut-1 from the stroke start with

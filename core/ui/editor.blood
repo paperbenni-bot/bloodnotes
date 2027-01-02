@@ -98,7 +98,14 @@ fn zoom_pill(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-fn color_dot(mut v: ui.View<Msg>, key: str, color: u32, selected: bool, ix: u64) {
+@derive(Copy, Eq)
+priv enum SwatchLook {
+    Filled
+    Outline
+}
+
+fn swatch_dot(mut v: ui.View<Msg>, s: State, key: str, color: u32, selected: bool, look: SwatchLook, label: str, move action: Msg) {
+    let outline_only = look == .Outline
     let outer = v.style(ui.Style {
         bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
         hover_bg: .Some(COL_HOVER)
@@ -108,18 +115,60 @@ fn color_dot(mut v: ui.View<Msg>, key: str, color: u32, selected: bool, ix: u64)
         border: .Some(if selected { COL_ACCENT } else { COL_LINE })
     })
     let dot = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(color, 1.0))
+        bg: .Some(if outline_only { rgba(0xFFFFFF, 0.0) } else { ui.Color.from_rgb(color, 1.0) })
         radius: 9.0
-        border_w: 1.0
-        border: .Some(rgba(0x1D1F24, 0.10))
+        border_w: if outline_only { 2.2 } else { 1.0 }
+        border: .Some(if outline_only { ui.Color.from_rgb(color, 1.0) } else { rgba(0x1D1F24, 0.10) })
     })
     v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: outer, align: .Center, justify: .Center }) { mut v =>
-        v.on_click(Msg.SetColor(ix))
+        v.on_click(action.clone())
+        attach_bar_action(mut v, .Options, TIP_NONE, action.clone(), s.input.bar_drag_moved)
+        v.describe_label(label)
         v.rect("d", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: dot })
     }
 }
 
-fn size_chip(mut v: ui.View<Msg>, key: str, ix: u64, selected: bool) {
+fn color_dot(mut v: ui.View<Msg>, s: State, key: str, color: u32, selected: bool, ix: u64, kind: PaletteKind, look: SwatchLook) {
+    let label = if look == .Outline { "Stroke color ${ix + 1u64} (outline)" }
+        else if kind == .Fill { "Fill color ${ix + 1u64}" }
+        else { "Color ${ix + 1u64}" }
+    swatch_dot(mut v, s, key, color, selected, look, label, Msg.PaletteTap { kind, ix })
+}
+
+fn fill_none_swatch(mut v: ui.View<Msg>, s: State, key: str, selected: bool, move action: Msg) {
+    let outer = v.style(ui.Style {
+        bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
+        hover_bg: .Some(COL_HOVER)
+        pressed_bg: .Some(COL_PRESSED)
+        radius: 13.0
+        border_w: if selected { 1.5 } else { 0.0 }
+        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
+    })
+    let sw = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 9.0
+        border_w: 1.2
+        border: .Some(COL_LINE)
+    })
+    v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: outer, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(action.clone())
+        attach_bar_action(mut v, .Options, TIP_NONE, action.clone(), s.input.bar_drag_moved)
+        v.describe_label("No fill")
+        v.stack("d", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: sw, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.col("x", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.image("i", ui.Size { w: 10.0, h: 10.0 }, s.icon_image(ICON_X, false))
+            }
+        }
+    }
+}
+
+fn fill_none_dot(mut v: ui.View<Msg>, s: State, key: str, selected: bool) {
+    fill_none_swatch(mut v, s, key, selected, Msg.SelectFillNone)
+}
+
+fn size_chip(mut v: ui.View<Msg>, s: State, key: str, ix: u64, selected: bool) {
     let chip = v.style(ui.Style {
         bg: .Some(if selected { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
         hover_bg: .Some(COL_HOVER)
@@ -130,6 +179,7 @@ fn size_chip(mut v: ui.View<Msg>, key: str, ix: u64, selected: bool) {
     let dot = v.style(ui.Style { bg: .Some(if selected { COL_ACCENT } else { COL_MUTED }), radius: dot_size * 0.5 })
     v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: chip, align: .Center, justify: .Center }) { mut v =>
         v.on_click(Msg.SetSize(ix.to_u8()))
+        attach_bar_action(mut v, .Options, TIP_NONE, Msg.SetSize(ix.to_u8()), s.input.bar_drag_moved)
         v.rect("d", ui.Box { w: .Fixed(dot_size), h: .Fixed(dot_size), style: dot })
     }
 }
@@ -156,7 +206,7 @@ fn subtool_chip(mut v: ui.View<Msg>, s: State, key: str, icon: u64, tip: u8, sel
     })
     v.row(key, ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: st, align: .Center, justify: .Center }) { mut v =>
         v.on_click(msg.clone())
-        attach_hold_tip(mut v, tip, move msg)
+        attach_options_action(mut v, s, tip, move msg)
         v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(icon, false))
     }
 }
@@ -172,23 +222,36 @@ fn eraser_mode_chip(mut v: ui.View<Msg>, s: State, key: str, label: str, tip: u8
     })
     v.row(key, ui.Box { w: .Fixed(60.0), h: .Fixed(30.0), style: st, align: .Center, justify: .Center }) { mut v =>
         v.on_click(msg.clone())
-        attach_hold_tip(mut v, tip, move msg)
+        attach_options_action(mut v, s, tip, move msg)
         v.describe_label(label)
         v.text("t", label, v.style(text_style(font(11.5, ui.FACE_BOLD), if selected { COL_ACCENT } else { COL_MUTED })))
     }
 }
 
 fn options_pill(mut v: ui.View<Msg>, s: State) {
-    let st = pill_style(mut v)
+    let st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 22.0
+        shadow_blur: 14.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.09
+        clip_children: true
+    })
     let hint_st = v.style(text_style(font(12.0, ui.FACE_MEDIUM), COL_MUTED))
     let is_text_tool = s.tool == TOOL_TEXT
-    let compact = is_shape_tool(s.tool) || is_text_tool
+    let compact = options_compact(s)
     let gap = if compact { 2.0 } else { 3.0 }
     let padx = if compact { 6.0 } else { 8.0 }
     let pill_h = if compact { 38.0 } else { 40.0 }
-    v.row("opts", ui.Box {
-        w: .Hug, h: .Fixed(pill_h), style: st, align: .Center, gap, pad: ui.Insets.xy(padx, 0.0)
+    let content_w = options_content_w(s)
+    let view_w = options_view_w(s)
+    let offset = options_scroll_offset(s)
+    v.stack("opts_view", ui.Box {
+        w: .Fixed(view_w), h: .Fixed(pill_h), style: st, align: .Start, justify: .Center
     }) { mut v =>
+        v.row("opts", ui.Box {
+            w: .Fixed(content_w), h: .Fixed(pill_h), align: .Center, gap, pad: ui.Insets.xy(padx, 0.0)
+        }) { mut v =>
         if s.tool == TOOL_ERASER || s.input.stylus_button_down {
             eraser_mode_chip(mut v, s, "erase_whole", "Whole", TIP_ERASER_WHOLE, !s.eraser_partial, Msg.SetEraserPartial(false))
             eraser_mode_chip(mut v, s, "erase_part", "Partial", TIP_ERASER_PARTIAL, s.eraser_partial, Msg.SetEraserPartial(true))
@@ -199,7 +262,50 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
             vdivider(mut v, "vsep", 20.0)
             v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
             if selection_count(s) > 0u64 {
-                v.text("sel_n", "${selection_count(s)} selected", v.style(text_style(font(12.0, ui.FACE_SEMIBOLD), COL_INK)))
+                let sel_col = selection_stroke_color(s)
+                let sel_ix: Option<u64> = match sel_col {
+                    .Some(c) => palette_find_color(s, .Pen, c),
+                    .None => Option.None
+                }
+                for i in 0..palette_kind_len(.Pen) {
+                    let is_cur = match sel_ix {
+                        .Some(k) => k == i,
+                        .None => false
+                    }
+                    swatch_dot(mut v, s, "c$i", palette_slot_color(s, .Pen, i), is_cur, .Outline,
+                        "Recolor selection: stroke color ${i + 1u64}",
+                        Msg.SelectionPaletteTap { kind: .Pen, ix: i })
+                }
+                if selection_has_fillable(s) {
+                    v.spacer("gsf0", .Fixed(1.0), .Fixed(1.0))
+                    vdivider(mut v, "vsep_sfill", 20.0)
+                    v.spacer("gsf1", .Fixed(1.0), .Fixed(1.0))
+                    let sel_fill = selection_fill_color(s)
+                    let none_sel = match sel_fill {
+                        .Some(f) => f == FILL_NONE,
+                        .None => false
+                    }
+                    fill_none_swatch(mut v, s, "fill_none", none_sel, Msg.SelectionFillNone)
+                    let fill_ix: Option<u64> = match sel_fill {
+                        .Some(f) if f != FILL_NONE => palette_find_color(s, .Fill, f),
+                        _ => Option.None
+                    }
+                    for i in 0..palette_kind_len(.Fill) {
+                        let is_cur = match fill_ix {
+                            .Some(k) => k == i,
+                            .None => false
+                        }
+                        swatch_dot(mut v, s, "f$i", palette_slot_color(s, .Fill, i), is_cur, .Filled,
+                            "Refill selection: fill color ${i + 1u64}",
+                            Msg.SelectionPaletteTap { kind: .Fill, ix: i })
+                    }
+                }
+                v.spacer("gsel0", .Fixed(1.0), .Fixed(1.0))
+                vdivider(mut v, "vsep_sel", 20.0)
+                v.spacer("gsel1", .Fixed(1.0), .Fixed(1.0))
+                v.row("sel_n", ui.Box { w: .Fixed(76.0), h: .Hug, align: .Center, justify: .Center }) { mut v =>
+                    v.text("t", "${selection_count(s)} sel.", v.style(text_style(font(11.5, ui.FACE_SEMIBOLD), COL_INK)))
+                }
                 let aspect_on = s.sel_keep_aspect
                 let aspect_st = v.style(ui.Style {
                     bg: .Some(if aspect_on { COL_ACCENT_SOFT } else { rgba(0xFFFFFF, 0.0) })
@@ -210,10 +316,10 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                     border: .Some(if aspect_on { COL_ACCENT } else { COL_LINE })
                 })
                 v.row("sel_aspect", ui.Box {
-                    w: .Hug, h: .Fixed(30.0), style: aspect_st, align: .Center, justify: .Center,
-                    pad: ui.Insets.xy(8.0, 0.0)
+                    w: .Fixed(60.0), h: .Fixed(30.0), style: aspect_st, align: .Center, justify: .Center
                 }) { mut v =>
                     v.on_click(Msg.ToggleSelAspect)
+                    attach_options_action(mut v, s, TIP_NONE, Msg.ToggleSelAspect)
                     v.describe_label(if aspect_on { "Unlock aspect ratio" } else { "Lock aspect ratio" })
                     v.text("t", "Aspect", v.style(text_style(font(11.5, ui.FACE_BOLD), if aspect_on { COL_ACCENT } else { COL_MUTED })))
                 }
@@ -227,15 +333,18 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                     w: .Fixed(26.0), h: .Fixed(26.0), style: del_st, align: .Center, justify: .Center
                 }) { mut v =>
                     v.on_click(Msg.DeleteSelection)
-                    attach_hold_tip(mut v, TIP_DELETE_SELECTION, Msg.DeleteSelection)
+                    attach_options_action(mut v, s, TIP_DELETE_SELECTION, Msg.DeleteSelection)
                     v.describe_label("Delete selection")
                     v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_TRASH, false))
                 }
             } else {
                 let hint = if s.tool == TOOL_LASSO { "Draw around ink or text to select" } else { "Drag a box around ink or text" }
-                v.text("hint", hint, hint_st)
+                v.col("hint", ui.Box { w: .Fixed(188.0), h: .Hug, justify: .Center }) { mut v =>
+                    v.text("t", hint, hint_st)
+                }
             }
         } else if compact {
+            let is_shape = is_shape_tool(s.tool)
             if !is_text_tool {
                 subtool_chip(mut v, s, "t_line", ICON_LINE, TIP_LINE, s.tool == TOOL_LINE, Msg.SetTool(TOOL_LINE))
                 subtool_chip(mut v, s, "t_ellipse", ICON_ELLIPSE, TIP_ELLIPSE, s.tool == TOOL_ELLIPSE, Msg.SetTool(TOOL_ELLIPSE))
@@ -245,18 +354,42 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                 vdivider(mut v, "vsep", 20.0)
                 v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
             }
-            let n = palette_len(TOOL_PEN)
-            let text_col = if s.text.active { s.text.color } else { s.pen_color }
-            let cur = palette_index(TOOL_PEN, text_col)
-            for i in 0..n {
-                color_dot(mut v, "c$i", palette_color(TOOL_PEN, i), cur == i, i)
+            if is_shape {
+                let sn = palette_kind_len(.Pen)
+                for i in 0..sn {
+                    color_dot(mut v, s, "c$i", palette_slot_color(s, .Pen, i), s.pen_color_ix == i, i, .Pen, .Outline)
+                }
+                if shape_supports_fill(s.tool) {
+                    v.spacer("gfr0", .Fixed(1.0), .Fixed(1.0))
+                    vdivider(mut v, "vsep_fill", 20.0)
+                    v.spacer("gfr1", .Fixed(1.0), .Fixed(1.0))
+                    fill_none_dot(mut v, s, "fill_none", s.fill_color == FILL_NONE)
+                    let fn_pal = palette_kind_len(.Fill)
+                    for i in 0..fn_pal {
+                        let sel = s.fill_color != FILL_NONE && s.fill_color_ix == i
+                        color_dot(mut v, s, "f$i", palette_slot_color(s, .Fill, i), sel, i, .Fill, .Filled)
+                    }
+                }
+            } else {
+                let n = palette_kind_len(.Pen)
+                let text_col = if s.text.active { s.text.color } else { s.pen_color }
+                let cur: Option<u64> = if is_text_tool && s.text.active {
+                    palette_find_color(s, .Pen, text_col)
+                } else { Option.Some(s.pen_color_ix) }
+                for i in 0..n {
+                    let is_cur = match cur {
+                        .Some(c) => c == i,
+                        .None => false
+                    }
+                    color_dot(mut v, s, "c$i", palette_slot_color(s, .Pen, i), is_cur, i, .Pen, .Filled)
+                }
             }
             v.spacer("g2", .Fixed(1.0), .Fixed(1.0))
             vdivider(mut v, "vsep2", 20.0)
             v.spacer("g3", .Fixed(1.0), .Fixed(1.0))
             let size_cur = if is_text_tool && s.text.active { text_size_ix(s.text.size) } else { s.size_ix.to_u64() }
             for i in 0..3u64 {
-                size_chip(mut v, "s$i", i, size_cur == i)
+                size_chip(mut v, s, "s$i", i, size_cur == i)
             }
             if is_text_tool && s.text.active {
                 v.spacer("g4", .Fixed(1.0), .Fixed(1.0))
@@ -270,7 +403,7 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                 })
                 v.row("text_del", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: del_st, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(Msg.DeleteText)
-                    attach_hold_tip(mut v, TIP_DELETE_TEXT, Msg.DeleteText)
+                    attach_options_action(mut v, s, TIP_DELETE_TEXT, Msg.DeleteText)
                     v.describe_label("Delete text")
                     v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_TRASH, false))
                 }
@@ -282,23 +415,33 @@ fn options_pill(mut v: ui.View<Msg>, s: State) {
                 })
                 v.row("text_done", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: done_st, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(Msg.CommitText)
-                    attach_hold_tip(mut v, TIP_DONE_TEXT, Msg.CommitText)
+                    attach_options_action(mut v, s, TIP_DONE_TEXT, Msg.CommitText)
                     v.describe_label("Done editing text")
                     v.image("i", ui.Size { w: 15.0, h: 15.0 }, s.icon_image(ICON_CHECK, true))
                 }
             }
         } else {
-            let n = palette_len(s.tool)
-            let cur = palette_index(s.tool, s.current_tool_color())
+            let kind = palette_kind_for_tool(s.tool)
+            let n = palette_kind_len(kind)
+            let cur = if kind == .Highlight { s.hl_color_ix } else { s.pen_color_ix }
             for i in 0..n {
-                color_dot(mut v, "c$i", palette_color(s.tool, i), cur == i, i)
+                color_dot(mut v, s, "c$i", palette_slot_color(s, kind, i), cur == i, i, kind, .Filled)
             }
             v.spacer("g0", .Fixed(1.0), .Fixed(1.0))
             vdivider(mut v, "vsep", 20.0)
             v.spacer("g1", .Fixed(1.0), .Fixed(1.0))
             for i in 0..3u64 {
-                size_chip(mut v, "s$i", i, s.size_ix.to_u64() == i)
+                size_chip(mut v, s, "s$i", i, s.size_ix.to_u64() == i)
             }
+        }
+        }
+        v.margin_x(-offset, 0.0)
+    }
+    attach_bar_scroll_drag(mut v, .Options)
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dx, dy, .. } => .Send(Msg.ScrollBy { area: .Options, dy: dx + dy, t_ns: ev.time_ns })
+            _ => .Pass
         }
     }
 }
@@ -317,7 +460,7 @@ fn mode_toggle_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, draws:
     })
     v.row(key, ui.Box { w: .Fixed(TOOLBAR_BTN), h: .Fixed(TOOLBAR_BTN), style: action_st, align: .Center, justify: .Center }) { mut v =>
         v.on_click(msg.clone())
-        attach_toolbar_action(mut v, tip, move msg, s.input.toolbar_drag_moved)
+        attach_bar_action(mut v, .Toolbar, tip, move msg, s.input.bar_drag_moved)
         v.describe_label(label)
         v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(icon, draws))
     }
@@ -379,7 +522,7 @@ fn toolbar_pill(mut v: ui.View<Msg>, s: State) {
         }
         v.margin_x(-offset, 0.0)
     }
-    attach_toolbar_scroll_drag(mut v)
+    attach_bar_scroll_drag(mut v, .Toolbar)
     v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
         match ev.kind {
             .Wheel { dx, dy, .. } => .Send(Msg.ScrollBy { area: .Toolbar, dy: dx + dy, t_ns: ev.time_ns })
@@ -584,7 +727,7 @@ fn hover_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
     let topbar = root.child("top_wrap").child("topbar")
     let bottombar = root.child("bottom_wrap").child("bottombar")
     let toolbar = bottombar.child("toolbar_view").child("toolbar")
-    let opts = bottombar.child("opts")
+    let opts = bottombar.child("opts_view").child("opts")
     let tip: u8 = TIP_NONE
     let center_x: f32 = vp.w * 0.5
     let anchor_top: f32 = 0.0
@@ -644,7 +787,7 @@ fn hover_tooltip_overlay(mut v: ui.View<Msg>, s: State) {
         if tip != TIP_NONE {
             anchor_top = opt_top
             anchor_bottom = opt_top + pill_h
-            center_x = vp.w * 0.5
+            center_x = options_view_left(s) + options_view_w(s) * 0.5
         }
     }
     if tip == TIP_NONE { return }
@@ -980,6 +1123,156 @@ fn page_dialog(mut v: ui.View<Msg>, s: State) {
             v.text_box("msg", "Page $n will be removed from this notebook. Ink on the page is lost; the original PDF file is never changed.", .Fill, .Hug, b_st)
             dialog_buttons(mut v, s, "Delete", true, Msg.ConfirmDeletePage)
         }
+    }
+}
+
+fn picker_preview_swatch(mut v: ui.View<Msg>, key: str, color: u32, caption: str, muted: ui.Color) {
+    let sw = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(color, 1.0))
+        radius: 12.0
+        border_w: 1.0
+        border: .Some(COL_LINE)
+        shadow_blur: 6.0
+        shadow_dy: 2.0
+        shadow_alpha: 0.10
+    })
+    let cap_st = v.style(text_style(font(10.5, ui.FACE_SEMIBOLD), muted))
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("c", caption, cap_st)
+        v.rect("sw", ui.Box { w: .Fill, h: .Fixed(38.0), style: sw })
+    }
+}
+
+fn color_picker_overlay(mut v: ui.View<Msg>, s: State) {
+    let vp = v.vp()
+    let card_w = std.num.min<f32>(360.0, vp.w - 36.0)
+    let inner_w = std.num.max<f32>(120.0, card_w - 36.0)
+    let sq_h = 172.0
+    let kind = s.color_picker.kind
+    let cur = color_picker_rgb(s)
+    let old = s.color_picker.original
+    let title = "Replace ${palette_kind_slot_name(kind)} color"
+    dialog_shell(mut v, s, title, Msg.CloseOverlay) { mut v, s =>
+        let lbl = v.style(text_style(font(11.0, ui.FACE_MEDIUM), COL_MUTED))
+        let hex_st = v.style(text_style(font(13.0, ui.FACE_BOLD), COL_INK))
+        v.col("picker_intro", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("slot", "Palette slot ${s.color_picker.index + 1u64} · ${palette_kind_name(kind)}", lbl)
+            v.text("hex", color_hex(cur), hex_st)
+        }
+        v.row("picker_compare", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            picker_preview_swatch(mut v, "pick_old", old, "Current", COL_MUTED)
+            picker_preview_swatch(mut v, "pick_new", cur, "New", COL_ACCENT)
+        }
+        // Saturation (x) / value (y) square: pure hue base, white horizontal fade, black vertical fade.
+        let hue_rgb = hsv_to_rgb(s.color_picker.hue, 1.0, 1.0)
+        let sv_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(hue_rgb, 1.0))
+            radius: 14.0
+            clip_children: true
+        })
+        let white_st = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            gradient: .Some(ui.Gradient {
+                from: ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+                to: ui.Color.srgb(255u8, 255u8, 255u8, 0.0)
+                vertical: false
+            })
+        })
+        let black_st = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            gradient: .Some(ui.Gradient {
+                from: ui.Color.srgb(0u8, 0u8, 0u8, 0.0)
+                to: ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+                vertical: true
+            })
+        })
+        let thumb = 20.0
+        let sv_thumb_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(cur, 1.0))
+            radius: thumb * 0.5
+            border_w: 2.0
+            border: .Some(COL_WHITE)
+            shadow_blur: 4.0
+            shadow_dy: 1.0
+            shadow_alpha: 0.32
+        })
+        v.stack("picker_sv", ui.Box {
+            w: .Fixed(inner_w), h: .Fixed(sq_h), style: sv_st, align: .Start, justify: .Start
+        }) { mut v =>
+            v.rect("white", ui.Box { w: .Fill, h: .Fill, style: white_st })
+            v.rect("black", ui.Box { w: .Fill, h: .Fill, style: black_st })
+            v.col("sv_thumb_wrap", ui.Box {
+                w: .Fill, h: .Fill, align: .Start, justify: .Start,
+                pad: ui.Insets {
+                    left: s.color_picker.sat * (inner_w - thumb),
+                    top: (1.0 - s.color_picker.val) * (sq_h - thumb),
+                    right: 0.0, bottom: 0.0
+                }
+            }) { mut v =>
+                v.decorative()
+                v.rect("knob", ui.Box { w: .Fixed(thumb), h: .Fixed(thumb), style: sv_thumb_st })
+            }
+        }
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            match ev.kind {
+                .Start | .Move => .Some(Msg.ColorPickerSv {
+                    sat: ui.DragEvent.ratio_x(ev)
+                    val: 1.0 - ui.DragEvent.ratio_y(ev)
+                })
+                .End | .Cancel => .None
+            }
+        })
+        // Hue bar: six two-stop hue gradients across 360 degrees.
+        let bar_h = 26.0
+        let hue_st = v.style(ui.Style { radius: 13.0, clip_children: true })
+        let hue_thumb = 22.0
+        let hue_thumb_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(hue_rgb, 1.0))
+            radius: hue_thumb * 0.5
+            border_w: 2.0
+            border: .Some(COL_WHITE)
+            shadow_blur: 4.0
+            shadow_dy: 1.0
+            shadow_alpha: 0.32
+        })
+        v.stack("picker_hue", ui.Box {
+            w: .Fixed(inner_w), h: .Fixed(bar_h), style: hue_st, align: .Start, justify: .Center
+        }) { mut v =>
+            v.row("hue_segments", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0..6u64 {
+                    let h0 = i.to_f32() * 60.0
+                    let h1 = (i + 1u64).to_f32() * 60.0
+                    let seg_st = v.style(ui.Style {
+                        gradient: .Some(ui.Gradient {
+                            from: ui.Color.from_rgb(hsv_to_rgb(h0, 1.0, 1.0), 1.0)
+                            to: ui.Color.from_rgb(hsv_to_rgb(h1, 1.0, 1.0), 1.0)
+                            vertical: false
+                        })
+                    })
+                    v.rect("h$i", ui.Box { w: .Fill, h: .Fill, style: seg_st })
+                }
+            }
+            v.decorative()
+            v.col("hue_thumb_wrap", ui.Box {
+                w: .Fill, h: .Fill, align: .Start, justify: .Center,
+                pad: ui.Insets {
+                    left: (s.color_picker.hue / 360.0) * (inner_w - hue_thumb),
+                    top: 0.0, right: 0.0, bottom: 0.0
+                }
+            }) { mut v =>
+                v.decorative()
+                v.rect("knob", ui.Box { w: .Fixed(hue_thumb), h: .Fixed(hue_thumb), style: hue_thumb_st })
+            }
+        }
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            match ev.kind {
+                .Start | .Move => .Some(Msg.ColorPickerHue { hue: ui.DragEvent.ratio_x(ev) * 360.0 })
+                .End | .Cancel => .None
+            }
+        })
+        dialog_buttons(mut v, s, "Replace", false, Msg.ColorPickerConfirm)
     }
 }
 
@@ -1618,7 +1911,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                     for k in 0..s.input.erase_targets.len() {
                         let idx = s.input.erase_targets[k]
                         if idx < page.strokes.len() {
-                            stroke_tris_ink(mut etris, page.strokes[idx], xf, false, tint)
+                            stroke_tint_tris(mut etris, page.strokes[idx], xf, tint)
                         }
                     }
                     if etris.len() > 0u64 {
@@ -1638,7 +1931,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         for k in 0..s.input.selection.len() {
                             let idx = s.input.selection[k]
                             if idx < page.strokes.len() {
-                                stroke_tris_ink(mut tris, page.strokes[idx], xf, false, tint)
+                                stroke_tint_tris(mut tris, page.strokes[idx], xf, tint)
                             }
                         }
                         if tris.len() > 0u64 {
@@ -1815,6 +2108,9 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         }
         if (s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage) && !s.chrome_hidden {
             page_dialog(mut v, s)
+        }
+        if s.overlay == Overlay.ColorPicker && !s.chrome_hidden {
+            color_picker_overlay(mut v, s)
         }
     }
 }

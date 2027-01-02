@@ -415,7 +415,7 @@ pub fn create_notebook(mut s: State, template: u8) {
     s.zoom_hint_until_ns = 0u64
     s.side_hint_visible = false
     s.side_hint_until_ns = 0u64
-    reset_toolbar_scroll(mut s)
+    bar_scroll_reset(mut s)
     s.hold_tip = TIP_NONE
     s.screen = Screen.Editor
     if s.home_folder != 0u64 && folder_index(s.doc, s.home_folder) is .Some(ni_f) {
@@ -448,7 +448,7 @@ pub fn open_notebook(mut s: State, id: u64) {
         s.zoom_hint_until_ns = 0u64
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
-        reset_toolbar_scroll(mut s)
+        bar_scroll_reset(mut s)
         s.hold_tip = TIP_NONE
         s.pages_open = false
         s.overlay = Overlay.Closed
@@ -518,7 +518,7 @@ pub fn go_back(mut s: State) {
         s.zoom_hint_until_ns = 0u64
         s.side_hint_visible = false
         s.side_hint_until_ns = 0u64
-        reset_toolbar_scroll(mut s)
+        bar_scroll_reset(mut s)
         s.hold_tip = TIP_NONE
         s.pages_open = false
         s.overlay = Overlay.Closed
@@ -687,13 +687,6 @@ pub fn pointer_scrolls(s: State) -> bool {
         .Stylus | .Eraser => !s.stylus_draw
         .Unknown => false
     }
-}
-
-fn reset_toolbar_scroll(mut s: State) {
-    scroll_reset(mut s.toolbar_scroll, 0.0)
-    s.input.toolbar_drag_active = false
-    s.input.toolbar_drag_moved = false
-    s.input.toolbar_drag_start_offset = 0.0
 }
 
 /// Shared press handling for Msg.Press and Msg.PressAt.
@@ -882,24 +875,24 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Any action dismisses a held tooltip; only press-start messages keep/opens one.
     let keep_tip = match msg {
-        .HoldTipStart { .. } | .ToolbarDragStart { .. } | .ToolbarDrag { .. } => true,
+        .HoldTipStart { .. } | .BarDragStart { .. } | .BarDrag { .. } => true,
         _ => false
     }
     if !keep_tip { s.hold_tip = TIP_NONE }
-    let keep_toolbar_drag = match msg {
-        .ToolbarDragStart { .. } | .ToolbarDrag { .. } | .ToolbarDragEnd | .ToolbarDragCancel => true,
+    let keep_bar_drag = match msg {
+        .BarDragStart { .. } | .BarDrag { .. } | .BarDragEnd | .BarDragCancel => true,
         _ => false
     }
-    if !keep_toolbar_drag {
-        if s.input.toolbar_drag_active && s.input.toolbar_drag_moved {
-            // A drag that scrolled the toolbar must never activate a button as a stale tap.
-            s.input.toolbar_drag_active = false
-            s.input.toolbar_drag_moved = false
+    if !keep_bar_drag {
+        if s.input.bar_drag_active && s.input.bar_drag_moved {
+            // A drag that scrolled a bottom pill must never activate a button as a stale tap.
+            s.input.bar_drag_active = false
+            s.input.bar_drag_moved = false
             s.hold_tip = TIP_NONE
             return move cmds
         }
-        s.input.toolbar_drag_active = false
-        s.input.toolbar_drag_moved = false
+        s.input.bar_drag_active = false
+        s.input.bar_drag_moved = false
     }
     match move msg {
         .NewNotebook => {
@@ -951,7 +944,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .HoldTipCancel => {
             s.hold_tip = TIP_NONE
         }
-        .ToolbarDragStart { tip, x, y, w, h } => {
+        .BarDragStart { area, tip, x, y, w, h } => {
             if !s.chrome_hidden && tip != TIP_NONE {
                 s.hold_tip = tip
                 s.hold_tip_x = x
@@ -959,55 +952,88 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.hold_tip_w = w
                 s.hold_tip_h = h
             }
-            scroll_cancel(mut s.toolbar_scroll)
-            s.input.toolbar_drag_active = true
-            s.input.toolbar_drag_moved = false
-            s.input.toolbar_drag_start_offset = toolbar_scroll_offset(s)
+            bar_scroll_cancel(mut s, area)
+            s.input.bar_drag_active = true
+            s.input.bar_drag_moved = false
+            s.input.bar_drag_area = area
+            s.input.bar_drag_start_offset = bar_scroll_offset(s, area)
         }
-        .ToolbarDrag { dx, dy } => {
-            if !s.input.toolbar_drag_active { return move cmds }
+        .BarDrag { dx, dy } => {
+            if !s.input.bar_drag_active { return move cmds }
             let adx = std.f32.abs(dx)
             let ady = std.f32.abs(dy)
-            if !s.input.toolbar_drag_moved {
+            if !s.input.bar_drag_moved {
                 if adx > TOOLBAR_DRAG_SLOP && adx >= ady {
-                    s.input.toolbar_drag_moved = true
+                    s.input.bar_drag_moved = true
                     s.hold_tip = TIP_NONE
                 }
             }
-            if s.input.toolbar_drag_moved {
-                let max = toolbar_scroll_max(s)
-                let cur = std.num.clamp<f32>(s.toolbar_scroll.offset, 0.0, max)
-                let target = std.num.clamp<f32>(s.input.toolbar_drag_start_offset - dx, 0.0, max)
-                scroll_by(mut s.toolbar_scroll, target - cur, max, 0u64)
+            if s.input.bar_drag_moved {
+                let area = s.input.bar_drag_area
+                let max = bar_scroll_max(s, area)
+                let cur = std.num.clamp<f32>(bar_scroll_offset(s, area), 0.0, max)
+                let target = std.num.clamp<f32>(s.input.bar_drag_start_offset - dx, 0.0, max)
+                match area {
+                    .Toolbar => scroll_by(mut s.toolbar_scroll, target - cur, max, 0u64)
+                    .Options => scroll_by(mut s.options_scroll, target - cur, max, 0u64)
+                    _ => ()
+                }
             }
         }
-        .ToolbarDragEnd => {
-            let moved = s.input.toolbar_drag_active && s.input.toolbar_drag_moved
-            s.input.toolbar_drag_active = false
-            s.input.toolbar_drag_moved = false
+        .BarDragEnd => {
+            let area = s.input.bar_drag_area
+            let moved = s.input.bar_drag_active && s.input.bar_drag_moved
+            s.input.bar_drag_active = false
+            s.input.bar_drag_moved = false
             s.hold_tip = TIP_NONE
             if moved {
-                let max = toolbar_scroll_max(s)
-                if scroll_end(mut s.toolbar_scroll, max, 0u64, s.view.reduce_motion) {
-                    schedule_scroll_tick(mut s, .Toolbar, mut cmds)
+                if bar_scroll_end(mut s, area, 0u64) {
+                    schedule_scroll_tick(mut s, area, mut cmds)
                 }
             }
         }
-        .ToolbarDragCancel => {
-            s.input.toolbar_drag_active = false
-            s.input.toolbar_drag_moved = false
+        .BarDragCancel => {
+            let area = s.input.bar_drag_area
+            s.input.bar_drag_active = false
+            s.input.bar_drag_moved = false
             s.hold_tip = TIP_NONE
-            scroll_cancel(mut s.toolbar_scroll)
+            bar_scroll_cancel(mut s, area)
         }
         .SetColor(ix) => {
-            if s.tool == TOOL_HIGHLIGHT {
-                s.hl_color = palette_color(TOOL_HIGHLIGHT, ix)
-            } else {
-                s.pen_color = palette_color(TOOL_PEN, ix)
-                if s.text.active {
-                    s.text.color = s.pen_color
-                    cmds.focus(page_text_editor_id(s.page_ix))
-                }
+            let kind = palette_kind_for_tool(s.tool)
+            select_palette_color(mut s, kind, ix)
+            if s.text.active {
+                cmds.focus(page_text_editor_id(s.page_ix))
+            }
+        }
+        .PaletteTap { kind, ix } => {
+            palette_tap(mut s, kind, ix)
+            if s.text.active && kind == .Pen && s.overlay == Overlay.Closed {
+                cmds.focus(page_text_editor_id(s.page_ix))
+            }
+        }
+        .SelectionPaletteTap { kind, ix } => {
+            selection_palette_tap(mut s, kind, ix)
+        }
+        .SelectFillNone => {
+            select_fill_none(mut s)
+        }
+        .SelectionFillNone => {
+            apply_selection_fill(mut s, FILL_NONE)
+        }
+        .OpenColorPicker { kind, ix, from_selection } => {
+            open_color_picker(mut s, kind, ix, from_selection)
+        }
+        .ColorPickerHue { hue } => {
+            picker_set_hue(mut s, hue)
+        }
+        .ColorPickerSv { sat, val } => {
+            picker_set_sv(mut s, sat, val)
+        }
+        .ColorPickerConfirm => {
+            confirm_color_picker(mut s)
+            if s.text.active {
+                cmds.focus(page_text_editor_id(s.page_ix))
             }
         }
         .SetSize(ix) => {
@@ -1456,8 +1482,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.plus_menu_open = false
         }
         .CloseOverlay => {
+            let was_picker = s.overlay == Overlay.ColorPicker
             s.overlay = Overlay.Closed
             s.overlay_id = 0u64
+            if was_picker && s.text.active {
+                cmds.focus(page_text_editor_id(s.page_ix))
+            }
         }
         .OpenNoteMenu(id) => {
             if notebook_index(s.doc, id) is .Some(_) {
@@ -1673,6 +1703,15 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                         let _ = scroll_tick(mut s.toolbar_scroll, 0u64, max)
                     } else {
                         scroll_cancel(mut s.toolbar_scroll)
+                    }
+                }
+                .Options => {
+                    s.options_scroll.fling_tick_pending = false
+                    if s.screen == Screen.Editor && !s.chrome_hidden {
+                        let max = options_scroll_max(s)
+                        let _ = scroll_tick(mut s.options_scroll, 0u64, max)
+                    } else {
+                        scroll_cancel(mut s.options_scroll)
                     }
                 }
             }

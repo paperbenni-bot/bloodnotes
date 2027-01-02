@@ -174,6 +174,7 @@ pub fn seed_demo_doc(mut s: State) -> u64 {
 pub fn reset_doc_state(mut s: State) {
     clear_text_edit(mut s)
     s.doc = Doc {}
+    ensure_doc_palettes(mut s.doc)
     s.screen = Screen.Home
     s.open_id = 0u64
     s.page_ix = 0u64
@@ -181,7 +182,12 @@ pub fn reset_doc_state(mut s: State) {
     s.last_shape_tool = TOOL_LINE
     s.last_select_tool = TOOL_LASSO
     s.pen_color = 0x23262D
+    s.pen_color_ix = 0u64
     s.hl_color = 0xFFE066
+    s.hl_color_ix = 0u64
+    s.fill_color = FILL_NONE
+    s.fill_color_ix = 0u64
+    s.color_picker = ColorPickerState {}
     s.size_ix = 1u8
     s.view.zoom = 1.0
     s.view.pan_x = 0.0
@@ -206,9 +212,9 @@ pub fn reset_doc_state(mut s: State) {
     s.input.pressure = 0.55
     s.input.tool_kind = PointerKind.Unknown
     s.input.stylus_seen = false
-    s.input.toolbar_drag_active = false
-    s.input.toolbar_drag_moved = false
-    s.input.toolbar_drag_start_offset = 0.0
+    s.input.bar_drag_active = false
+    s.input.bar_drag_moved = false
+    s.input.bar_drag_start_offset = 0.0
     s.input.gesture = Gesture.Idle
     s.input.gesture_moved = false
     s.input.scroll_drag_active = false
@@ -232,7 +238,7 @@ pub fn reset_doc_state(mut s: State) {
     s.input.last_y = 0.0
     s.input.move_changed = false
     reset_page_scroll(mut s)
-    scroll_reset(mut s.toolbar_scroll, 0.0)
+    bar_scroll_reset(mut s)
     s.history.undo.clear()
     s.history.redo.clear()
     s.host.dirty = false

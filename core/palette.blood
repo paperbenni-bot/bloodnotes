@@ -1,0 +1,278 @@
+/// User-customisable colour palettes, RGB/HSV conversion for the colour picker, and the
+/// modal picker's pure state transitions. Palettes live on `Doc` and persist in library.json.
+namespace bn
+
+@derive(Copy, Eq, Show)
+pub enum PaletteKind {
+    Pen
+    Highlight
+    Fill
+}
+
+/// Modal colour picker state. `Overlay.ColorPicker` controls visibility; `original` is the
+/// palette colour at open time so Cancel needs no restoration and Replace can detect no-ops.
+@derive(Copy)
+pub struct ColorPickerState {
+    pub kind: PaletteKind = .Pen
+    pub index: u64 = 0u64
+    pub original: u32 = 0u32
+    pub hue: f32 = 0.0
+    pub sat: f32 = 1.0
+    pub val: f32 = 1.0
+    pub from_selection: bool = false
+}
+
+pub fn palette_kind_name(kind: PaletteKind) -> str {
+    match kind {
+        .Pen => "Stroke color"
+        .Highlight => "Highlighter color"
+        .Fill => "Fill color"
+    }
+}
+
+pub fn palette_kind_slot_name(kind: PaletteKind) -> str {
+    match kind {
+        .Pen => "stroke"
+        .Highlight => "highlighter"
+        .Fill => "fill"
+    }
+}
+
+pub fn palette_kind_len(kind: PaletteKind) -> u64 {
+    match kind {
+        .Pen => PEN_PALETTE.len(),
+        .Highlight => HL_PALETTE.len(),
+        .Fill => FILL_PALETTE.len()
+    }
+}
+
+pub fn palette_kind_for_tool(tool: u8) -> PaletteKind {
+    if tool == TOOL_HIGHLIGHT { .Highlight } else { .Pen }
+}
+
+/// Copies a palette only when it has the expected slot count; otherwise returns defaults.
+pub fn palette_or_default(values: [u32], defaults: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if values.len() == defaults.len() {
+        for i in 0..values.len() { out.push(values[i] & 0xFFFFFFu32) }
+    } else {
+        for i in 0..defaults.len() { out.push(defaults[i]) }
+    }
+    move out
+}
+
+pub fn ensure_doc_palettes(mut doc: Doc) {
+    doc.pen_palette = palette_or_default(doc.pen_palette.view_of(), PEN_PALETTE)
+    doc.hl_palette = palette_or_default(doc.hl_palette.view_of(), HL_PALETTE)
+    doc.fill_palette = palette_or_default(doc.fill_palette.view_of(), FILL_PALETTE)
+}
+
+/// Colour in slot `ix` of the current user palette (falls back to built-in defaults when the
+/// document has not been initialised yet, e.g. a bare `Doc {}` in a hostless test).
+pub fn palette_slot_color(s: State, kind: PaletteKind, ix: u64) -> u32 {
+    let n = palette_kind_len(kind)
+    let i = if ix < n { ix } else { 0u64 }
+    match kind {
+        .Pen => if s.doc.pen_palette.len() == n { s.doc.pen_palette[i] } else { PEN_PALETTE[i] }
+        .Highlight => if s.doc.hl_palette.len() == n { s.doc.hl_palette[i] } else { HL_PALETTE[i] }
+        .Fill => if s.doc.fill_palette.len() == n { s.doc.fill_palette[i] } else { FILL_PALETTE[i] }
+    }
+}
+
+/// Finds the first slot matching `color`, or `.None` when the colour is custom/not saved.
+pub fn palette_find_color(s: State, kind: PaletteKind, color: u32) -> Option<u64> {
+    let n = palette_kind_len(kind)
+    for i in 0..n {
+        if palette_slot_color(s, kind, i) == color { return .Some(i) }
+    }
+    .None
+}
+
+fn set_palette_slot(mut s: State, kind: PaletteKind, ix: u64, color: u32) -> bool {
+    if ix >= palette_kind_len(kind) { return false }
+    let c = color & 0xFFFFFFu32
+    let old = palette_slot_color(s, kind, ix)
+    if old == c { return false }
+    ensure_doc_palettes(mut s.doc)
+    match kind {
+        .Pen => { s.doc.pen_palette[ix] = c }
+        .Highlight => { s.doc.hl_palette[ix] = c }
+        .Fill => { s.doc.fill_palette[ix] = c }
+    }
+    true
+}
+
+/// Selects a palette slot as the active colour for the active tool (or, for Fill, the active
+/// shape fill). This is the first tap on an unselected swatch; a second tap opens the picker.
+pub fn select_palette_color(mut s: State, kind: PaletteKind, ix: u64) {
+    if s.input.gesture != Gesture.Idle { return }
+    if ix >= palette_kind_len(kind) { return }
+    let c = palette_slot_color(s, kind, ix)
+    match kind {
+        .Pen => {
+            s.pen_color = c
+            s.pen_color_ix = ix
+            if s.text.active { s.text.color = c }
+        }
+        .Highlight => {
+            s.hl_color = c
+            s.hl_color_ix = ix
+        }
+        .Fill => {
+            s.fill_color = c
+            s.fill_color_ix = ix
+        }
+    }
+}
+
+/// Selects outline-only (no fill) for closed shape tools.
+pub fn select_fill_none(mut s: State) {
+    if s.input.gesture != Gesture.Idle { return }
+    s.fill_color = FILL_NONE
+}
+
+/// Opens the color picker for palette slot `(kind, ix)`. `from_selection` remembers that the
+/// replacement should also be applied to the current canvas selection on confirm.
+pub fn open_color_picker(mut s: State, kind: PaletteKind, ix: u64, from_selection: bool) {
+    if ix >= palette_kind_len(kind) { return }
+    let c = palette_slot_color(s, kind, ix)
+    let (h, sat, val) = rgb_to_hsv(c)
+    s.color_picker = ColorPickerState {
+        kind, index: ix, original: c, hue: h, sat, val, from_selection
+    }
+    s.overlay = Overlay.ColorPicker
+    s.hold_tip = TIP_NONE
+}
+
+pub fn color_picker_rgb(s: State) -> u32 {
+    hsv_to_rgb(s.color_picker.hue, s.color_picker.sat, s.color_picker.val)
+}
+
+/// Tapping a swatch: unselected selects it; tapping the already-selected swatch opens the
+/// color picker to replace that palette slot.
+pub fn palette_tap(mut s: State, kind: PaletteKind, ix: u64) {
+    if s.input.gesture != Gesture.Idle || ix >= palette_kind_len(kind) { return }
+    let selected = match kind {
+        .Pen => s.tool != TOOL_HIGHLIGHT && s.pen_color_ix == ix,
+        .Highlight => s.tool == TOOL_HIGHLIGHT && s.hl_color_ix == ix,
+        .Fill => s.fill_color != FILL_NONE && s.fill_color_ix == ix
+    }
+    if selected {
+        open_color_picker(mut s, kind, ix, false)
+    } else {
+        select_palette_color(mut s, kind, ix)
+    }
+}
+
+/// Replaces a palette slot and updates any active colour indices that pointed at it.
+pub fn replace_palette_color(mut s: State, kind: PaletteKind, ix: u64, color: u32) -> bool {
+    let old = palette_slot_color(s, kind, ix)
+    let changed = set_palette_slot(mut s, kind, ix, color)
+    if !changed { return false }
+    let c = color & 0xFFFFFFu32
+    if kind == .Pen {
+        if s.pen_color_ix == ix || s.pen_color == old { s.pen_color = c }
+        if s.text.active && (s.text.color == old || s.pen_color_ix == ix) { s.text.color = c }
+    } else if kind == .Highlight {
+        if s.hl_color_ix == ix || s.hl_color == old { s.hl_color = c }
+    } else if kind == .Fill {
+        if s.fill_color_ix == ix || s.fill_color == old { s.fill_color = c }
+    }
+    s.host.library_dirty = true
+    true
+}
+
+pub fn picker_set_hue(mut s: State, hue: f32) {
+    if s.overlay != Overlay.ColorPicker || !std.f32.is_finite(hue) { return }
+    s.color_picker.hue = hue
+    while s.color_picker.hue < 0.0 { s.color_picker.hue += 360.0 }
+    while s.color_picker.hue >= 360.0 { s.color_picker.hue -= 360.0 }
+}
+
+pub fn picker_set_sv(mut s: State, sat: f32, val: f32) {
+    if s.overlay != Overlay.ColorPicker { return }
+    if std.f32.is_finite(sat) { s.color_picker.sat = std.num.clamp<f32>(sat, 0.0, 1.0) }
+    if std.f32.is_finite(val) { s.color_picker.val = std.num.clamp<f32>(val, 0.0, 1.0) }
+}
+
+/// Confirms the picker: replaces the palette slot, optionally applies the new colour to the
+/// active selection, and closes the overlay.
+pub fn confirm_color_picker(mut s: State) {
+    if s.overlay != Overlay.ColorPicker { return }
+    let kind = s.color_picker.kind
+    let ix = s.color_picker.index
+    let c = color_picker_rgb(s)
+    let from_sel = s.color_picker.from_selection
+    let _ = replace_palette_color(mut s, kind, ix, c)
+    if from_sel {
+        if kind == .Fill {
+            apply_selection_fill(mut s, c)
+        } else {
+            apply_selection_color(mut s, c)
+        }
+    }
+    s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+}
+
+// --- colour conversions ----------------------------------------------------------
+
+fn chan(rgb: u32, shift: u32) -> u32 { (rgb >> shift) & 0xFFu32 }
+
+pub fn color_rgb_parts(rgb: u32) -> (u32, u32, u32) {
+    (chan(rgb, 16u32), chan(rgb, 8u32), chan(rgb, 0u32))
+}
+
+pub fn rgb_to_hsv(rgb: u32) -> (f32, f32, f32) {
+    let (ri, gi, bi) = color_rgb_parts(rgb)
+    let r = ri.to_f32() / 255.0
+    let g = gi.to_f32() / 255.0
+    let b = bi.to_f32() / 255.0
+    let mx = std.num.max<f32>(r, std.num.max<f32>(g, b))
+    let mn = std.num.min<f32>(r, std.num.min<f32>(g, b))
+    let d = mx - mn
+    let h = if d <= 0.00001 { 0.0 }
+        else if mx == r { 60.0 * (((g - b) / d) % 6.0) }
+        else if mx == g { 60.0 * ((b - r) / d + 2.0) }
+        else { 60.0 * ((r - g) / d + 4.0) }
+    let hh = if h < 0.0 { h + 360.0 } else { h }
+    let s = if mx <= 0.00001 { 0.0 } else { d / mx }
+    (hh, s, mx)
+}
+
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> u32 {
+    let sat = std.num.clamp<f32>(s, 0.0, 1.0)
+    let val = std.num.clamp<f32>(v, 0.0, 1.0)
+    let mut_h = h
+    while mut_h < 0.0 { mut_h += 360.0 }
+    while mut_h >= 360.0 { mut_h -= 360.0 }
+    let hh = mut_h / 60.0
+    let c = val * sat
+    let x = c * (1.0 - std.f32.abs((hh % 2.0) - 1.0))
+    let m = val - c
+    let r: f32 = 0.0
+    let g: f32 = 0.0
+    let b: f32 = 0.0
+    if hh < 1.0 { r = c; g = x }
+    else if hh < 2.0 { r = x; g = c }
+    else if hh < 3.0 { g = c; b = x }
+    else if hh < 4.0 { g = x; b = c }
+    else if hh < 5.0 { r = x; b = c }
+    else { r = c; b = x }
+    let rr = std.num.clamp<f32>((r + m) * 255.0 + 0.5, 0.0, 255.0).to_u64().to_u32()
+    let gg = std.num.clamp<f32>((g + m) * 255.0 + 0.5, 0.0, 255.0).to_u64().to_u32()
+    let bb = std.num.clamp<f32>((b + m) * 255.0 + 0.5, 0.0, 255.0).to_u64().to_u32()
+    (rr << 16u32) | (gg << 8u32) | bb
+}
+
+pub fn color_hex(rgb: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(7u64)
+    out.push_byte('#')
+    let shifts = [20u32, 16u32, 12u32, 8u32, 4u32, 0u32]
+    for i in 0..6u64 {
+        let nib = ((rgb >> shifts[i]) & 0xFu32).to_u64()
+        out.push_byte(digits.byte(nib))
+    }
+    out.to_str() ?? "#000000"
+}

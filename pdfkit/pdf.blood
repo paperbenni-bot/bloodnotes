@@ -14,6 +14,7 @@ extern service Pdfium {
     fn create_path(x: f32, y: f32) -> u64 = "bn_pdf_create_path"
     fn path_move_to(obj: u64, x: f32, y: f32) -> i32 = "bn_pdf_path_move_to"
     fn path_line_to(obj: u64, x: f32, y: f32) -> i32 = "bn_pdf_path_line_to"
+    fn path_close(obj: u64) -> i32 = "bn_pdf_path_close"
     fn set_draw_mode(obj: u64, fill_mode: i32, stroke: i32) -> i32 = "bn_pdf_set_draw_mode"
     fn set_stroke_color(obj: u64, r: u32, g: u32, b: u32, a: u32) -> i32 = "bn_pdf_set_stroke_color"
     fn set_fill_color(obj: u64, r: u32, g: u32, b: u32, a: u32) -> i32 = "bn_pdf_set_fill_color"
@@ -222,12 +223,30 @@ fn add_highlighter(obj: u64, r: u32, g: u32, b: u32, width: f32) needs { Pdfium 
     let _ = Pdfium.set_multiply(obj)
 }
 
+/// Draws the filled interior of a closed shape stroke, if it has a fill colour.
+fn draw_page_shape_fill(page: u64, st: bn.Stroke, sx: f32, sy: f32, lh: f32) needs { Pdfium } {
+    if st.fill == bn.FILL_NONE || !bn.is_closed_shape_stroke(st) || st.points.len() < 3u64 { return }
+    let p0 = st.points[0]
+    let obj = Pdfium.create_path(map_x(p0.x, sx), map_y(p0.y, sy, lh))
+    if obj == 0u64 { return }
+    for k in 1..st.points.len() {
+        let p = st.points[k]
+        let _ = Pdfium.path_line_to(obj, map_x(p.x, sx), map_y(p.y, sy, lh))
+    }
+    let _ = Pdfium.path_close(obj)
+    let (fr, fg, fb) = rgb(st.fill)
+    let _ = Pdfium.set_fill_color(obj, fr, fg, fb, 255u32)
+    let _ = Pdfium.set_draw_mode(obj, 1i32, 0i32)
+    let _ = Pdfium.insert_object(page, obj)
+}
+
 /// Draws every stroke of one notebook page onto PDFium `page`. Scale factors map notebook
 /// page points (`lw x lh`) to PDF user points (`pw x ph`); PDF user space has y up.
 fn draw_page_strokes(page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32) needs { Pdfium } {
     for si in 0..page_rec.strokes.len() {
         let st = page_rec.strokes[si]
         if st.points.len() == 0u64 { continue }
+        draw_page_shape_fill(page, st, sx, sy, lh)
         let (r, g, b) = rgb(st.color)
         if st.tool == bn.TOOL_HIGHLIGHT {
             // Highlighter: one path, constant width, translucent Multiply ink.

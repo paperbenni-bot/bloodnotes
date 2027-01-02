@@ -18,6 +18,32 @@ fn parse_f32_list(text: str) -> Vec<f32> {
     move vals
 }
 
+fn wall_split(text: str) -> Vec<str> {
+    let parts = std.text.replace(text, ",", " ").split(" ")
+    let vals: Vec<str> = []
+    for i in 0..parts.len() {
+        let t = std.text.trim(parts[i])
+        if t.len() > 0u64 { vals.push(t.clone()) }
+    }
+    move vals
+}
+
+fn parse_hex_color(text: str) -> Option<u32> {
+    let raw = std.text.trim(text)
+    let hex = if raw.starts_with("#") { raw[1u64..raw.len()].clone() } else { raw.clone() }
+    if hex.len() == 0u64 || hex.len() > 6u64 { return .None }
+    let v: u32 = 0u32
+    for i in 0..hex.len() {
+        let b = hex.byte(i)
+        let d: u32 = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u32() }
+            else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u32() }
+            else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u32() }
+            else { return .None }
+        v = (v << 4u32) | d
+    }
+    .Some(v)
+}
+
 fn template_by_name(name: str) -> u8 {
     match name {
         "blank" => TEMPLATE_BLANK
@@ -287,6 +313,7 @@ fn run_cmd(mut s: State, cmd: str) {
             let area = if which == "pages" { ScrollArea.PageManager }
                 else if which == "home-search" { ScrollArea.HomeSearch }
                 else if which == "toolbar" { ScrollArea.Toolbar }
+                else if which == "options" { ScrollArea.Options }
                 else { ScrollArea.EditorSearch }
             fire(mut s, Msg.ScrollBy { area, dy, t_ns: std.perf.now_ns() })
         }
@@ -300,6 +327,28 @@ fn run_cmd(mut s: State, cmd: str) {
         set_pointer_sample(mut s, 0.7, PointerKind.Stylus)
     } else if cmd == "stylus-hold" {
         fire(mut s, Msg.HoldTipStart { tip: TIP_STYLUS_MODE, x: 370.0, y: 800.0, w: 36.0, h: 36.0 })
+    } else if cmd.starts_with("fill-color ") {
+        let ix = std.num.parse_u64(std.text.trim(cmd[11u64..cmd.len])) ?? 0u64
+        select_palette_color(mut s, .Fill, ix)
+    } else if cmd == "picker" || cmd.starts_with("picker ") {
+        let want = if cmd.len() > 7u64 { std.text.trim(cmd[7u64..cmd.len()]) } else { "" }
+        let kind = if want == "fill" { PaletteKind.Fill }
+            else if want == "hl" || want == "highlight" { PaletteKind.Highlight }
+            else if want == "pen" || want == "stroke" { PaletteKind.Pen }
+            else { palette_kind_for_tool(s.tool) }
+        let ix = if kind == .Fill { s.fill_color_ix }
+            else if kind == .Highlight { s.hl_color_ix } else { s.pen_color_ix }
+        open_color_picker(mut s, kind, ix, false)
+    } else if cmd.starts_with("palette ") {
+        let parts = wall_split(cmd[8u64..cmd.len])
+        if parts.len() >= 3u64 {
+            let kind = if parts[0u64] == "hl" || parts[0u64] == "highlight" { PaletteKind.Highlight }
+                else if parts[0u64] == "fill" { PaletteKind.Fill }
+                else { PaletteKind.Pen }
+            let ix = std.num.parse_u64(parts[1u64]) ?? 0u64
+            let c = parse_hex_color(parts[2u64]) ?? 0u32
+            let _ = replace_palette_color(mut s, kind, ix, c)
+        }
     } else if cmd == "settings" {
         s.overlay = Overlay.Settings
     } else if cmd == "chrome" {

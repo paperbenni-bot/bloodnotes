@@ -121,10 +121,13 @@ pub fn shape_points(tool: u8, ax: f32, ay: f32, bx: f32, by: f32) -> Vec<Pt> {
 /// Preview/committed pen stroke for a shape drag.
 pub fn shape_stroke(s: State, ax: f32, ay: f32, bx: f32, by: f32) -> Stroke {
     let pts = shape_points(s.tool, ax, ay, bx, by)
+    let fill = if shape_supports_fill(s.tool) { s.fill_color } else { FILL_NONE }
     Stroke {
         tool: TOOL_PEN
         color: s.pen_color
         size: PEN_SIZES[std.num.min<u64>(s.size_ix.to_u64(), 2u64)]
         points: move pts
+        fill
+        shape: shape_code_for_tool(s.tool)
     }
 }

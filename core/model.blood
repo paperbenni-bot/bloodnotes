@@ -37,9 +37,42 @@ pub fn is_select_tool(tool: u8) -> bool {
     tool == TOOL_LASSO || tool == TOOL_SELECT_RECT
 }
 
-/// Ink colours (0xRRGGBB). Highlighters use their own softer palette.
+/// Sentinel fill colour meaning "no fill" (outline only).
+pub const FILL_NONE: u32 = 0xFFFF_FFFFu32
+
+/// Persisted shape kind codes for stroked shapes; freehand ink keeps `SHAPE_NONE`.
+pub const SHAPE_NONE: u8 = 0u8
+pub const SHAPE_LINE: u8 = 1u8
+pub const SHAPE_ELLIPSE: u8 = 2u8
+pub const SHAPE_RECT: u8 = 3u8
+pub const SHAPE_TRIANGLE: u8 = 4u8
+
+/// True when a stroke shape is a closed region that supports a fill colour.
+pub fn is_closed_shape_code(shape: u8) -> bool {
+    shape == SHAPE_ELLIPSE || shape == SHAPE_RECT || shape == SHAPE_TRIANGLE
+}
+
+pub fn shape_code_for_tool(tool: u8) -> u8 {
+    if tool == TOOL_LINE { SHAPE_LINE }
+    else if tool == TOOL_ELLIPSE { SHAPE_ELLIPSE }
+    else if tool == TOOL_RECT { SHAPE_RECT }
+    else if tool == TOOL_TRIANGLE { SHAPE_TRIANGLE }
+    else { SHAPE_NONE }
+}
+
+pub fn is_closed_shape_stroke(st: Stroke) -> bool {
+    st.tool == TOOL_PEN && is_closed_shape_code(st.shape)
+}
+
+pub fn shape_supports_fill(tool: u8) -> bool {
+    tool == TOOL_ELLIPSE || tool == TOOL_RECT || tool == TOOL_TRIANGLE
+}
+
+/// Default ink colours (0xRRGGBB). Highlighters and shape fills use their own softer
+/// default palettes; all three palettes are user-customisable and persisted in `library.json`.
 pub const PEN_PALETTE: [u32; 6] = [0x23262D, 0x2F5BFF, 0xE5484D, 0x1F9D63, 0xF76B15, 0x8E4EC6]
 pub const HL_PALETTE: [u32; 4] = [0xFFE066, 0xA7F3D0, 0xBFDBFE, 0xFBCFE8]
+pub const FILL_PALETTE: [u32; 6] = [0xFFF3B0, 0xCFF5E3, 0xCFE4FF, 0xFFD6E8, 0xE6D9FF, 0xFFE2C4]
 
 /// One sampled stylus point: page coordinates in points plus pressure (0..1).
 @derive(std.Json, Copy)
@@ -56,6 +89,10 @@ pub struct Stroke {
     pub color: u32 = 0x23262D
     pub size: f32 = 3.2
     pub points: Vec<Pt> = []
+    /// Shape fill colour (`FILL_NONE` = outline only). Ignored for freehand/line strokes.
+    pub fill: u32 = FILL_NONE
+    /// Shape geometry kind (`SHAPE_*`); `SHAPE_NONE` for freehand/highlighter ink.
+    pub shape: u8 = SHAPE_NONE
 }
 
 /// Editable text box placed on a page: top-left in page points, wrap width in points,
@@ -147,6 +184,10 @@ pub struct LibraryIndex {
     pub format: u32 = 1u32
     pub folders: Vec<FolderInfo> = []
     pub notebook_folders: Vec<NotebookFolder> = []
+    /// User-customisable toolbar palettes; empty fields decode to the built-in defaults.
+    pub pen_palette: Vec<u32> = []
+    pub hl_palette: Vec<u32> = []
+    pub fill_palette: Vec<u32> = []
 }
 
 @derive(std.Json)
@@ -156,6 +197,10 @@ pub struct Doc {
     pub last_open: u64 = 0u64
     pub folders: Vec<FolderInfo> = []
     pub next_folder_id: u64 = 1u64
+    /// User-customisable toolbar palettes (persisted with the library index).
+    pub pen_palette: Vec<u32> = []
+    pub hl_palette: Vec<u32> = []
+    pub fill_palette: Vec<u32> = []
 }
 
 pub fn template_name(t: u8) -> str {
@@ -178,24 +223,12 @@ pub fn template_blurb(t: u8) -> str {
     }
 }
 
-pub fn palette_len(tool: u8) -> u64 {
-    if tool == TOOL_HIGHLIGHT { HL_PALETTE.len() } else { PEN_PALETTE.len() }
-}
-
 pub fn palette_color(tool: u8, ix: u64) -> u32 {
     if tool == TOOL_HIGHLIGHT {
         if ix < HL_PALETTE.len() { HL_PALETTE[ix] } else { HL_PALETTE[0] }
     } else {
         if ix < PEN_PALETTE.len() { PEN_PALETTE[ix] } else { PEN_PALETTE[0] }
     }
-}
-
-pub fn palette_index(tool: u8, color: u32) -> u64 {
-    let n = palette_len(tool)
-    for i in 0..n {
-        if palette_color(tool, i) == color { return i }
-    }
-    0u64
 }
 
 /// A clean, short default title for a new notebook.
@@ -544,6 +577,9 @@ pub fn remove_folder(mut doc: Doc, id: u64) -> bool {
 /// Applies a parsed `library.json` to a freshly scanned document. Unknown folder ids fall back
 /// to the root; surviving notebook ids keep their assignment.
 pub fn apply_library_index(mut doc: Doc, index: LibraryIndex) {
+    doc.pen_palette = palette_or_default(index.pen_palette.view_of(), PEN_PALETTE)
+    doc.hl_palette = palette_or_default(index.hl_palette.view_of(), HL_PALETTE)
+    doc.fill_palette = palette_or_default(index.fill_palette.view_of(), FILL_PALETTE)
     doc.folders.clear()
     doc.next_folder_id = 1u64
     for i in 0..index.folders.len() {
@@ -576,7 +612,13 @@ pub fn library_index_from_doc(doc: Doc) -> LibraryIndex {
             maps.push(NotebookFolder { id: nb.id, folder: nb.folder })
         }
     }
-    LibraryIndex { folders, notebook_folders: maps }
+    LibraryIndex {
+        folders
+        notebook_folders: maps
+        pen_palette: palette_or_default(doc.pen_palette.view_of(), PEN_PALETTE)
+        hl_palette: palette_or_default(doc.hl_palette.view_of(), HL_PALETTE)
+        fill_palette: palette_or_default(doc.fill_palette.view_of(), FILL_PALETTE)
+    }
 }
 
 pub fn library_index_json(doc: Doc) -> str {

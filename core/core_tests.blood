@@ -934,24 +934,24 @@ test "bottom toolbar scrolls horizontally and reveals the stylus toggle only aft
     // Drag scrolling: horizontal movement past the slop scrolls and clears the tooltip; a
     // vertical-only drag does not scroll or activate a button.
     s.view.reduce_motion = true
-    fire(mut s, Msg.ToolbarDragStart { tip: TIP_FINGER_MODE, x: 200.0, y: 790.0, w: 36.0, h: 36.0 })
-    assert s.hold_tip == TIP_FINGER_MODE && s.input.toolbar_drag_active
-    fire(mut s, Msg.ToolbarDrag { dx: 3.0, dy: 25.0 })
-    assert !s.input.toolbar_drag_moved && s.toolbar_scroll.offset == 0.0
-    fire(mut s, Msg.ToolbarDrag { dx: -20.0, dy: 0.0 })
-    assert s.input.toolbar_drag_moved && s.hold_tip == TIP_NONE
+    fire(mut s, Msg.BarDragStart { area: .Toolbar, tip: TIP_FINGER_MODE, x: 200.0, y: 790.0, w: 36.0, h: 36.0 })
+    assert s.hold_tip == TIP_FINGER_MODE && s.input.bar_drag_active
+    fire(mut s, Msg.BarDrag { dx: 3.0, dy: 25.0 })
+    assert !s.input.bar_drag_moved && s.toolbar_scroll.offset == 0.0
+    fire(mut s, Msg.BarDrag { dx: -20.0, dy: 0.0 })
+    assert s.input.bar_drag_moved && s.hold_tip == TIP_NONE
     assert s.toolbar_scroll.offset == 20.0
-    fire(mut s, Msg.ToolbarDrag { dx: -500.0, dy: 0.0 })
+    fire(mut s, Msg.BarDrag { dx: -500.0, dy: 0.0 })
     assert s.toolbar_scroll.offset == 58.0
-    fire(mut s, Msg.ToolbarDragEnd)
-    assert !s.input.toolbar_drag_active && !s.input.toolbar_drag_moved
+    fire(mut s, Msg.BarDragEnd)
+    assert !s.input.bar_drag_active && !s.input.bar_drag_moved
     assert s.toolbar_scroll.offset == 58.0
     // A drag started then cancelled leaves the offset but clears drag state.
-    fire(mut s, Msg.ToolbarDragStart { tip: TIP_NONE, x: 100.0, y: 790.0, w: 36.0, h: 36.0 })
-    fire(mut s, Msg.ToolbarDrag { dx: -10.0, dy: 0.0 })
+    fire(mut s, Msg.BarDragStart { area: .Toolbar, tip: TIP_NONE, x: 100.0, y: 790.0, w: 36.0, h: 36.0 })
+    fire(mut s, Msg.BarDrag { dx: -10.0, dy: 0.0 })
     assert s.toolbar_scroll.offset == 58.0
-    fire(mut s, Msg.ToolbarDragCancel)
-    assert !s.input.toolbar_drag_active && s.toolbar_scroll.offset == 58.0
+    fire(mut s, Msg.BarDragCancel)
+    assert !s.input.bar_drag_active && s.toolbar_scroll.offset == 58.0
     // On a phone width without stylus only the finger toggle fits in the scrolled row; once
     // a stylus is detected the content widens by one 36 pt button + 1 pt gap and can scroll
     // far enough to bring the stylus toggle fully into the viewport.
@@ -968,6 +968,62 @@ test "bottom toolbar scrolls horizontally and reveals the stylus toggle only aft
     // Sanity check the finger toggle stays inside the scrolled viewport too.
     let fc = toolbar_item_center_x(s, TOOLBAR_X_FINGER)
     assert fc - 18.0 >= left - 0.01 && fc + 18.0 <= left + toolbar_view_w(s) + 0.01
+}
+
+test "options pill scrolls horizontally on narrow screens with tool-specific content widths" {
+    let s = new_editor()
+    // Pen/highlighter/eraser/text/select/shape widths are exact mirrors of the UI row.
+    assert options_content_w(s) == 286.0
+    fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
+    assert options_content_w(s) == 228.0
+    fire(mut s, Msg.SetTool(TOOL_ERASER))
+    assert options_content_w(s) == 139.0
+    fire(mut s, Msg.SetTool(TOOL_LINE))
+    assert options_content_w(s) == 392.0
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    assert options_content_w(s) == 597.0
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    assert options_content_w(s) == 274.0
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    assert options_content_w(s) == 271.0
+    s.text.active = true
+    assert options_content_w(s) == 336.0
+    s.text.active = false
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    // On a 320-wide phone the dual-palette shape options exceed the 300 pt viewport and
+    // scroll; the toolbar pill stays independent.
+    s.view.width = 320.0
+    assert options_available_w(s) == 300.0 && options_view_w(s) == 300.0
+    assert options_scroll_max(s) == 297.0
+    fire(mut s, Msg.ScrollBy { area: .Options, dy: 100.0, t_ns: 2_000_000_000u64 })
+    assert s.options_scroll.offset == 100.0 && s.toolbar_scroll.offset == 0.0
+    fire(mut s, Msg.ScrollBy { area: .Options, dy: 9000.0, t_ns: 2_010_000_000u64 })
+    assert s.options_scroll.offset == 297.0
+    s.view.reduce_motion = true
+    fire(mut s, Msg.BarDragStart { area: .Options, tip: TIP_RECT, x: 100.0, y: 800.0, w: 26.0, h: 26.0 })
+    assert s.hold_tip == TIP_RECT && s.input.bar_drag_area == .Options
+    fire(mut s, Msg.BarDrag { dx: 40.0, dy: 0.0 })
+    assert s.input.bar_drag_moved && s.hold_tip == TIP_NONE
+    assert s.options_scroll.offset == 257.0
+    fire(mut s, Msg.BarDragEnd)
+    assert s.options_scroll.offset == 257.0 && !s.input.bar_drag_active
+    // Tool switch clamps the visible offset without disturbing the stored state.
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    assert options_scroll_max(s) == 0.0 && options_scroll_offset(s) == 0.0
+    // Fill palette editing uses the same selected-swatch picker flow.
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    fire(mut s, Msg.PaletteTap { kind: .Fill, ix: 1u64 })
+    assert s.fill_color == FILL_PALETTE[1] && s.overlay == Overlay.Closed
+    fire(mut s, Msg.PaletteTap { kind: .Fill, ix: 1u64 })
+    assert s.overlay == Overlay.ColorPicker && s.color_picker.kind == .Fill
+    let (fh, fs, fv) = rgb_to_hsv(0xEEAA22u32)
+    fire(mut s, Msg.ColorPickerHue { hue: fh })
+    fire(mut s, Msg.ColorPickerSv { sat: fs, val: fv })
+    fire(mut s, Msg.ColorPickerConfirm)
+    assert palette_slot_color(s, .Fill, 1u64) == 0xEEAA22u32
+    assert s.fill_color == 0xEEAA22u32 && s.fill_color_ix == 1u64
+    fire(mut s, Msg.SelectFillNone)
+    assert s.fill_color == FILL_NONE
 }
 
 test "desktop wheel scrolls continuous pages and turns single pages at fit zoom" {
@@ -1419,7 +1475,7 @@ test "continuous fling scrolls across pages and hosts choose timer vs frame tick
     assert s.input.fling_active
 }
 
-test "shape tools commit sampled pen strokes and ignore degenerate drags" {
+test "shape tools commit sampled strokes with outline and fill colors" {
     let s = new_editor()
     fire(mut s, Msg.SetTool(TOOL_LINE))
     fire(mut s, Msg.Press { mode: Gesture.Shape, x: 100.0, y: 100.0, p: 0.55 })
@@ -1428,25 +1484,58 @@ test "shape tools commit sampled pen strokes and ignore degenerate drags" {
     assert page_of(s).strokes.len() == 1u64
     assert page_of(s).strokes[0].tool == TOOL_PEN
     assert page_of(s).strokes[0].points.len() == 2u64
+    assert page_of(s).strokes[0].shape == SHAPE_LINE && page_of(s).strokes[0].fill == FILL_NONE
+    // Pick a fill swatch; closed shapes store both stroke and fill while lines stay unfilled.
+    fire(mut s, Msg.PaletteTap { kind: .Fill, ix: 2u64 })
+    assert s.fill_color == FILL_PALETTE[2] && s.fill_color_ix == 2u64
     fire(mut s, Msg.SetTool(TOOL_ELLIPSE))
     fire(mut s, Msg.Press { mode: Gesture.Shape, x: 100.0, y: 300.0, p: 0.55 })
     fire(mut s, Msg.Move { x: 260.0, y: 420.0, p: 0.55 })
     fire(mut s, Msg.Release)
     assert page_of(s).strokes.len() == 2u64
     assert page_of(s).strokes[1].points.len() == 65u64
+    assert page_of(s).strokes[1].shape == SHAPE_ELLIPSE
+    assert page_of(s).strokes[1].color == s.pen_color && page_of(s).strokes[1].fill == FILL_PALETTE[2]
     fire(mut s, Msg.SetTool(TOOL_RECT))
     fire(mut s, Msg.Press { mode: Gesture.Shape, x: 320.0, y: 300.0, p: 0.55 })
     fire(mut s, Msg.Move { x: 500.0, y: 460.0, p: 0.55 })
     fire(mut s, Msg.Release)
     assert page_of(s).strokes.len() == 3u64
     assert page_of(s).strokes[2].points.len() > 50u64
+    assert page_of(s).strokes[2].shape == SHAPE_RECT && page_of(s).strokes[2].fill == FILL_PALETTE[2]
+    // No-fill removes the interior while preserving the outline.
+    fire(mut s, Msg.SelectFillNone)
+    assert s.fill_color == FILL_NONE
+    fire(mut s, Msg.Press { mode: Gesture.Shape, x: 320.0, y: 500.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 420.0, y: 580.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert page_of(s).strokes.len() == 4u64 && page_of(s).strokes[3].fill == FILL_NONE
     // Degenerate rectangle drag (zero area) adds nothing.
     fire(mut s, Msg.Press { mode: Gesture.Shape, x: 100.0, y: 100.0, p: 0.55 })
     fire(mut s, Msg.Move { x: 101.0, y: 100.5, p: 0.55 })
     fire(mut s, Msg.Release)
-    assert page_of(s).strokes.len() == 3u64
+    assert page_of(s).strokes.len() == 4u64
     fire(mut s, Msg.Undo)
-    assert page_of(s).strokes.len() == 2u64
+    assert page_of(s).strokes.len() == 3u64
+    // Fill triangles are tessellated ahead of the outline and tinted with the stroke.
+    let pts = shape_points(TOOL_RECT, 20.0, 20.0, 120.0, 90.0)
+    let outline = Stroke { tool: TOOL_PEN, color: 0x2F5BFF, size: 3.2, points: pts.clone(), shape: SHAPE_RECT }
+    let filled = Stroke { fill: 0xFFF3B0, ..outline.clone() }
+    let xf = Xform { ox: 0.0, oy: 0.0, scale: 1.0, feather: 0.7 }
+    let plain_tris: Vec<InkTri> = []
+    let fill_tris: Vec<InkTri> = []
+    stroke_tris(mut plain_tris, outline, xf, false)
+    stroke_tris(mut fill_tris, filled, xf, false)
+    assert fill_tris.len() > plain_tris.len() + 20u64
+    // Snapshot/undo preserves shape and fill metadata, and JSON round-trips them.
+    fire(mut s, Msg.Undo)
+    fire(mut s, Msg.Redo)
+    assert page_of(s).strokes[2].shape == SHAPE_RECT && page_of(s).strokes[2].fill == FILL_PALETTE[2]
+    let enc = std.json.encode(page_of(s).strokes[2])
+    let dec: Stroke = std.json.decode<Stroke>(enc) ?? Stroke {}
+    assert dec.shape == SHAPE_RECT && dec.fill == FILL_PALETTE[2] && dec.color == s.pen_color
+    let old: Stroke = std.json.decode<Stroke>("{\"tool\":0,\"color\":3175602,\"size\":3.2,\"points\":[]}") ?? Stroke {}
+    assert old.fill == FILL_NONE && old.shape == SHAPE_NONE
 }
 
 test "rect and lasso selection, delete, undo and drag-move selected strokes" {
@@ -2108,4 +2197,165 @@ test "native Wayland toggle is Linux-only and upstream issue link is preserved" 
     assert s.host.open_url_requested && s.host.open_url_value == WAYLAND_ISSUE_URL
     fire(mut s, Msg.OpenWebsite)
     assert s.host.open_url_requested && s.host.open_url_value.len() == 0u64
+}
+
+test "color picker edits palette slots and palettes persist through library.json" {
+    let s = new_editor()
+    assert palette_slot_color(s, .Pen, 0u64) == PEN_PALETTE[0]
+    assert palette_slot_color(s, .Pen, 1u64) == PEN_PALETTE[1]
+    assert palette_find_color(s, .Pen, PEN_PALETTE[1]) == .Some(1u64)
+    // Selecting a different slot changes the active colour without opening the picker.
+    fire(mut s, Msg.PaletteTap { kind: .Pen, ix: 1u64 })
+    assert s.overlay == Overlay.Closed && s.pen_color == PEN_PALETTE[1] && s.pen_color_ix == 1u64
+    // Tapping the already-selected slot opens the picker seeded with that slot's colour.
+    fire(mut s, Msg.PaletteTap { kind: .Pen, ix: 1u64 })
+    assert s.overlay == Overlay.ColorPicker && s.color_picker.kind == .Pen
+    assert s.color_picker.index == 1u64 && s.color_picker.original == PEN_PALETTE[1]
+    let target = 0x12AB34u32
+    let (h, sat, val) = rgb_to_hsv(target)
+    fire(mut s, Msg.ColorPickerHue { hue: h })
+    fire(mut s, Msg.ColorPickerSv { sat, val })
+    assert color_picker_rgb(s) == target
+    fire(mut s, Msg.ColorPickerConfirm)
+    assert s.overlay == Overlay.Closed
+    assert palette_slot_color(s, .Pen, 1u64) == target
+    assert s.pen_color == target && s.pen_color_ix == 1u64
+    assert s.host.library_dirty
+    // A second tap reopens the picker for the same slot; cancelling leaves it unchanged.
+    fire(mut s, Msg.PaletteTap { kind: .Pen, ix: 1u64 })
+    assert s.overlay == Overlay.ColorPicker && s.color_picker.original == target
+    fire(mut s, Msg.ColorPickerSv { sat: 0.0, val: 0.0 })
+    assert color_picker_rgb(s) == 0u32
+    fire(mut s, Msg.CloseOverlay)
+    assert s.overlay == Overlay.Closed && palette_slot_color(s, .Pen, 1u64) == target
+    // Highlighter palette is independent and uses the same replace flow.
+    fire(mut s, Msg.SetTool(TOOL_HIGHLIGHT))
+    assert s.hl_color == HL_PALETTE[0] && s.hl_color_ix == 0u64
+    fire(mut s, Msg.PaletteTap { kind: .Highlight, ix: 0u64 })
+    assert s.overlay == Overlay.ColorPicker && s.color_picker.kind == .Highlight
+    let hl_target = 0xABCDEFu32
+    let (hh, hs, hv) = rgb_to_hsv(hl_target)
+    fire(mut s, Msg.ColorPickerHue { hue: hh })
+    fire(mut s, Msg.ColorPickerSv { sat: hs, val: hv })
+    fire(mut s, Msg.ColorPickerConfirm)
+    assert palette_slot_color(s, .Highlight, 0u64) == hl_target
+    assert palette_slot_color(s, .Pen, 0u64) == PEN_PALETTE[0]
+    assert palette_slot_color(s, .Pen, 1u64) == target
+    assert s.hl_color == hl_target && s.hl_color_ix == 0u64
+    // Round-trip through library.json; old files without palette fields fall back to defaults.
+    let json = library_index_json(s.doc)
+    let idx = library_index_from_json(json) ?? return
+    assert idx.pen_palette[1u64] == target && idx.hl_palette[0u64] == hl_target
+    let d = Doc {}
+    apply_library_index(mut d, idx)
+    assert d.pen_palette[1u64] == target && d.hl_palette[0u64] == hl_target
+    assert d.fill_palette.len() == FILL_PALETTE.len()
+    let old = library_index_from_json("{\"format\":1,\"folders\":[],\"notebook_folders\":[]}") ?? return
+    let d2 = Doc {}
+    apply_library_index(mut d2, old)
+    assert d2.pen_palette.len() == PEN_PALETTE.len() && d2.pen_palette[0u64] == PEN_PALETTE[0]
+    assert d2.hl_palette.len() == HL_PALETTE.len()
+    // Colour conversions round-trip primaries and grayscale.
+    assert hsv_to_rgb(0.0, 1.0, 1.0) == 0xFF0000u32
+    assert hsv_to_rgb(120.0, 1.0, 1.0) == 0x00FF00u32
+    assert hsv_to_rgb(240.0, 1.0, 1.0) == 0x0000FFu32
+    assert hsv_to_rgb(0.0, 0.0, 0.0) == 0u32
+    assert hsv_to_rgb(0.0, 0.0, 1.0) == 0xFFFFFFu32
+    assert color_hex(0x12AB34u32) == "#12AB34"
+}
+
+test "selection recolor and refill apply to strokes, shapes and text with undo" {
+    let s = new_editor()
+    fire(mut s, Msg.PaletteTap { kind: .Fill, ix: 2u64 })
+    fire(mut s, Msg.SetTool(TOOL_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Shape, x: 100.0, y: 100.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 220.0, y: 180.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    fire(mut s, Msg.SetTool(TOOL_LINE))
+    fire(mut s, Msg.Press { mode: Gesture.Shape, x: 300.0, y: 100.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 380.0, y: 160.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    s.doc.notebooks[0].pages[0].texts.push(TextBox {
+        x: 420.0, y: 300.0, w: 120.0, text: "Note", size: 18.0, color: 0x23262D
+    })
+    s.content_rev += 1u64
+    // Select only the filled rectangle.
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 80.0, y: 80.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 240.0, y: 200.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 0u64
+    assert selection_has_fillable(s)
+    assert selection_stroke_color(s) == .Some(s.pen_color)
+    assert selection_fill_color(s) == .Some(FILL_PALETTE[2])
+    assert options_content_w(s) == 655.0
+    // Apply a different stroke color as one undoable edit.
+    let u0 = s.history.undo.len()
+    fire(mut s, Msg.SelectionPaletteTap { kind: .Pen, ix: 4u64 })
+    assert page_of(s).strokes[0].color == PEN_PALETTE[4]
+    assert s.history.undo.len() == u0 + 1u64
+    assert selection_stroke_color(s) == .Some(PEN_PALETTE[4])
+    // Tapping the already-applied color opens the picker; confirming replaces the slot and
+    // recolors the selection.
+    fire(mut s, Msg.SelectionPaletteTap { kind: .Pen, ix: 4u64 })
+    assert s.overlay == Overlay.ColorPicker && s.color_picker.kind == .Pen && s.color_picker.from_selection
+    let (h, sa, va) = rgb_to_hsv(0x336699u32)
+    fire(mut s, Msg.ColorPickerHue { hue: h })
+    fire(mut s, Msg.ColorPickerSv { sat: sa, val: va })
+    fire(mut s, Msg.ColorPickerConfirm)
+    assert s.overlay == Overlay.Closed
+    assert palette_slot_color(s, .Pen, 4u64) == 0x336699u32
+    assert page_of(s).strokes[0].color == 0x336699u32
+    // Undo reverts the object color (and clears selection); the palette edit persists.
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes[0].color == PEN_PALETTE[4]
+    assert palette_slot_color(s, .Pen, 4u64) == 0x336699u32
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 80.0, y: 80.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 240.0, y: 200.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert s.input.selection.len() == 1u64
+    // Refill: apply a fill slot, then edit that slot through the picker from the selection.
+    fire(mut s, Msg.SelectionPaletteTap { kind: .Fill, ix: 3u64 })
+    assert page_of(s).strokes[0].fill == FILL_PALETTE[3]
+    fire(mut s, Msg.SelectionPaletteTap { kind: .Fill, ix: 3u64 })
+    assert s.overlay == Overlay.ColorPicker && s.color_picker.kind == .Fill && s.color_picker.from_selection
+    let (fh, fs, fv) = rgb_to_hsv(0x88CC44u32)
+    fire(mut s, Msg.ColorPickerHue { hue: fh })
+    fire(mut s, Msg.ColorPickerSv { sat: fs, val: fv })
+    fire(mut s, Msg.ColorPickerConfirm)
+    assert palette_slot_color(s, .Fill, 3u64) == 0x88CC44u32
+    assert page_of(s).strokes[0].fill == 0x88CC44u32
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes[0].fill == FILL_PALETTE[3]
+    assert palette_slot_color(s, .Fill, 3u64) == 0x88CC44u32
+    // Remove fill with the no-fill swatch and undo.
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 80.0, y: 80.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 240.0, y: 200.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    fire(mut s, Msg.SelectionFillNone)
+    assert page_of(s).strokes[0].fill == FILL_NONE
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes[0].fill == FILL_PALETTE[3]
+    // Freehand ink is recolorable but exposes no fill palette.
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 280.0, y: 80.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 400.0, y: 180.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 1u64
+    assert !selection_has_fillable(s)
+    assert options_content_w(s) == 440.0
+    fire(mut s, Msg.SelectionPaletteTap { kind: .Pen, ix: 1u64 })
+    assert page_of(s).strokes[1].color == PEN_PALETTE[1]
+    let u_before_fill = s.history.undo.len()
+    fire(mut s, Msg.SelectionPaletteTap { kind: .Fill, ix: 2u64 })
+    assert page_of(s).strokes[1].fill == FILL_NONE && s.history.undo.len() == u_before_fill
+    // Text boxes recolor too and participate in shared-color detection.
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 400.0, y: 280.0, p: 0.55 })
+    fire(mut s, Msg.Move { x: 590.0, y: 360.0, p: 0.55 })
+    fire(mut s, Msg.Release)
+    assert s.input.text_selection.len() == 1u64
+    assert selection_stroke_color(s) == .Some(0x23262D)
+    fire(mut s, Msg.SelectionPaletteTap { kind: .Pen, ix: 3u64 })
+    assert page_of(s).texts[0].color == PEN_PALETTE[3]
+    fire(mut s, Msg.Undo)
+    assert page_of(s).texts[0].color == 0x23262D
 }

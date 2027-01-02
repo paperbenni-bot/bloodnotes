@@ -18,7 +18,7 @@ export default defineConfig({
     ['meta', { property: 'og:title', content: 'Bloodnotes — handwritten notes in plain files' }],
     ['meta', { property: 'og:description', content: description }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:image', content: 'https://paperbenni-bot.github.io/bloodnotes/screenshots/editor.png' }],
+    ['meta', { property: 'og:image', content: 'https://raw.githubusercontent.com/paperbenni-bot/assets/main/bloodnotes/editor.png' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }]
   ],
   themeConfig: {

@@ -27,6 +27,7 @@ pub enum ScrollArea {
     HomeSearch
     EditorSearch
     Toolbar
+    Options
 }
 
 pub fn scroll_reset(mut st: ScrollState, max: f32) {
@@ -262,12 +263,65 @@ pub fn home_search_scroll_max(s: State) -> f32 {
     std.num.max<f32>(0.0, content - view_h)
 }
 
+/// Horizontal offset/limit for the bottom pill identified by `area`.
+pub fn bar_scroll_offset(s: State, area: ScrollArea) -> f32 {
+    match area {
+        .Toolbar => toolbar_scroll_offset(s)
+        .Options => options_scroll_offset(s)
+        _ => 0.0
+    }
+}
+
+pub fn bar_scroll_max(s: State, area: ScrollArea) -> f32 {
+    match area {
+        .Toolbar => toolbar_scroll_max(s)
+        .Options => options_scroll_max(s)
+        _ => 0.0
+    }
+}
+
+pub fn bar_scroll_cancel(mut s: State, area: ScrollArea) {
+    match area {
+        .Toolbar => scroll_cancel(mut s.toolbar_scroll)
+        .Options => scroll_cancel(mut s.options_scroll)
+        _ => ()
+    }
+}
+
+pub fn bar_scroll_by(mut s: State, area: ScrollArea, dy: f32, t_ns: u64) {
+    if s.screen != Screen.Editor || s.chrome_hidden { return }
+    let max = bar_scroll_max(s, area)
+    match area {
+        .Toolbar => scroll_by(mut s.toolbar_scroll, dy, max, t_ns)
+        .Options => scroll_by(mut s.options_scroll, dy, max, t_ns)
+        _ => ()
+    }
+}
+
+pub fn bar_scroll_end(mut s: State, area: ScrollArea, t_ns: u64) -> bool {
+    let max = bar_scroll_max(s, area)
+    match area {
+        .Toolbar => scroll_end(mut s.toolbar_scroll, max, t_ns, s.view.reduce_motion)
+        .Options => scroll_end(mut s.options_scroll, max, t_ns, s.view.reduce_motion)
+        _ => false
+    }
+}
+
+pub fn bar_scroll_reset(mut s: State) {
+    scroll_reset(mut s.toolbar_scroll, 0.0)
+    scroll_reset(mut s.options_scroll, 0.0)
+    s.input.bar_drag_active = false
+    s.input.bar_drag_moved = false
+    s.input.bar_drag_start_offset = 0.0
+}
+
 // --- unified scroll operations across page manager / home search / editor search ---
 
 pub fn any_scroll_fling_active(s: State) -> bool {
     if s.screen == Screen.Editor && s.pages_open && s.page_mgr.scroll.fling_active { return true }
     if s.screen == Screen.Editor && s.search.open && s.search.editor_scroll.fling_active { return true }
-    if s.screen == Screen.Editor && !s.chrome_hidden && s.toolbar_scroll.fling_active { return true }
+    if s.screen == Screen.Editor && !s.chrome_hidden
+        && (s.toolbar_scroll.fling_active || s.options_scroll.fling_active) { return true }
     if s.screen == Screen.Home && std.text.trim(s.search_text).len() > 0u64
         && s.search.home_scroll.fling_active { return true }
     false
@@ -285,8 +339,9 @@ pub fn scroll_tick_all(mut s: State, now_ns: u64) -> bool {
         scroll_tick(mut s.search.home_scroll, now_ns, max)
     } else { false }
     let ts = if s.screen == Screen.Editor && !s.chrome_hidden {
-        let max = toolbar_scroll_max(s)
-        scroll_tick(mut s.toolbar_scroll, now_ns, max)
+        let t = scroll_tick(mut s.toolbar_scroll, now_ns, toolbar_scroll_max(s))
+        let o = scroll_tick(mut s.options_scroll, now_ns, options_scroll_max(s))
+        t || o
     } else { false }
     changed || es || hs || ts
 }
@@ -306,9 +361,10 @@ pub fn scroll_area_by(mut s: State, area: ScrollArea, dy: f32, t_ns: u64) {
             scroll_by(mut s.search.editor_scroll, dy, max, t_ns)
         }
         .Toolbar => {
-            if s.screen != Screen.Editor || s.chrome_hidden { return }
-            let max = toolbar_scroll_max(s)
-            scroll_by(mut s.toolbar_scroll, dy, max, t_ns)
+            bar_scroll_by(mut s, .Toolbar, dy, t_ns)
+        }
+        .Options => {
+            bar_scroll_by(mut s, .Options, dy, t_ns)
         }
     }
 }
@@ -365,6 +421,13 @@ pub fn schedule_scroll_tick(mut s: State, area: ScrollArea, mut cmds: ui.Cmds<Ms
             if s.screen == Screen.Editor && !s.chrome_hidden && s.toolbar_scroll.fling_active
                 && !s.toolbar_scroll.fling_tick_pending {
                 s.toolbar_scroll.fling_tick_pending = true
+                cmds.after(std.time.millis(8), Msg.ScrollTick { area })
+            }
+        }
+        .Options => {
+            if s.screen == Screen.Editor && !s.chrome_hidden && s.options_scroll.fling_active
+                && !s.options_scroll.fling_tick_pending {
+                s.options_scroll.fling_tick_pending = true
                 cmds.after(std.time.millis(8), Msg.ScrollTick { area })
             }
         }

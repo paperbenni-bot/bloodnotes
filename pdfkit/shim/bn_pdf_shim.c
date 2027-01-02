@@ -146,6 +146,14 @@ int32_t bn_pdf_path_line_to(uint64_t obj, float x, float y) {
     return r;
 }
 
+int32_t bn_pdf_path_close(uint64_t obj) {
+    if (obj == 0uLL) return 0;
+    pthread_mutex_lock(&g_pdf_mu);
+    int r = FPDFPath_Close((FPDF_PAGEOBJECT)(uintptr_t)obj);
+    pthread_mutex_unlock(&g_pdf_mu);
+    return r;
+}
+
 int32_t bn_pdf_set_draw_mode(uint64_t obj, int32_t fill_mode, int32_t stroke) {
     if (obj == 0uLL) return 0;
     pthread_mutex_lock(&g_pdf_mu);

@@ -25,15 +25,24 @@
    Folders and membership persist in `library.json` beside the notes; thumbnails are cached
    under `~/.cache/bloodnotes/thumbs` on Linux or app-private storage on Android. A notebook
    opens and is saved as `<slug>-<id>.bnote`.
-3. **Write, draw, add text and select.** Pen and highlighter have their own palettes and three
-   sizes. The shapes button shares the pen colour/size palette and offers **Line**, **Ellipse**,
-   **Rectangle** and **Triangle** tools with a live drag preview; shapes are saved as ordinary
-   pen strokes. The eraser options pill switches between **Whole** (strokes under the eraser
-   are tinted red as a preview and removed on release; Cancel discards) and **Partial** (the
-   eraser trims/splits strokes around its disc with a live preview while dragging).
+3. **Write, draw, add text and select.** Pen, highlighter and shape-fill palettes are editable
+   and saved in `library.json`; tap an unselected swatch to choose it, or tap the already-selected
+   swatch again to open the HSV color picker (saturation/value square, hue bar, old/new preview
+   and hex value) and replace that palette slot. Pen, highlighter and text have three sizes.
+   The shapes button offers **Line**, **Ellipse**, **Rectangle** and **Triangle** tools with a
+   live drag preview. Shape tools show two palettes: an **outline-only stroke palette** and a
+   filled **fill palette** with a **No fill** swatch; closed shapes (Ellipse, Rectangle,
+   Triangle) store and render both stroke and fill, while Line stays outline-only. The eraser
+   options pill switches between **Whole** (strokes under the eraser are tinted red as a
+   preview and removed on release; Cancel discards) and **Partial** (the eraser trims/splits
+   strokes around its disc with a live preview while dragging).
    The select button offers **Lasso** and **Rectangle** selection: loop or box around strokes
-   and text boxes (selected objects are tinted with a bounding box, three compact scale handles
-   per corner/axis and a rotate knob; text-only selections hide the rotate knob). Drag inside
+   and text boxes (selected objects are tinted with a bounding box, eight compact scale handles
+   — four corners and four side midpoints — and a rotate knob; text-only selections hide the
+   rotate knob). With a selection active the options pill shows an outline-only stroke palette
+   to recolor selected ink/text and, for selected closed shapes, the fill palette (including
+   No fill) to refill them; each change is one undo step, and tapping the currently applied
+   swatch opens the picker and applies the replacement to the selection. Drag inside
    to move; drag a corner to scale freely from the opposite corner (it snaps to the original
    aspect ratio when dragged near the diagonal); drag a side midpoint to scale only that axis;
    tap **Aspect** in the options pill to lock the aspect ratio for uniform scaling from the
@@ -96,8 +105,9 @@
    by default and can be switched to draw/erase with the active tool (so phones without a
    stylus can draw with a finger); the stylus draws by default and its toggle appears only
    after a stylus or eraser tip is actually detected, then independently switches it between
-   drawing and scrolling. On narrow screens the toolbar scrolls horizontally by dragging it or
-   using the mouse wheel, so every button stays reachable without shrinking hit targets. Press
+   drawing and scrolling. On narrow screens both the toolbar and the options pill scroll
+   horizontally by dragging or using the mouse wheel, so every button and palette swatch stays
+   reachable without shrinking hit targets. Press
    and hold either toggle (or any tool) to see a tooltip anchored directly above (or below) the
    button — the same reusable hold tooltip works on every toolbar tool, toggle, subtool, mode
    chip, Delete and top-bar action. Fingers scroll by default while a stylus draws, and two
@@ -153,10 +163,14 @@
   landscape/Letter PDFs aren't stretched), `pages` count, `layout` (0 single, 1 vertical,
   2 horizontal, 255 automatic), `pdf` name, `pdf_pages`, `pdf_embedded`, timestamps.
 - `pages/00000.ink`, `pages/00001.ink`, … — one DEFLATE-compressed JSON page payload per page
-  (`strokes` → `points`: `x`, `y` page points, `p` pressure 0–1; shape strokes are stored as
-  pen strokes; `tool` 0 pen / 1 highlighter; `color` 0xRRGGBB; `size` points; plus `texts` →
+  (`strokes` → `points`: `x`, `y` page points, `p` pressure 0–1; `tool` 0 pen / 1 highlighter;
+  `color` 0xRRGGBB; `size` points; optional `fill` 0xRRGGBB or `FILL_NONE` and `shape`
+  0 freehand / 1 line / 2 ellipse / 3 rectangle / 4 triangle for shape strokes; plus `texts` →
   `{x, y, w, text, size, color, rot}` editable text boxes, `template` and `title`; older page JSON
-  without `texts` decodes to an empty list). Opening a notebook reads only `notebook.json`; a page is
+  without `texts`/shape fields decodes to defaults and an empty text list). `library.json` stores
+  folder metadata, notebook-to-folder assignments and the editable `pen_palette`, `hl_palette`
+  and `fill_palette` color arrays (missing palettes fall back to built-in defaults). Opening a
+  notebook reads only `notebook.json`; a page is
   inflated only when shown; saving rewrites metadata + loaded pages and leaves untouched
   entries' compressed bytes as they were. A 500-page PDF book therefore opens instantly and
   carries only a small metadata blob plus whatever ink pages exist.
@@ -172,7 +186,9 @@ notebooks.
 - **Vector source of truth.** Each stroke stores its samples `(x, y, pressure)`. Rendering fits a
   centripetal Catmull-Rom centreline (clamped neighbour knots), adaptively flattens it, offsets
   by a pressure-driven radius and closes it with round caps and an anti-aliasing fringe — one
-  filled polygon per stroke instead of per-segment capsules.
+  filled polygon per stroke instead of per-segment capsules. Closed shapes with a fill emit a
+  convex fill triangle fan before their outline ribbon (and PDF export writes a matching filled
+  path object before the stroke paths).
 - **Wet ink is separate.** The active stroke is drawn as GPU triangles. Once a wet stroke grows
   past 12 samples, its finalized head is memoized at 8-sample checkpoints and only the short
   tail (with an optional temporary predicted extension, never saved) is rebuilt per frame.
@@ -217,7 +233,7 @@ notebooks.
   Android, with a warning linking upstream
   [#14968](https://github.com/anomalyco/blood/issues/14968) because native Wayland has no
   touch/tablet/pinch yet). Wheel scrolling, Ctrl/Cmd+wheel smooth zoom, keyboard tool shortcuts
-  (P/H/E/T/S/V/G, L/O/R/Y, Q/W, Shift+E), hover shortcut tooltips, Ctrl/Cmd+Z /
+  (P/H/E/T/S/V/G, Shift+G for stylus mode, L/O/R/Y, Q/W, Shift+E), hover shortcut tooltips, Ctrl/Cmd+Z /
   Ctrl/Cmd+Shift+Z, Esc and Delete/Backspace cover desktop navigation.
 - **Shared Android/Linux host flows.** `hostkit/runtime.blood` implements archive/page byte
   loading via host callbacks, folder load/save, PDF open/export, search indexing, home/page
@@ -268,7 +284,8 @@ alias `hand`), `stylus` (toggle stylus draw/scroll), `stylus-seen` (simulate sty
 `finger-hold` / `stylus-hold` (show the anchored toggle tooltips), `text-edit <nx> <ny> <content...>` (edit
 inline), `select-rect <nx0> <ny0> <nx1> <ny1>`, `selection-move <dx> <dy>`,
 `selection-move-preview <dx> <dy>`, `selection-scale <k>`, `selection-rotate <deg>`,
-`selection-cancel`, `scroll <pages|home-search|editor-search|toolbar> <dy>`, `folder-inside <name>`,
+`selection-cancel`, `fill-color <i>`, `palette <pen|hl|fill> <i> <RRGGBB>`,
+`picker [pen|hl|fill]`, `scroll <pages|home-search|editor-search|toolbar|options> <dy>`, `folder-inside <name>`,
 `folder-move <from> <to|root>`, `folder-open <name>`, `folder-root`. `--save` persists the
 changed notebook, `--export-pdf` writes the annotated PDF into the folder, `--import-pdf FILE`
 copies a PDF into the folder, `--embed-pdf` embeds it in the note, and `--dump` prints the

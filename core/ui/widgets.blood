@@ -44,43 +44,47 @@ fn attach_hold_tip(mut v: ui.View<Msg>, tip: u8, move action: Msg) {
     })
 }
 
-/// Press/drag handler for controls inside the horizontally scrollable bottom toolbar.
+/// Press/drag handler for controls inside either horizontally scrollable bottom pill.
 /// Starting a drag shows the hold tooltip; horizontal movement past the slop turns the
-/// gesture into toolbar scrolling (clearing the tip), while a stationary tap dispatches the
-/// control's normal action. `dragged_now` is refreshed on every draw so the release never
-/// mistakes a scroll-drag that returned to its start for a tap.
-fn attach_toolbar_action(mut v: ui.View<Msg>, tip: u8, move action: Msg, dragged_now: bool) {
+/// gesture into pill scrolling (clearing the tip), while a stationary tap dispatches the
+/// control's normal action. `dragged_now` keeps a scrolled drag from becoming a tap.
+fn attach_bar_action(mut v: ui.View<Msg>, area: ScrollArea, tip: u8, move action: Msg, dragged_now: bool) {
     v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
         match ev.kind {
-            .Start => .Some(Msg.ToolbarDragStart {
-                tip, x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h
+            .Start => .Some(Msg.BarDragStart {
+                area, tip, x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h
             })
-            .Move => .Some(Msg.ToolbarDrag { dx: ev.dx, dy: ev.dy })
+            .Move => .Some(Msg.BarDrag { dx: ev.dx, dy: ev.dy })
             .End => {
                 if dragged_now || std.f32.abs(ev.dx) > 12.0 || std.f32.abs(ev.dy) > 12.0 {
-                    .Some(Msg.ToolbarDragEnd)
+                    .Some(Msg.BarDragEnd)
                 } else {
                     .Some(action.clone())
                 }
             }
-            .Cancel => .Some(Msg.ToolbarDragCancel)
+            .Cancel => .Some(Msg.BarDragCancel)
         }
     })
 }
 
-/// Drag handler for the toolbar viewport background (gaps and disabled clips) so a drag that
-/// starts outside an enabled button still scrolls the row.
-fn attach_toolbar_scroll_drag(mut v: ui.View<Msg>) {
+/// Drag handler for a bottom pill viewport background (gaps and disabled clips) so a drag
+/// that starts outside an enabled control still scrolls the row.
+fn attach_bar_scroll_drag(mut v: ui.View<Msg>, area: ScrollArea) {
     v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
         match ev.kind {
-            .Start => .Some(Msg.ToolbarDragStart {
-                tip: TIP_NONE, x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h
+            .Start => .Some(Msg.BarDragStart {
+                area, tip: TIP_NONE, x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h
             })
-            .Move => .Some(Msg.ToolbarDrag { dx: ev.dx, dy: ev.dy })
-            .End => .Some(Msg.ToolbarDragEnd)
-            .Cancel => .Some(Msg.ToolbarDragCancel)
+            .Move => .Some(Msg.BarDrag { dx: ev.dx, dy: ev.dy })
+            .End => .Some(Msg.BarDragEnd)
+            .Cancel => .Some(Msg.BarDragCancel)
         }
     })
+}
+
+/// Options-pill button wrapper using the same tap/hold/scroll drag semantics.
+fn attach_options_action(mut v: ui.View<Msg>, s: State, tip: u8, move action: Msg) {
+    attach_bar_action(mut v, .Options, tip, move action, s.input.bar_drag_moved)
 }
 
 fn icon_circle(mut v: ui.View<Msg>, s: State, key: str, icon: u64, accent: bool, tip: u8, move msg: Msg) {
@@ -132,7 +136,7 @@ priv fn tool_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, state: B
     let drag_tip = if state == .Disabled { TIP_NONE } else { tip }
     v.row(key, ui.Box { w: .Fixed(36.0), h: .Fixed(36.0), style: st, align: .Center, justify: .Center }) { mut v =>
         v.on_click(msg.clone())
-        attach_toolbar_action(mut v, drag_tip, move msg, s.input.toolbar_drag_moved)
+        attach_bar_action(mut v, .Toolbar, drag_tip, move msg, s.input.bar_drag_moved)
         v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(icon, active))
     }
 }
