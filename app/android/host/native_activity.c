@@ -1409,6 +1409,20 @@ BLOOD_ANDROID_EXPORT uint64_t blood_android_ime_show(
     return ok ? 1uLL : 0uLL;
 }
 
+BLOOD_ANDROID_EXPORT uint64_t blood_android_ime_show_editor(
+    uint64_t handle, const uint8_t *text, uint64_t len) {
+    BloodAndroidHost *host = blood_android_borrow_lookup_pinned(handle);
+    if (host == NULL) return 0uLL;
+    pthread_mutex_lock(&g_ime_mu);
+    g_ime_token = host->frame_token;
+    pthread_mutex_unlock(&g_ime_mu);
+    bool ok = blood_android_ime_call(
+        host->activity, "showMultiline", "(Landroid/content/Context;[B)V", text, (size_t)len, true);
+    host->ime_bridge_active = ok;
+    (void)blood_android_unpin(host);
+    return ok ? 1uLL : 0uLL;
+}
+
 // Re-open the keyboard for the still-focused hidden EditText without reseeding or
 // restarting its input session.
 BLOOD_ANDROID_EXPORT uint64_t blood_android_ime_resume(uint64_t handle) {

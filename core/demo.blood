@@ -172,6 +172,7 @@ pub fn seed_demo_doc(mut s: State) -> u64 {
 
 /// Reset document/editor state while keeping host capabilities (icons, safe areas, updater).
 pub fn reset_doc_state(mut s: State) {
+    clear_text_edit(mut s)
     s.doc = Doc {}
     s.screen = Screen.Home
     s.open_id = 0u64

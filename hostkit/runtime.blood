@@ -129,7 +129,10 @@ pub fn prepare_pdf_view_bytes(mut s: bn.State, host: u64, load: |str| -> Vec<u8>
 }
 
 /// Builds the annotated PDF bytes and suggested filename for the open notebook.
-pub fn export_pdf_payload(mut s: bn.State, load: |str| -> Vec<u8>) -> Option<(Vec<u8>, str)> needs { bnpdf.Pdfium } {
+pub fn export_pdf_payload(
+    mut s: bn.State, load: |str| -> Vec<u8>,
+    layout: |bn.TextBox| -> bn.TextLayout,
+) -> Option<(Vec<u8>, str)> needs { bnpdf.Pdfium } {
     let .Some((ni, _)) = s.page_slot() else { return .None }
     let nb = s.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return .None }
@@ -143,7 +146,7 @@ pub fn export_pdf_payload(mut s: bn.State, load: |str| -> Vec<u8>) -> Option<(Ve
         let _ = ensure_archive_bytes(mut s, nbid, file, load)
         let _ = bn.inflate_all_pages(mut s)
     }
-    let .Some(out_bytes) = export_pdf(s, data.view_of()) else { return .None }
+    let .Some(out_bytes) = export_pdf(s, data.view_of(), layout) else { return .None }
     .Some((move out_bytes, name))
 }
 
@@ -270,7 +273,7 @@ pub fn load_one_home_thumb_shared(
         }
         let pdf = pdf_bytes_for_notebook(nb, load)
         if pdf.len() > 0u64 {
-            if build_pdf_thumb(pdf.view_of(), nb.pages[0].pdf_ix, nb, pdf_page, dims) is .Some(rgba) {
+            if build_pdf_thumb(pdf.view_of(), nb.pages[0].pdf_ix, nb, pdf_page, dims, host, s.host.text_path_breaks) is .Some(rgba) {
                 if cache_enabled {
                     let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
                     let _ = write_cache(cache_name, enc)
@@ -289,18 +292,18 @@ pub fn load_one_home_thumb_shared(
             if bn.page_from_archive(arch.view_of(), 0u64) is .Some(p) {
                 let pg = p
                 pg.pdf_ix = loaded_page.pdf_ix
-                let rgba = build_paper_thumb(nb, pg, dims)
+                let rgba = build_paper_thumb(nb, pg, dims, host, s.host.text_path_breaks)
                 let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
                 let _ = write_cache(cache_name, enc)
                 put_library_thumb(mut s, host, nbid, nb.updated_ns, dims.w, dims.h, rgba)
                 return true
             }
         }
-        let rgba = build_paper_thumb(nb, loaded_page, dims)
+        let rgba = build_paper_thumb(nb, loaded_page, dims, host, s.host.text_path_breaks)
         put_library_thumb(mut s, host, nbid, nb.updated_ns, dims.w, dims.h, rgba)
         return true
     }
-    let rgba = build_paper_thumb(nb, loaded_page, dims)
+    let rgba = build_paper_thumb(nb, loaded_page, dims, host, s.host.text_path_breaks)
     if cache_enabled {
         let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
         let _ = write_cache(cache_name, enc)
@@ -354,7 +357,7 @@ pub fn poll_page_thumb_reqs_shared(
         if page.title.len() > 0u64 { bn.update_lazy_page_title(mut s, nb.id, r.page_ix, page.title) }
         let title = if page.title.len() > 0u64 { page.title.clone() } else { nb.pages[r.page_ix].title.clone() }
         let dims = bn.ThumbDims { w: r.w, h: r.h }
-        let rgba = overlay_worker_thumb(base.view_of(), nb, page, dims)
+        let rgba = overlay_worker_thumb(base.view_of(), nb, page, dims, host, s.host.text_path_breaks)
         if cache_enabled {
             let enc = bn.page_thumb_cache_encode(nb.updated_ns, r.page_ix, title, r.w, r.h, rgba.view_of())
             let _ = write_cache(bn.page_cache_name(nb.id, r.page_ix), enc)
@@ -413,7 +416,7 @@ pub fn load_one_page_thumb_shared(
     }
     if page.title.len() > 0u64 { bn.update_lazy_page_title(mut s, nb.id, pi, page.title) }
     let title = if page.title.len() > 0u64 { page.title.clone() } else { ph.title.clone() }
-    let rgba = build_paper_thumb(nb, page, dims)
+    let rgba = build_paper_thumb(nb, page, dims, host, s.host.text_path_breaks)
     if cache_enabled {
         let enc = bn.page_thumb_cache_encode(nb.updated_ns, pi, title, dims.w, dims.h, rgba.view_of())
         let _ = write_cache(cname, enc)

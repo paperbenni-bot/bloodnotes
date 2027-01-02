@@ -118,7 +118,6 @@ pub enum Overlay {
     MoveFolder
 }
 
-@derive(Show)
 pub enum Msg {
     NewNotebook
     CreateNotebook(u8)
@@ -173,6 +172,8 @@ pub enum Msg {
     PressAt { page: u64, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64 = 0u64 }
     // --- library / home / folders -------------------------------------------
     SetSearchText(str)
+    /// A revision-stamped edit/caret change from the active page `View.editor`.
+    TextEdited(ui.EditorChange)
     OpenFolder(u64)
     LeaveFolder
     SetTextDraft(str)
@@ -562,6 +563,8 @@ pub struct HostState {
     pub open_url_value: str = ""
     /// True on the Linux desktop host; gates the Wayland backend switch (Android leaves it false).
     pub linux_desktop: bool = false
+    /// Match pkg/ui Android's path/link soft-break wrapping mode for measured text layout.
+    pub text_path_breaks: bool = false
     /// Persisted Linux preference: false = X11/XWayland (default), true = native Wayland.
     pub native_wayland: bool = false
     /// Value used when this process opened its window (to show "restart to apply").
@@ -642,7 +645,13 @@ pub struct TextEditState {
     pub size: f32 = 18.0
     pub color: u32 = 0x23262D
     pub rot: f32 = 0.0
+    /// Cached committed text mirrored from `doc` for agent/IME/tests.
     pub draft: str = ""
+    /// Real pkg/ui multiline editor document + mounted pane for the active box.
+    pub doc: Option<ui.SharedDocument> = .None
+    pub owner: Option<ui.authority.Owner> = .None
+    /// Monotonic per-session document id counter (never reused across doc lifetimes).
+    pub doc_seq: u64 = 0u64
 }
 
 /// Complete application state, grouped by domain so call sites read as sentences
@@ -709,6 +718,8 @@ pub struct State {
     pub page_thumbs: PageThumbState = PageThumbState {}
     pub page_mgr: PageManagerState = PageManagerState {}
     pub text: TextEditState = TextEditState {}
+    /// Host-measured wrapped text layouts (keyed by text/size/width/path_breaks).
+    pub text_layouts: TextLayoutCache = TextLayoutCache {}
     pub search: SearchState = SearchState {}
     pub host: HostState = HostState {}
     pub update: UpdateState = UpdateState {}
@@ -811,6 +822,7 @@ pub fn reset_view(mut s: State) {
 /// Resets navigation, persistence flags and runtime caches after the host replaced `doc`
 /// with a freshly scanned library (folder load / refresh).
 pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
+    clear_text_edit(mut s)
     s.doc = move doc
     s.open_id = 0u64
     s.page_ix = 0u64

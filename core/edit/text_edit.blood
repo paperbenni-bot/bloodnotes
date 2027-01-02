@@ -1,14 +1,102 @@
-/// Text tool state transitions: open edit/new boxes, commit/cancel/delete with page undo,
-/// and keep the Android IME bridge's live draft in sync.
+/// Text tool state transitions: open edit/new boxes backed by pkg/ui `SharedDocument`,
+/// commit/cancel/delete with page undo, and keep drafts/selection in sync with host IMEs.
 namespace bn
+
+fn sync_text_document(mut s: State, text: str) {
+    s.text.doc_seq += 1u64
+    let seq = s.text.doc_seq
+    s.text.doc = .None
+    s.text.owner = .None
+    let limit = ui.doc.HistoryLimit { edits: 64u64, bytes: 1_048_576u64 }
+    let .Some(doc) = ui.SharedDocument.new(ui.key("bn-text-doc-${seq}"), text.clone(), limit, 1u64) else {
+        return
+    }
+    let .Some(owner) = doc.mount(ui.key("bn-text-pane-${seq}"), 1u64) else {
+        return
+    }
+    s.text.doc = .Some(move doc)
+    s.text.owner = .Some(owner)
+}
+
+fn text_byte_at_utf16(bytes: [u8], units: i32) -> u64 {
+    if units <= 0i32 { return 0u64 }
+    let left = units
+    let p = 0u64
+    let end = bytes.len()
+    while p < end && left > 0i32 {
+        let (cp, step) = ui.utf8_scalar(bytes, p, end)
+        if step == 0u64 { break }
+        let cost: i32 = if cp >= 0x10000u32 { 2i32 } else { 1i32 }
+        if left < cost { break }
+        left -= cost
+        p += step
+    }
+    p
+}
+
+/// Converts Android/IME UTF-16 code-unit offsets into UTF-8 byte offsets.
+pub fn text_selection_utf16(text: str, anchor_u16: i32, caret_u16: i32) -> ui.doc.Selection {
+    let buf = std.bytes.of_str(text)
+    let bytes = buf.view_of()
+    ui.doc.Selection {
+        anchor: text_byte_at_utf16(bytes, anchor_u16)
+        caret: text_byte_at_utf16(bytes, caret_u16)
+    }
+}
+
+pub fn position_text_pane(mut s: State, selection: ui.doc.Selection) {
+    let .Some(doc0) = std.Option.take(mut s.text.doc) else { return }
+    let doc = doc0
+    let .Some(owner) = s.text.owner else {
+        s.text.doc = .Some(move doc)
+        return
+    }
+    let rev = ui.SharedDocument.rev(doc)
+    let scroll = if doc.session(owner) is .Some(sess) { sess.scroll_y } else { 0.0 }
+    let _ = doc.position(owner, rev, selection, scroll)
+    s.text.doc = .Some(move doc)
+}
+
+fn text_selection_to_end(mut s: State) {
+    let .Some(doc) = s.text.doc else { return }
+    let n = ui.SharedDocument.len(doc)
+    position_text_pane(mut s, ui.doc.Selection { anchor: n, caret: n })
+}
 
 pub fn set_text_draft(mut s: State, text: str) {
     if !s.text.active { return }
     s.text.draft = text.clone()
+    sync_text_document(mut s, text)
+    text_selection_to_end(mut s)
     s.content_rev += 1u64
 }
 
-fn clear_text_edit(mut s: State) {
+/// Applies a full-text IME snapshot plus UTF-16 selection (fallback when no Scene edit target
+/// is available). Preserves the active editor node while rebuilding the backing document.
+pub fn set_text_draft_selection(mut s: State, text: str, anchor_u16: i32, caret_u16: i32) {
+    if !s.text.active { return }
+    s.text.draft = text.clone()
+    sync_text_document(mut s, text)
+    let sel = text_selection_utf16(text, anchor_u16, caret_u16)
+    position_text_pane(mut s, sel)
+    s.content_rev += 1u64
+}
+
+/// Applies a revision-stamped `EditorChange` emitted by the real `View.editor`.
+pub fn apply_text_editor_change(mut s: State, change: ui.EditorChange) {
+    if !s.text.active { return }
+    let .Some(doc0) = std.Option.take(mut s.text.doc) else { return }
+    let doc = doc0
+    let delta = doc.apply_change(change)
+    if delta is .Some(_) {
+        let text = ui.SharedDocument.text(doc).to_owned()
+        s.text.draft = text
+        s.content_rev += 1u64
+    }
+    s.text.doc = .Some(move doc)
+}
+
+pub fn clear_text_edit(mut s: State) {
     s.text.active = false
     s.text.is_new = true
     s.text.index = 0u64
@@ -19,6 +107,8 @@ fn clear_text_edit(mut s: State) {
     s.text.color = 0x23262D
     s.text.rot = 0.0
     s.text.draft = ""
+    s.text.doc = .None
+    s.text.owner = .None
 }
 
 /// Commits the draft box into the page (if it has text) and pushes one undo snapshot.
@@ -53,7 +143,7 @@ pub fn finish_text_edit(mut s: State, save: bool) {
             }
         } else if s.text.is_new && draft.len() > 0u64 {
             let (pw, ph) = s.page_size()
-            let tb = clamp_text_box(TextBox {
+            let tb = clamp_text_box_in(s, TextBox {
                 x: s.text.x, y: s.text.y, w: s.text.w, text: draft.clone(), size: s.text.size, color: s.text.color, rot: s.text.rot
             }, pw, ph)
             snapshot_page(mut s)
@@ -86,13 +176,13 @@ pub fn delete_text_edit(mut s: State) {
 }
 
 /// Handles a text-tool tap at page point `(x, y)`: opens an existing box for editing or starts
-/// a new box at the tapped position. Returns true so the caller can focus the text field.
+/// a new box at the tapped position. Returns true so the caller can focus the text editor.
 pub fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
     if s.text.active { finish_text_edit(mut s, true) }
     let .Some((ni, pi)) = s.page_slot() else { return false }
     let page = s.doc.notebooks[ni].pages[pi]
     let (pw, ph) = s.page_size()
-    if text_box_hit(page, x, y) is .Some(ix) {
+    if text_box_hit_in(s, page, x, y) is .Some(ix) {
         let tb = page.texts[ix]
         s.text.active = true
         s.text.is_new = false
@@ -104,10 +194,12 @@ pub fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
         s.text.color = tb.color
         s.text.rot = tb.rot
         s.text.draft = tb.text.clone()
+        sync_text_document(mut s, s.text.draft.clone())
+        text_selection_to_end(mut s)
         return true
     }
     let w = std.num.min<f32>(TEXT_BOX_DEFAULT_W, std.num.max<f32>(TEXT_BOX_MIN_W, pw - 24.0))
-    let probe = clamp_text_box(TextBox {
+    let probe = clamp_text_box_in(s, TextBox {
         x, y, w, text: "", size: text_size_for_ix(s.size_ix), color: s.pen_color
     }, pw, ph)
     s.text.active = true
@@ -120,7 +212,8 @@ pub fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
     s.text.color = s.pen_color
     s.text.rot = 0.0
     s.text.draft = ""
-    true
+    sync_text_document(mut s, "")
+    return true
 }
 
 /// Agent script helper: set the text tool, place a committed text box at normalized page
@@ -131,7 +224,7 @@ pub fn agent_text(mut s: State, nx: f32, ny: f32, text: str) {
     clear_selection(mut s)
     let (pw, ph) = s.page_size()
     let _ = open_text_at(mut s, nx * pw, ny * ph)
-    s.text.draft = text.clone()
+    set_text_draft(mut s, text)
     finish_text_edit(mut s, true)
     s.content_rev += 1u64
 }
@@ -144,6 +237,6 @@ pub fn agent_text_edit(mut s: State, nx: f32, ny: f32, text: str) {
     clear_selection(mut s)
     let (pw, ph) = s.page_size()
     let _ = open_text_at(mut s, nx * pw, ny * ph)
-    s.text.draft = text.clone()
+    set_text_draft(mut s, text)
     s.content_rev += 1u64
 }

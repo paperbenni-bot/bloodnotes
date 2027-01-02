@@ -1,8 +1,9 @@
 /// Linux auto-updater: checks the latest GitHub release in the background, downloads
-/// the self-contained `bloodnotes-linux-x86_64` launcher next to the cache directory, and
-/// replaces the outer launcher when the Install button is pressed (falling back to the
-/// executable path for direct/dev builds). `BLOODNOTES_UPDATE_API` can point at a mirror
-/// (or a local test server) instead of the GitHub API.
+/// the matching Linux asset (a self-contained launcher or `.AppImage`) next to the cache
+/// directory, and replaces the running release file when the Install button is pressed
+/// (AppImage file, outer launcher, or the executable path for direct/dev builds).
+/// `BLOODNOTES_UPDATE_API` can point at a mirror (or a local test server) instead of the
+/// GitHub API.
 namespace bnupd
 
 pub const API_URL: str = "https://api.github.com/repos/paperbenni-bot/bloodnotes/releases/latest"
@@ -21,6 +22,12 @@ struct ReleaseAsset {
 struct Release {
     tag_name: str = ""
     assets: Vec<ReleaseAsset> = []
+}
+
+@derive(Copy, Eq, Show)
+enum UpdateAsset {
+    Executable
+    AppImage
 }
 
 pub fn cache_dir() -> str needs { std.sys.Env } {
@@ -99,18 +106,30 @@ fn fetch_release(api: str) -> Option<Release> needs { http.Client } {
     .Some(release)
 }
 
-/// Versioned release asset: `bloodnotes-<version>-linux-x86_64` (not the `.tar.gz` bundle,
-/// not the legacy unversioned alias).
-fn asset_url(release: Release) -> str {
+/// True when the AppImage runtime launched us and exported the original `.AppImage` path.
+pub fn running_appimage() -> bool needs { std.sys.Env } {
+    let raw = std.os.env_bytes("APPIMAGE") ?? std.bytes.Bytes.new()
+    let path = raw.into_str_lossy()
+    path.len() > 0u64
+}
+
+/// Versioned release asset. AppImage builds update to `bloodnotes-<version>-linux-x86_64.AppImage`;
+/// other Linux builds use `bloodnotes-<version>-linux-x86_64` (not the `.tar.gz` bundle, not
+/// the legacy unversioned alias).
+fn asset_url(release: Release, asset: UpdateAsset) -> str {
     let tag = release.tag_name
     let version = if tag.starts_with("v") { tag[1u64..tag.len].clone() } else { tag.clone() }
-    let exact = "bloodnotes-${version}-linux-x86_64"
+    let suffix = match asset {
+        .AppImage => "-linux-x86_64.AppImage"
+        .Executable => "-linux-x86_64"
+    }
+    let exact = "bloodnotes-${version}${suffix}"
     for i in 0..release.assets.len() {
         if release.assets[i].name == exact { return "${release.assets[i].browser_download_url}" }
     }
     for i in 0..release.assets.len() {
         let name = release.assets[i].name
-        if name.starts_with("bloodnotes-") && name.ends_with("-linux-x86_64") {
+        if name.starts_with("bloodnotes-") && name.ends_with(suffix) {
             return "${release.assets[i].browser_download_url}"
         }
     }
@@ -119,7 +138,7 @@ fn asset_url(release: Release) -> str {
 
 /// Check the latest release and download its Linux asset. Automatic checks are silent
 /// when nothing is newer or the network fails; manual checks report those outcomes.
-fn check_and_download(dir: str, api: str, manual: bool) needs { http.Client, std.sys.Fs } {
+fn check_and_download(dir: str, api: str, manual: bool, asset: UpdateAsset) needs { http.Client, std.sys.Fs } {
     let .Some(rel) = fetch_release(api) else {
         if manual { write_status(dir, bn.UpdateStage.Failed, "") }
         return
@@ -130,7 +149,7 @@ fn check_and_download(dir: str, api: str, manual: bool) needs { http.Client, std
         return
     }
     write_status(dir, bn.UpdateStage.Downloading, tag)
-    let url = asset_url(rel)
+    let url = asset_url(rel, asset)
     if url.len() == 0u64 {
         write_status(dir, bn.UpdateStage.Failed, tag)
         return
@@ -167,13 +186,14 @@ fn worker_sleep() -> bool needs { std.tasks.Tasks } {
 
 /// Long-lived background updater: one automatic check at startup, then a manual check
 /// whenever the UI writes a request file. Sleeps between checks so shutdown is quick.
-pub fn worker(dir: str, api: str) needs { http.Client, std.sys.Fs, std.tasks.Tasks } {
-    check_and_download(dir, api, false)
+pub fn worker(dir: str, api: str, appimage: bool) needs { http.Client, std.sys.Fs, std.tasks.Tasks } {
+    let asset = if appimage { UpdateAsset.AppImage } else { UpdateAsset.Executable }
+    check_and_download(dir, api, false, asset)
     loop {
         if !worker_sleep() { return }
         if read_request(dir) != 0u64 {
             write_request(dir, 0u64)
-            check_and_download(dir, api, true)
+            check_and_download(dir, api, true, asset)
         }
     }
 }
@@ -210,10 +230,15 @@ pub fn poll(mut s: bn.State) needs { std.sys.Env, std.sys.Fs } {
     s.update.tag = tag
 }
 
-/// The file the updater should replace and restart. Packed Linux builds are launched by an
-/// outer self-extracting launcher that exports `BLOODNOTES_LAUNCHER`; replacing the extracted
-/// inner binary would revert on the next launch, so target the outer launcher when present.
+/// The file the updater should replace and restart. AppImage runtimes export `APPIMAGE`
+/// with the original `.AppImage` path outside the read-only mount, so replace that file.
+/// Packed Linux builds are launched by an outer self-extracting launcher that exports
+/// `BLOODNOTES_LAUNCHER`; replacing the extracted inner binary would revert on the next
+/// launch, so target the outer launcher when present.
 pub fn launcher_path() -> Option<str> needs { std.os.Libc, std.sys.Env } {
+    let appimage = std.os.env_bytes("APPIMAGE") ?? std.bytes.Bytes.new()
+    let appimage_path = appimage.into_str_lossy()
+    if appimage_path.len() > 0u64 { return .Some(appimage_path) }
     let raw = std.os.env_bytes("BLOODNOTES_LAUNCHER") ?? std.bytes.Bytes.new()
     let custom = raw.into_str_lossy()
     if custom.len() > 0u64 { return .Some(custom) }

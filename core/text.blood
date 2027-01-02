@@ -1,15 +1,48 @@
-/// Editable page text: approximate wrapping shared by editing, hit-testing, low-res previews
-/// and PDF export, plus the pure-Blood monochrome rasterizer used for thumbnails/previews.
+/// Editable page text: shared measured line layout (matching pkg/ui's real font wrapping) for
+/// editing, hit-testing, previews and PDF export, plus the pure-Blood monochrome rasterizer
+/// used for thumbnails/previews.
 namespace bn
 
-/// Approximate average character advance as a fraction of the font size. The editor uses real
-/// font metrics; this estimate drives wrapping for previews, hit boxes and PDF text lines.
+/// Legacy fallback metrics (match pkg/ui's headless `HostText` deterministic fallback).
 pub const TEXT_ADVANCE: f32 = 0.60
-/// Line height as a fraction of the font size.
 pub const TEXT_LINE_H: f32 = 1.32
 pub const TEXT_BOX_DEFAULT_W: f32 = 260.0
 pub const TEXT_BOX_MIN_W: f32 = 80.0
 pub const TEXT_SIZE_CHOICES: [f32; 3] = [14.0, 18.0, 24.0]
+
+/// One wrapped visual line: byte span in the source text plus measured width in page points.
+@derive(Copy)
+pub struct TextLine {
+    pub lo: u64 = 0u64
+    pub hi: u64 = 0u64
+    pub width: f32 = 0.0
+}
+
+/// Measured multiline layout for a text box at a given font size and wrap width.
+pub struct TextLayout {
+    pub lines: Vec<TextLine> = []
+    pub line_h: f32 = 0.0
+    /// Baseline offset from the top of the first line.
+    pub base: f32 = 0.0
+    pub height: f32 = 0.0
+}
+
+pub struct TextLayoutEntry {
+    pub text: str = ""
+    pub size: f32 = 0.0
+    pub w: f32 = 0.0
+    pub path_breaks: bool = false
+    pub layout: TextLayout = TextLayout {}
+}
+
+pub struct TextLayoutCache {
+    pub entries: Vec<TextLayoutEntry> = []
+}
+
+const TEXT_LAYOUT_CACHE_MAX: u64 = 256u64
+const TEXT_MAX_PROBE_BYTES: u64 = 4096u64
+const TEXT_MIN_CHUNK_EST_BYTES: f32 = 32.0
+const TEXT_MAX_CHUNK_EST_BYTES: f32 = 2048.0
 
 pub fn text_size_ix(size: f32) -> u64 {
     let best = 0u64
@@ -53,80 +86,452 @@ pub fn text_char_count(s: str) -> u64 {
     n
 }
 
-fn text_max_chars(size: f32, w: f32) -> u64 {
-    let sz = if size > 1.0 { size } else { 1.0 }
-    let width = if w > 1.0 { w } else { 1.0 }
-    let n = (width / (sz * TEXT_ADVANCE)).to_u64()
-    std.num.max<u64>(n, 1u64)
+fn text_measure_fallback_width(bytes: [u8], lo: u64, hi: u64, size: f32) -> f32 {
+    if hi <= lo || !(size > 0.0) { return 0.0 }
+    let scalars = 0u64
+    let i = lo
+    while i < hi {
+        if (bytes[i] & 0xC0u8) != 0x80u8 { scalars += 1u64 }
+        i += 1u64
+    }
+    // pkg/ui HostText.headless fallback: 7.8 pt per scalar at 13 pt body scale.
+    scalars.to_f32() * 7.8 * (size / 13.0)
 }
 
-/// Word-wraps `text` into lines that fit `w` page points at `size` pt. Newlines start a new
-/// line; long words split mid-word. Always returns at least one line.
-pub fn text_box_lines(text: str, size: f32, w: f32) -> Vec<str> {
-    let lines: Vec<str> = []
-    if text.len() == 0u64 {
-        lines.push("")
-        return move lines
+fn text_measure_span(
+    bytes: [u8], lo: u64, hi: u64, size: f32,
+    measure: |[u8], u64, u64| -> f32,
+) -> f32 {
+    if hi <= lo || !(size > 0.0) { return 0.0 }
+    let got = measure(bytes, lo, hi)
+    if std.f32.is_finite(got) && got > 0.0 { return got }
+    text_measure_fallback_width(bytes, lo, hi, size)
+}
+
+fn text_snap_probe_end(bytes: [u8], pos: u64, limit: u64) -> u64 {
+    if limit <= pos { return pos }
+    if limit - pos <= TEXT_MAX_PROBE_BYTES { return limit }
+    let first = ui.next_utf8_cluster(bytes, pos, limit)
+    let snapped = ui.snap_utf8_cluster(bytes, pos, limit, pos + TEXT_MAX_PROBE_BYTES)
+    if snapped >= first { snapped } else { first }
+}
+
+fn text_measure_long_span(
+    bytes: [u8], lo: u64, hi: u64, size: f32,
+    measure: |[u8], u64, u64| -> f32,
+) -> f32 {
+    let total = 0.0
+    let pos = lo
+    while pos < hi {
+        let end = text_snap_probe_end(bytes, pos, hi)
+        if end <= pos { break }
+        total = total + text_measure_span(bytes, pos, end, size, measure)
+        pos = end
     }
-    let max_chars = text_max_chars(size, w)
-    let line = ""
-    let line_chars = 0u64
-    let last_space = 0xFFFF_FFFF_FFFF_FFFFu64
-    let i = 0u64
-    while i < text.len() {
-        let step = utf8_step(text, i)
-        if step == 0u64 { break }
-        let ch = text[i..i + step].clone()
-        if ch == "\n" {
-            lines.push(line.clone())
-            line = ""
-            line_chars = 0u64
-            last_space = 0xFFFF_FFFF_FFFF_FFFFu64
-            i += step
+    total
+}
+
+fn text_measure_word(
+    bytes: [u8], w0: u64, w1: u64, lim: f32, size: f32,
+    measure: |[u8], u64, u64| -> f32,
+) -> f32 {
+    if w1 <= w0 { return 0.0 }
+    if w1 - w0 <= TEXT_MAX_PROBE_BYTES {
+        return text_measure_span(bytes, w0, w1, size, measure)
+    }
+    if lim > 0.0 {
+        let probe_hi = text_snap_probe_end(bytes, w0, w1)
+        let pw = text_measure_span(bytes, w0, probe_hi, size, measure)
+        if pw > lim { return pw }
+        return pw + text_measure_long_span(bytes, probe_hi, w1, size, measure)
+    }
+    text_measure_long_span(bytes, w0, w1, size, measure)
+}
+
+fn text_fit_cluster_prefix(
+    bytes: [u8], pos: u64, limit: u64, max_w: f32, size: f32,
+    measure: |[u8], u64, u64| -> f32,
+) -> (u64, f32, bool) {
+    let first = ui.next_utf8_cluster(bytes, pos, limit)
+    let win_hi = text_snap_probe_end(bytes, pos, limit)
+    if first >= win_hi {
+        let w = text_measure_span(bytes, pos, first, size, measure)
+        return (first, w, first < limit && !(w > max_w))
+    }
+    let raw_est = max_w / std.num.max<f32>(1.0, size * 0.35)
+    let step: u64 = if !std.f32.is_finite(raw_est) || raw_est >= TEXT_MAX_CHUNK_EST_BYTES {
+        TEXT_MAX_CHUNK_EST_BYTES.to_u64()
+    } else if raw_est <= TEXT_MIN_CHUNK_EST_BYTES {
+        TEXT_MIN_CHUNK_EST_BYTES.to_u64()
+    } else {
+        raw_est.to_u64()
+    }
+    let lo_fit = pos
+    let lo_w: f32 = 0.0
+    let hi_over = win_hi
+    let hi_w: f32 = 0.0
+    loop {
+        let cand_raw = if win_hi - pos <= step { win_hi } else { pos + step }
+        let cand0 = if cand_raw == win_hi { win_hi } else { ui.snap_utf8_cluster(bytes, pos, limit, cand_raw) }
+        let cand = if cand0 <= lo_fit { ui.next_utf8_cluster(bytes, lo_fit, win_hi) } else { cand0 }
+        let cw = text_measure_span(bytes, pos, cand, size, measure)
+        if !(cw > max_w) {
+            lo_fit = cand
+            lo_w = cw
+            if cand >= win_hi { return (win_hi, lo_w, win_hi < limit) }
+            step = if step >= TEXT_MAX_PROBE_BYTES / 2u64 { TEXT_MAX_PROBE_BYTES } else { step * 2u64 }
+        } else {
+            hi_over = cand
+            hi_w = cw
+            break
+        }
+    }
+    while lo_fit < hi_over {
+        let mid_raw = lo_fit + (hi_over - lo_fit) / 2u64
+        let mid0 = ui.snap_utf8_cluster(bytes, pos, limit, mid_raw)
+        let mid = if mid0 <= lo_fit { ui.next_utf8_cluster(bytes, lo_fit, hi_over) } else { mid0 }
+        if mid >= hi_over { break }
+        let mw = text_measure_span(bytes, pos, mid, size, measure)
+        if !(mw > max_w) {
+            lo_fit = mid
+            lo_w = mw
+        } else {
+            hi_over = mid
+            hi_w = mw
+        }
+    }
+    if lo_fit > pos { (lo_fit, lo_w, false) } else { (hi_over, hi_w, false) }
+}
+
+fn text_fit_word_line(
+    bytes: [u8], pos: u64, limit: u64, lim: f32, size: f32,
+    measure: |[u8], u64, u64| -> f32,
+) -> (u64, f32) {
+    let acc_w: f32 = 0.0
+    let cur = pos
+    while cur < limit {
+        let rem = lim - acc_w
+        if !(rem > 0.0) { break }
+        let (end, w, hit_cap) = text_fit_cluster_prefix(bytes, cur, limit, rem, size, measure)
+        if cur > pos && acc_w + w > lim { break }
+        acc_w = acc_w + w
+        cur = end
+        if !hit_cap { break }
+    }
+    (cur, acc_w)
+}
+
+priv struct TextWrapCursor {
+    breaks: ui.SoftBreaks = ui.SoftBreaks.new()
+    lo: u64 = 0u64
+    hi: u64 = 0u64
+    pos: u64 = 0u64
+    line_lo: u64 = 0u64
+    line_hi: u64 = 0u64
+    cur_w: f32 = 0.0
+    spaces: u64 = 0u64
+    word_lo: u64 = 0u64
+    word_hi: u64 = 0u64
+    word_w: f32 = 0.0
+    space_w: f32 = 0.0
+    lim: f32 = 0.0
+    size: f32 = 0.0
+    path_breaks: bool = false
+    has_word: bool = false
+    breaking_word: bool = false
+    flushing_tail: bool = false
+    at_newline: bool = false
+    done: bool = false
+}
+
+@inline(always)
+fn text_is_ascii_space_cluster(bytes: [u8], pos: u64, next: u64) -> bool {
+    next == pos + 1u64 && bytes[pos] == 32u8
+}
+
+@inline(always)
+fn text_is_newline_cluster(bytes: [u8], pos: u64, next: u64) -> bool {
+    if next == pos + 1u64 {
+        let b = bytes[pos]
+        b == 10u8 || b == 13u8
+    } else {
+        next == pos + 2u64 && bytes[pos] == 13u8 && bytes[pos + 1u64] == 10u8
+    }
+}
+
+fn text_wrap_step_space(mut c: TextWrapCursor, tail_w: f32) -> Option<(u64, u64, f32)> {
+    let gap = c.space_w * c.spaces.to_f32()
+    if !(c.cur_w + gap + tail_w > c.lim) {
+        c.cur_w = c.cur_w + gap
+        c.line_hi = c.line_hi + c.spaces
+        c.spaces = 0u64
+        return .None
+    }
+    if !(c.lim > 0.0) {
+        let next_lo = c.line_hi + c.spaces
+        c.spaces = 0u64
+        if c.cur_w > 0.0 {
+            let line = (c.line_lo, c.line_hi, c.cur_w)
+            c.line_lo = next_lo
+            c.line_hi = next_lo
+            c.cur_w = 0.0
+            return .Some(line)
+        }
+        c.line_lo = next_lo
+        c.line_hi = next_lo
+        return .None
+    }
+    let fit_sp = if c.space_w > 0.0 {
+        let room = ui.nonneg_f32(c.lim - c.cur_w)
+        if room >= gap { c.spaces } else { std.num.min<u64>((room / c.space_w).to_u64(), c.spaces) }
+    } else {
+        c.spaces
+    }
+    if fit_sp > 0u64 {
+        c.cur_w = c.cur_w + c.space_w * (fit_sp - 1u64).to_f32()
+        c.line_hi = c.line_hi + (fit_sp - 1u64)
+        c.spaces = c.spaces - fit_sp
+    } else {
+        c.spaces = c.spaces - 1u64
+    }
+    let line = (c.line_lo, c.line_hi, c.cur_w)
+    c.line_lo = c.line_hi + 1u64
+    c.line_hi = c.line_lo
+    c.cur_w = 0.0
+    .Some(line)
+}
+
+fn text_wrap_next(
+    mut c: TextWrapCursor, bytes: [u8],
+    measure: |[u8], u64, u64| -> f32,
+) -> Option<(u64, u64, f32)> {
+    loop {
+        if c.done { break .None }
+        if c.flushing_tail {
+            if c.spaces > 0u64 && text_wrap_step_space(mut c, 0.0) is .Some(line) { break .Some(line) }
+            let line = (c.line_lo, c.line_hi, c.cur_w)
+            c.flushing_tail = false
+            if c.at_newline {
+                c.at_newline = false
+                c.line_lo = c.pos
+                c.line_hi = c.pos
+                c.cur_w = 0.0
+            } else {
+                c.done = true
+            }
+            break .Some(line)
+        }
+        if c.has_word {
+            if !c.breaking_word {
+                if c.spaces > 0u64 && text_wrap_step_space(mut c, c.word_w) is .Some(line) { break .Some(line) }
+                if c.cur_w > 0.0 {
+                    if c.lim > 0.0 && c.cur_w + c.word_w > c.lim {
+                        let line = (c.line_lo, c.line_hi, c.cur_w)
+                        c.line_lo = c.word_lo
+                        c.line_hi = c.word_lo
+                        c.cur_w = 0.0
+                        break .Some(line)
+                    }
+                    c.cur_w = c.cur_w + c.word_w
+                    c.line_hi = c.word_hi
+                    c.has_word = false
+                    continue
+                }
+                if !(c.lim > 0.0) || c.word_w <= c.lim {
+                    c.cur_w = c.word_w
+                    c.line_hi = c.word_hi
+                    c.has_word = false
+                    continue
+                }
+                c.breaking_word = true
+            }
+            let (seg_end, seg_w) = text_fit_word_line(bytes, c.word_lo, c.word_hi, c.lim, c.size, measure)
+            if seg_end >= c.word_hi {
+                c.line_hi = c.word_hi
+                c.cur_w = seg_w
+                c.has_word = false
+                c.breaking_word = false
+                continue
+            }
+            let line = (c.line_lo, seg_end, seg_w)
+            c.word_lo = seg_end
+            c.line_lo = seg_end
+            c.line_hi = seg_end
+            c.cur_w = 0.0
+            break .Some(line)
+        }
+        if c.pos >= c.hi {
+            c.flushing_tail = true
+            c.at_newline = false
             continue
         }
-        if line_chars >= max_chars {
-            if last_space != 0xFFFF_FFFF_FFFF_FFFFu64 {
-                lines.push(line[0u64..last_space].clone())
-                let rest = line[last_space + 1u64..line.len()].clone()
-                line = rest
-                line_chars = text_char_count(line)
-            } else {
-                lines.push(line.clone())
-                line = ""
-                line_chars = 0u64
+        let next = ui.next_utf8_cluster(bytes, c.pos, c.hi)
+        if text_is_ascii_space_cluster(bytes, c.pos, next) {
+            c.spaces = c.spaces + 1u64
+            c.pos = next
+            while c.pos < c.hi {
+                let nx = ui.next_utf8_cluster(bytes, c.pos, c.hi)
+                if !text_is_ascii_space_cluster(bytes, c.pos, nx) { break }
+                c.spaces = c.spaces + 1u64
+                c.pos = nx
             }
-            last_space = 0xFFFF_FFFF_FFFF_FFFFu64
+            continue
         }
-        if ch == " " {
-            last_space = line.len()
+        if text_is_newline_cluster(bytes, c.pos, next) {
+            c.pos = next
+            c.flushing_tail = true
+            c.at_newline = true
+            continue
         }
-        line.push(ch)
-        line_chars += 1u64
-        i += step
+        let w0 = c.pos
+        c.pos = next
+        while c.pos < c.hi {
+            if c.path_breaks && c.breaks.at(bytes, c.lo, c.pos, c.hi) { break }
+            let nx = ui.next_utf8_cluster(bytes, c.pos, c.hi)
+            if text_is_ascii_space_cluster(bytes, c.pos, nx) || text_is_newline_cluster(bytes, c.pos, nx) { break }
+            c.pos = nx
+        }
+        c.word_lo = w0
+        c.word_hi = c.pos
+        c.word_w = text_measure_word(bytes, w0, c.pos, c.lim, c.size, measure)
+        c.has_word = true
+        c.breaking_word = false
     }
-    lines.push(line)
-    move lines
 }
 
-/// Estimated rendered height in page points for a text box.
+/// Measures and word-wraps `text` using `measure(bytes, lo, hi) -> width` (in page points) and
+/// host vertical metrics. The wrap algorithm mirrors pkg/ui's `HostText`/editor wrapper.
+pub fn layout_text_measured(
+    text: str, size: f32, width: f32, path_breaks: bool,
+    metrics: ui.FontMetrics, measure: |[u8], u64, u64| -> f32,
+) -> TextLayout {
+    let sz = if size > 0.0 && std.f32.is_finite(size) { size } else { 1.0 }
+    let sc = sz / 13.0
+    let m = if metrics.valid() { metrics } else { ui.FontMetrics.fallback(sc) }
+    let line_h = m.line_h()
+    let base = m.base()
+    let buf = std.bytes.of_str(text)
+    let bytes = buf.view_of()
+    let hi = bytes.len()
+    let lim = ui.nonneg_f32(width)
+    let sp_ix = hi
+    let scan = 0u64
+    while scan < hi {
+        let nxt0 = ui.next_utf8_cluster(bytes, scan, hi)
+        let nxt = if nxt0 <= scan { scan + 1u64 } else { nxt0 }
+        if text_is_ascii_space_cluster(bytes, scan, nxt) {
+            sp_ix = scan
+            break
+        }
+        scan = nxt
+    }
+    let space_w = if sp_ix < hi {
+        text_measure_span(bytes, sp_ix, sp_ix + 1u64, sz, measure)
+    } else {
+        7.8 * sc
+    }
+    let c = TextWrapCursor {
+        lo: 0u64, hi
+        pos: 0u64, line_lo: 0u64, line_hi: 0u64, cur_w: 0.0
+        spaces: 0u64, word_lo: 0u64, word_hi: 0u64, word_w: 0.0
+        space_w, lim, size: sz, path_breaks,
+    }
+    let lines: Vec<TextLine> = []
+    while text_wrap_next(mut c, bytes, measure) is .Some(line) {
+        lines.push(TextLine { lo: line.0, hi: line.1, width: line.2 })
+    }
+    if lines.len() == 0u64 { lines.push(TextLine {}) }
+    let count = lines.len().to_f32()
+    let lh = if line_h > 0.0 && std.f32.is_finite(line_h) { line_h } else { 16.0 * sc }
+    let bs = if std.f32.is_finite(base) { base } else { 12.0 * sc }
+    TextLayout { lines, line_h: lh, base: bs, height: lh * count }
+}
+
+pub fn text_layout_fallback(text: str, size: f32, width: f32, path_breaks: bool) -> TextLayout {
+    let sz = if size > 0.0 && std.f32.is_finite(size) { size } else { 1.0 }
+    let m = ui.FontMetrics.fallback(sz / 13.0)
+    layout_text_measured(text, sz, width, path_breaks, m, |_bytes: [u8], _lo: u64, _hi: u64| -> f32 { 0.0 })
+}
+
+pub fn text_layout_lines_text(text: str, layout: TextLayout) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..layout.lines.len() {
+        let ln = layout.lines[i]
+        let lo = std.num.min<u64>(ln.lo, text.len())
+        let hi = std.num.clamp<u64>(ln.hi, lo, text.len())
+        out.push(text[lo..hi].clone())
+    }
+    move out
+}
+
+pub fn text_layout_lookup(
+    cache: TextLayoutCache, text: str, size: f32, w: f32, path_breaks: bool,
+) -> Option<TextLayout> {
+    for i in 0..cache.entries.len() {
+        let e = cache.entries[i]
+        if e.text == text && e.size == size && e.w == w && e.path_breaks == path_breaks {
+            return .Some(e.layout.clone())
+        }
+    }
+    .None
+}
+
+pub fn text_layout_cache_put(
+    mut cache: TextLayoutCache, text: str, size: f32, w: f32, path_breaks: bool,
+    layout: TextLayout,
+) {
+    for i in 0..cache.entries.len() {
+        let e = cache.entries[i]
+        if e.text == text && e.size == size && e.w == w && e.path_breaks == path_breaks {
+            cache.entries[i].layout = layout.clone()
+            return
+        }
+    }
+    if cache.entries.len() >= TEXT_LAYOUT_CACHE_MAX {
+        let _ = cache.entries.remove(0u64) ?? TextLayoutEntry {}
+    }
+    cache.entries.push(TextLayoutEntry {
+        text: text.clone(), size, w, path_breaks, layout: layout.clone()
+    })
+}
+
+pub fn text_layout_for(
+    cache: TextLayoutCache, path_breaks: bool, text: str, size: f32, w: f32,
+) -> TextLayout {
+    if text_layout_lookup(cache, text, size, w, path_breaks) is .Some(layout) { return layout }
+    text_layout_fallback(text, size, w, path_breaks)
+}
+
+pub fn text_box_layout(s: State, tb: TextBox) -> TextLayout {
+    text_layout_for(s.text_layouts, s.host.text_path_breaks, tb.text, tb.size, tb.w)
+}
+
+/// Word-wraps `text` into lines that fit `w` page points at `size` pt using the deterministic
+/// headless metrics (tests/fallback; hosts cache measured layouts in `State.text_layouts`).
+pub fn text_box_lines(text: str, size: f32, w: f32) -> Vec<str> {
+    let layout = text_layout_fallback(text, size, w, false)
+    text_layout_lines_text(text, layout)
+}
+
+fn text_box_height_for(layout: TextLayout, size: f32) -> f32 {
+    if layout.height > 0.0 && std.f32.is_finite(layout.height) {
+        layout.height
+    } else {
+        std.num.max<f32>(size, 1.0) * TEXT_LINE_H + 2.0
+    }
+}
+
+/// Estimated rendered height in page points for a text box (headless fallback).
 pub fn text_box_height(tb: TextBox) -> f32 {
-    let size = if tb.size > 1.0 { tb.size } else { 1.0 }
-    let width = if tb.w > 1.0 { tb.w } else { 1.0 }
-    let lines = text_box_lines(tb.text, size, width)
-    let n = std.num.max<u64>(lines.len(), 1u64)
-    n.to_f32() * size * TEXT_LINE_H + 2.0
+    let layout = text_layout_fallback(tb.text, tb.size, std.num.max<f32>(tb.w, 1.0), false)
+    text_box_height_for(layout, tb.size)
 }
 
-/// Bounding box of a text box (for hit testing and selection outlines).
-pub fn text_box_bbox(tb: TextBox) -> InkBBox {
-    let h = text_box_height(tb)
-    InkBBox { x0: tb.x, y0: tb.y, x1: tb.x + std.num.max<f32>(tb.w, 1.0), y1: tb.y + h }
+pub fn text_box_height_in(s: State, tb: TextBox) -> f32 {
+    text_box_height_for(text_box_layout(s, tb), tb.size)
 }
 
-/// Four corners of a text box after its centre rotation (clockwise degrees, y down).
-pub fn text_box_corners(tb: TextBox) -> [Pt; 4] {
-    let h = text_box_height(tb)
+fn text_box_corners_h(tb: TextBox, h: f32) -> [Pt; 4] {
     let cx = tb.x + tb.w * 0.5
     let cy = tb.y + h * 0.5
     let hw = tb.w * 0.5
@@ -142,9 +547,16 @@ pub fn text_box_corners(tb: TextBox) -> [Pt; 4] {
     ]
 }
 
-/// Axis-aligned page bounding box of a possibly rotated text box.
-pub fn text_box_aabb(tb: TextBox) -> InkBBox {
-    let cs = text_box_corners(tb)
+/// Four corners of a text box after its centre rotation (clockwise degrees, y down).
+pub fn text_box_corners(tb: TextBox) -> [Pt; 4] {
+    text_box_corners_h(tb, text_box_height(tb))
+}
+
+pub fn text_box_corners_in(s: State, tb: TextBox) -> [Pt; 4] {
+    text_box_corners_h(tb, text_box_height_in(s, tb))
+}
+
+fn text_box_aabb_cs(cs: [Pt; 4]) -> InkBBox {
     let x0 = std.num.min<f32>(std.num.min<f32>(cs[0].x, cs[1].x), std.num.min<f32>(cs[2].x, cs[3].x))
     let y0 = std.num.min<f32>(std.num.min<f32>(cs[0].y, cs[1].y), std.num.min<f32>(cs[2].y, cs[3].y))
     let x1 = std.num.max<f32>(std.num.max<f32>(cs[0].x, cs[1].x), std.num.max<f32>(cs[2].x, cs[3].x))
@@ -152,26 +564,35 @@ pub fn text_box_aabb(tb: TextBox) -> InkBBox {
     InkBBox { x0, y0, x1, y1 }
 }
 
-/// Index of the topmost text box containing page point `(x, y)` (rotation-aware), if any.
-pub fn text_box_hit(page: Page, x: f32, y: f32) -> Option<u64> {
+/// Axis-aligned page bounding box of a possibly rotated text box.
+pub fn text_box_aabb(tb: TextBox) -> InkBBox {
+    text_box_aabb_cs(text_box_corners(tb))
+}
+
+pub fn text_box_aabb_in(s: State, tb: TextBox) -> InkBBox {
+    text_box_aabb_cs(text_box_corners_in(s, tb))
+}
+
+fn text_box_hit_h(tb: TextBox, h: f32, x: f32, y: f32) -> bool {
+    let cx = tb.x + tb.w * 0.5
+    let cy = tb.y + h * 0.5
+    let theta = tb.rot * 3.14159265 / 180.0
+    let c = std.f32.cos(theta)
+    let sn = std.f32.sin(theta)
+    let dx = x - cx
+    let dy = y - cy
+    let lx = dx * c + dy * sn
+    let ly = -dx * sn + dy * c
+    std.f32.abs(lx) <= tb.w * 0.5 + 4.0 && std.f32.abs(ly) <= h * 0.5 + 4.0
+}
+
+pub fn text_box_hit_in(s: State, page: Page, x: f32, y: f32) -> Option<u64> {
     let n = page.texts.len()
     let k = n
     while k > 0u64 {
         k -= 1u64
         let tb = page.texts[k]
-        let h = text_box_height(tb)
-        let cx = tb.x + tb.w * 0.5
-        let cy = tb.y + h * 0.5
-        let theta = tb.rot * 3.14159265 / 180.0
-        let c = std.f32.cos(theta)
-        let sn = std.f32.sin(theta)
-        let dx = x - cx
-        let dy = y - cy
-        let lx = dx * c + dy * sn
-        let ly = -dx * sn + dy * c
-        if std.f32.abs(lx) <= tb.w * 0.5 + 4.0 && std.f32.abs(ly) <= h * 0.5 + 4.0 {
-            return .Some(k)
-        }
+        if text_box_hit_h(tb, text_box_height_in(s, tb), x, y) { return .Some(k) }
     }
     .None
 }
@@ -189,11 +610,8 @@ pub fn page_has_content(page: Page) -> bool {
     page.strokes.len() > 0u64 || page_has_text(page)
 }
 
-/// Clamps a text box's origin so it stays inside the page bounds.
-pub fn clamp_text_box(tb: TextBox, page_w: f32, page_h: f32) -> TextBox {
+fn clamp_text_box_h(tb: TextBox, page_w: f32, page_h: f32, h: f32) -> TextBox {
     let w = std.num.clamp<f32>(tb.w, TEXT_BOX_MIN_W, std.num.max<f32>(TEXT_BOX_MIN_W, page_w - 16.0))
-    let probe = TextBox { x: tb.x, y: tb.y, w, text: tb.text.clone(), size: tb.size, color: tb.color, rot: tb.rot }
-    let h = text_box_height(probe)
     let max_x = std.num.max<f32>(8.0, page_w - w - 8.0)
     let max_y = std.num.max<f32>(8.0, page_h - std.num.min<f32>(h, 60.0) - 8.0)
     TextBox {
@@ -205,6 +623,21 @@ pub fn clamp_text_box(tb: TextBox, page_w: f32, page_h: f32) -> TextBox {
         color: tb.color
         rot: tb.rot
     }
+}
+
+/// Clamps a text box's origin so it stays inside the page bounds.
+pub fn clamp_text_box(tb: TextBox, page_w: f32, page_h: f32) -> TextBox {
+    let w = std.num.clamp<f32>(tb.w, TEXT_BOX_MIN_W, std.num.max<f32>(TEXT_BOX_MIN_W, page_w - 16.0))
+    let probe = TextBox { x: tb.x, y: tb.y, w, text: tb.text.clone(), size: tb.size, color: tb.color, rot: tb.rot }
+    let h = text_box_height(probe)
+    clamp_text_box_h(tb, page_w, page_h, h)
+}
+
+pub fn clamp_text_box_in(s: State, tb: TextBox, page_w: f32, page_h: f32) -> TextBox {
+    let w = std.num.clamp<f32>(tb.w, TEXT_BOX_MIN_W, std.num.max<f32>(TEXT_BOX_MIN_W, page_w - 16.0))
+    let probe = TextBox { x: tb.x, y: tb.y, w, text: tb.text.clone(), size: tb.size, color: tb.color, rot: tb.rot }
+    let h = text_box_height_in(s, probe)
+    clamp_text_box_h(tb, page_w, page_h, h)
 }
 
 fn text_glyph_bits(g: TextGlyph, col: u64, row: u64) -> bool {
@@ -234,7 +667,10 @@ fn text_glyph_coverage(g: TextGlyph, x0: u64, x1: u64, y0: u64, y1: u64) -> (u64
 /// Composites all text boxes of a page onto a straight-alpha RGBA8 image (thumbnails, page
 /// previews, cached page tiles). Only ASCII glyphs have bitmap shapes; other codepoints render
 /// as `?` here, while the editor and PDF export use real Unicode text.
-pub fn draw_page_text_bitmap(mut out: Vec<u8>, w: u64, h: u64, page: Page, page_w: f32, page_h: f32) {
+pub fn draw_page_text_bitmap_layouts(
+    mut out: Vec<u8>, w: u64, h: u64, page: Page, page_w: f32, page_h: f32,
+    layouts: [TextLayout],
+) {
     if w == 0u64 || h == 0u64 || out.len() != w * h * 4u64 { return }
     if !(page_w > 1.0 && page_h > 1.0) { return }
     if page.texts.len() == 0u64 { return }
@@ -245,19 +681,33 @@ pub fn draw_page_text_bitmap(mut out: Vec<u8>, w: u64, h: u64, page: Page, page_
         if tb.text.len() == 0u64 { continue }
         let size = std.num.clamp<f32>(tb.size, 1.0, 500.0)
         let box_w = std.num.max<f32>(tb.w, 1.0)
-        let lines = text_box_lines(tb.text, size, box_w)
+        let layout = if ti < layouts.len() {
+            layouts[ti].clone()
+        } else {
+            text_layout_fallback(tb.text, size, box_w, false)
+        }
+        let lines = text_layout_lines_text(tb.text, layout)
+        let line_h = if layout.line_h > 0.0 && std.f32.is_finite(layout.line_h) {
+            layout.line_h
+        } else {
+            size * TEXT_LINE_H
+        }
+        let box_h = if layout.height > 0.0 && std.f32.is_finite(layout.height) {
+            layout.height
+        } else {
+            text_box_height(tb)
+        }
         let r = ((tb.color >> 16u32) & 0xFFu32).to_u8()
         let gch = ((tb.color >> 8u32) & 0xFFu32).to_u8()
         let bch = (tb.color & 0xFFu32).to_u8()
         let cw = std.num.max<i64>(1i64, std.f32.round(size * TEXT_ADVANCE * sx).to_i64())
         let chh = std.num.max<i64>(1i64, std.f32.round(size * 0.92 * sy).to_i64())
-        let lh = std.num.max<i64>(chh, std.f32.round(size * TEXT_LINE_H * sy).to_i64())
+        let lh = std.num.max<i64>(chh, std.f32.round(line_h * sy).to_i64())
         let base_x = std.f32.round(tb.x * sx).to_i64()
         let base_y = std.f32.round(tb.y * sy).to_i64()
         if std.f32.abs(tb.rot) > 0.01 {
             // Rotated text boxes sample glyph coverage by inverse-rotating each destination pixel
             // into the unrotated text box grid.
-            let box_h = text_box_height(tb)
             let bcx = tb.x + box_w * 0.5
             let bcy = tb.y + box_h * 0.5
             let theta = tb.rot * 3.14159265 / 180.0
@@ -280,7 +730,7 @@ pub fn draw_page_text_bitmap(mut out: Vec<u8>, w: u64, h: u64, page: Page, page_
                 }
                 lens[li] = ci
             }
-            let cs = text_box_corners(tb)
+            let cs = text_box_corners_h(tb, box_h)
             let min_px = w.to_f32()
             let max_px = 0.0f32
             let min_py = h.to_f32()
@@ -297,7 +747,7 @@ pub fn draw_page_text_bitmap(mut out: Vec<u8>, w: u64, h: u64, page: Page, page_
             let iy0 = std.num.max<i64>(0i64, std.f32.floor(min_py).to_i64())
             let ix1 = std.num.min<i64>(w.to_i64(), std.f32.ceil(max_px).to_i64() + 1i64)
             let iy1 = std.num.min<i64>(h.to_i64(), std.f32.ceil(max_py).to_i64() + 1i64)
-            let lh_f = size * TEXT_LINE_H * sy
+            let lh_f = line_h * sy
             let cw_f = size * TEXT_ADVANCE * sx
             let chh_f = size * 0.92 * sy
             let py = iy0

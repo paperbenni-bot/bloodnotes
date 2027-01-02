@@ -264,18 +264,23 @@ fn draw_page_strokes(page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32) ne
     }
 }
 
-/// Adds editable, selectable text boxes as PDFium text objects (Helvetica). Line wrapping
-/// matches the editor/preview estimate from `bn.text_box_lines`.
-fn draw_page_texts(page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32, doc: u64, font: u64) needs { Pdfium } {
+/// Adds editable, selectable text boxes as PDFium text objects (Helvetica). Line breaks,
+/// line height and baseline come from the same measured layout used by the editor/previews.
+fn draw_page_texts(
+    page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32, doc: u64, font: u64,
+    layout: |bn.TextBox| -> bn.TextLayout,
+) needs { Pdfium } {
     if font == 0u64 || page_rec.texts.len() == 0u64 { return }
     for ti in 0..page_rec.texts.len() {
         let tb = page_rec.texts[ti]
         if tb.text.len() == 0u64 { continue }
         let (r, g, b) = rgb(tb.color)
         let sz = std.num.clamp<f32>(tb.size, 1.0, 500.0)
-        let lines = bn.text_box_lines(tb.text, sz, std.num.max<f32>(tb.w, 1.0))
-        let line_h = sz * bn.TEXT_LINE_H
-        let box_h = bn.text_box_height(tb)
+        let lay = layout(tb)
+        let lines = bn.text_layout_lines_text(tb.text, lay.clone())
+        let line_h = if lay.line_h > 0.0 && std.f32.is_finite(lay.line_h) { lay.line_h } else { sz * bn.TEXT_LINE_H }
+        let box_h = if lay.height > 0.0 && std.f32.is_finite(lay.height) { lay.height } else { bn.text_box_height(tb) }
+        let base = if lay.base > 0.0 && std.f32.is_finite(lay.base) { lay.base } else { sz * 0.88 }
         let bcx = tb.x + tb.w * 0.5
         let bcy = tb.y + box_h * 0.5
         let theta = tb.rot * 3.14159265 / 180.0
@@ -289,7 +294,7 @@ fn draw_page_texts(page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32, doc:
         for li in 0..lines.len() {
             let line = lines[li]
             if line.len() == 0u64 { continue }
-            let top = tb.y + li.to_f32() * line_h + sz * 0.88
+            let top = tb.y + li.to_f32() * line_h + base
             let rx = tb.x - bcx
             let ry = top - bcy
             let px = bcx + rx * cth - ry * sth
@@ -306,7 +311,10 @@ fn draw_page_texts(page: u64, page_rec: bn.Page, sx: f32, sy: f32, lh: f32, doc:
 /// Adds every stroke as real PDF path objects to the matching pages of a copy of `data` and
 /// returns the annotated PDF bytes (text, links and pages of the original stay intact).
 /// Paper pages appended after the PDF pages of a mixed notebook become new PDF pages.
-pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Option<Vec<u8>> needs { Pdfium } {
+pub fn export_doc(
+    data: [u8], pages: [bn.Page], page_w: f32, page_h: f32,
+    layout: |bn.TextBox| -> bn.TextLayout,
+) -> Option<Vec<u8>> needs { Pdfium } {
     if data.len() == 0u64 { return .None }
     let doc = Pdfium.doc_from_mem(data, 0u64)
     if doc == 0u64 { return .None }
@@ -329,7 +337,7 @@ pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Opt
                 let sx = pw / lw
                 let sy = ph / lh
                 draw_page_strokes(page, page_rec, sx, sy, lh)
-                draw_page_texts(page, page_rec, sx, sy, lh, doc, font)
+                draw_page_texts(page, page_rec, sx, sy, lh, doc, font, layout)
                 let _ = Pdfium.generate_content(page)
             }
             Pdfium.close_page(page)
@@ -339,7 +347,7 @@ pub fn export_doc(data: [u8], pages: [bn.Page], page_w: f32, page_h: f32) -> Opt
             let page = Pdfium.page_new(doc, new_index, lw, lh)
             if page == 0u64 { continue }
             draw_page_strokes(page, page_rec, 1.0, 1.0, lh)
-            draw_page_texts(page, page_rec, 1.0, 1.0, lh, doc, font)
+            draw_page_texts(page, page_rec, 1.0, 1.0, lh, doc, font, layout)
             let _ = Pdfium.generate_content(page)
             Pdfium.close_page(page)
         }

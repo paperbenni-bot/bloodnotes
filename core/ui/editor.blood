@@ -1095,7 +1095,7 @@ fn selection_overlay_top(mut v: ui.View<Msg>, s: State, page: Page, g: PageGeom,
             let ti = s.input.text_selection[k]
             if ti >= page.texts.len() { continue }
             let tb = page.texts[ti]
-            let th = text_box_height(tb)
+            let th = text_box_height_in(s, tb)
             let cx = g.x + (tb.x + tb.w * 0.5) * g.scale
             let cy = g.y + (tb.y + th * 0.5) * g.scale
             let nw = std.num.max<f32>(tb.w, 1.0)
@@ -1164,8 +1164,6 @@ fn selection_overlay_top(mut v: ui.View<Msg>, s: State, page: Page, g: PageGeom,
 fn page_text_node(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, w: f32, size: f32, color: u32, rot: f32, pg: PageGeom) {
     let fpx = std.num.max<f32>(1.0, size * pg.scale)
     let sw = std.num.max<f32>(8.0, w * pg.scale)
-    let lines = text_box_lines(text, std.num.max<f32>(size, 1.0), std.num.max<f32>(w, 1.0))
-    let sh = std.num.max<f32>(fpx, lines.len().to_f32() * size * TEXT_LINE_H * pg.scale)
     let st = v.style(ui.Style {
         font: ui.Font.sized(fpx, ui.FACE_REGULAR)
         color: .Some(ui.Color.from_rgb(color, 1.0))
@@ -1176,38 +1174,18 @@ fn page_text_node(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, w: f
         w: .Fixed(pg.w), h: .Fixed(pg.h), align: .Start, justify: .Start,
         pad: ui.Insets { left: std.num.max<f32>(x * pg.scale, 0.0), top: std.num.max<f32>(y * pg.scale, 0.0), right: 0.0, bottom: 0.0 }
     }) { mut v =>
-        v.col("rb", ui.Box { w: .Fixed(sw), h: .Fixed(sh), style: rot_st }) { mut v =>
+        v.col("rb", ui.Box { w: .Fixed(sw), h: .Hug, style: rot_st }) { mut v =>
             v.text_box("t", text, .Fixed(sw), .Hug, st)
         }
     }
 }
 
-/// Draws every text box of one visible page (and the live draft/selection outline when this
-/// is the active page with the text editor open).
+/// Draws every text box of one visible page. The active edited box is rendered by the real
+/// pkg/ui multiline `View.editor` (caret, selection, wrapping and IME chrome are pkg/ui's).
 fn page_text_layers(mut v: ui.View<Msg>, s: State, page: Page, pi: u64, pg: PageGeom, area_w: f32, area_h: f32, active: bool) {
     let editing = active && s.text.active
     if page.texts.len() == 0u64 && !editing { return }
     page_box(mut v, "texts_$pi", pg, area_w, area_h) { mut v =>
-        if editing {
-            let draft_tb = TextBox {
-                x: s.text.x, y: s.text.y, w: s.text.w, text: s.text.draft.clone(), size: s.text.size, color: s.text.color, rot: s.text.rot
-            }
-            let b = text_box_bbox(draft_tb)
-            let bw = std.num.max<f32>(12.0, (b.x1 - b.x0) * pg.scale)
-            let bh = std.num.max<f32>(12.0, (b.y1 - b.y0) * pg.scale)
-            let box_st = v.style(ui.Style {
-                bg: .Some(rgba(0x4C5BF5, 0.06))
-                radius: 4.0
-                border_w: 1.5
-                border: .Some(COL_ACCENT)
-            })
-            v.col("text_edit_box", ui.Box {
-                w: .Fixed(pg.w), h: .Fixed(pg.h), align: .Start, justify: .Start,
-                pad: ui.Insets { left: std.num.max<f32>(b.x0 * pg.scale, 0.0), top: std.num.max<f32>(b.y0 * pg.scale, 0.0), right: 0.0, bottom: 0.0 }
-            }) { mut v =>
-                v.rect("r", ui.Box { w: .Fixed(bw), h: .Fixed(bh), style: box_st })
-            }
-        }
         for ti in 0..page.texts.len() {
             let tb = page.texts[ti]
             if editing && !s.text.is_new && s.text.index == ti { continue }
@@ -1215,31 +1193,54 @@ fn page_text_layers(mut v: ui.View<Msg>, s: State, page: Page, pi: u64, pg: Page
             page_text_node(mut v, "tb_$ti", tb.text.clone(), tb.x, tb.y, tb.w, tb.size, tb.color, tb.rot, pg)
         }
         if editing {
-            if s.text.draft.len() > 0u64 {
-                page_text_node(mut v, "tb_draft", s.text.draft.clone(), s.text.x, s.text.y, s.text.w, s.text.size, s.text.color, s.text.rot, pg)
+            let draft_tb = TextBox {
+                x: s.text.x, y: s.text.y, w: s.text.w, text: s.text.draft.clone(), size: s.text.size, color: s.text.color, rot: s.text.rot
             }
-            // Approximate inline caret at the end of the wrapped draft text.
-            let lines = text_box_lines(s.text.draft, std.num.max<f32>(s.text.size, 1.0), std.num.max<f32>(s.text.w, 1.0))
-            let last_ix = std.num.max<u64>(lines.len(), 1u64) - 1u64
-            let last_len = text_char_count(lines[last_ix]).to_f32()
-            let adv = s.text.size * TEXT_ADVANCE
-            let caret_x = s.text.x + std.num.min<f32>(last_len * adv, s.text.w)
-            let caret_y = s.text.y + last_ix.to_f32() * s.text.size * TEXT_LINE_H
-            let cw = std.num.max<f32>(1.5, 2.0 / std.num.max<f32>(pg.scale, 0.1))
-            let chh = std.num.max<f32>(s.text.size * 0.95, 4.0)
-            let caret_st = v.style(ui.Style { bg: .Some(COL_ACCENT), radius: cw * 0.5 })
-            v.col("text_caret_wrap", ui.Box {
-                w: .Fixed(pg.w), h: .Fixed(pg.h), align: .Start, justify: .Start,
-                pad: ui.Insets {
-                    left: std.num.clamp<f32>(caret_x * pg.scale, 0.0, pg.w),
-                    top: std.num.clamp<f32>(caret_y * pg.scale, 0.0, pg.h),
-                    right: 0.0, bottom: 0.0
+            let dh = text_box_height_in(s, draft_tb)
+            let fpx = std.num.max<f32>(1.0, s.text.size * pg.scale)
+            let sw = std.num.max<f32>(8.0, s.text.w * pg.scale)
+            let sh = std.num.max<f32>(fpx, dh * pg.scale)
+            let box_st = v.style(ui.Style {
+                bg: .Some(rgba(0x4C5BF5, 0.06))
+                radius: 4.0
+                border_w: 1.5
+                border: .Some(COL_ACCENT)
+            })
+            let rot_st = v.style(ui.Style { rotation: s.text.rot, anchor_x: 0.5, anchor_y: 0.5 })
+            if s.text.doc is .Some(doc) && s.text.owner is .Some(owner) {
+                let ed_st = v.style(ui.Style {
+                    font: ui.Font.sized(fpx, ui.FACE_REGULAR)
+                    color: .Some(ui.Color.from_rgb(s.text.color, 1.0))
+                    caret_ink: .Some(COL_ACCENT)
+                    pad: ui.Insets.zero()
+                })
+                v.col("text_edit_wrap", ui.Box {
+                    w: .Fixed(pg.w), h: .Fixed(pg.h), align: .Start, justify: .Start,
+                    pad: ui.Insets {
+                        left: std.num.max<f32>(s.text.x * pg.scale, 0.0),
+                        top: std.num.max<f32>(s.text.y * pg.scale, 0.0),
+                        right: 0.0, bottom: 0.0
+                    }
+                }) { mut v =>
+                    v.stack("text_edit_rot", ui.Box { w: .Fixed(sw), h: .Fixed(sh), style: rot_st }) { mut v =>
+                        v.rect("text_edit_box", ui.Box { w: .Fill, h: .Fill, style: box_st })
+                        v.editor("text_edit", "Edit text", doc, owner, ui.EditorSpec {
+                            w: .Fixed(sw)
+                            h: .Hug
+                            font: .Some(ui.Font.sized(fpx, ui.FACE_REGULAR))
+                            style: ed_st
+                        }, |move change| Msg.TextEdited(move change))
+                    }
                 }
-            }) { mut v =>
-                v.rect("c", ui.Box { w: .Fixed(cw * pg.scale), h: .Fixed(chh * pg.scale), style: caret_st })
             }
         }
     }
+}
+
+/// Stable focus id of the active page multiline text editor node.
+pub fn page_text_editor_id(page_ix: u64) -> ui.Id {
+    ui.key("editor_root").child("stage").child("texts_${page_ix}").child("clip")
+        .child("text_edit_wrap").child("text_edit_rot").child("text_edit")
 }
 
 /// Editor top search panel: finds page titles, typed text boxes and PDF text in the open
@@ -1785,25 +1786,6 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         }
         if (s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage) && !s.chrome_hidden {
             page_dialog(mut v, s)
-        }
-        // Inline text editing keeps a transparent 1x1 *simple* field focused so desktop keys
-        // and the Android hidden-EditText IME bridge stream into the live on-page text box.
-        // Note: this is deliberately a stand-in, not pkg/ui's standard text field/editor:
-        // wrapping, caret and selection are drawn manually (text_box_lines/page_text_node), so
-        // standard text-field behaviors (Control/Shift+Arrow selection, native caret metrics,
-        // IME composition display) are not available yet. Replace with the real multiline
-        // field/editor once pkg/ui exposes styled inline editing on the page.
-        if s.text.active {
-            // Keep a tiny non-zero-alpha field node mounted: the UI engine only exposes nodes
-            // with alpha > 0 to focus/routes, so opacity 0 silently swallowed focus and the
-            // Android IME never opened when starting/editing inline text. Transparent ink + tiny
-            // opacity keeps it visually invisible while still focusable.
-            let hid_st = v.style(ui.Style {
-                opacity: 0.001
-                color: .Some(ui.Color.clear())
-                pad: ui.Insets.zero()
-            })
-            v.field("text_input", "Edit text", s.text.draft, ui.FieldSpec { w: .Fixed(1.0), h: .Fixed(1.0), style: hid_st }, |move t| Msg.SetTextDraft(move t))
         }
     }
 }

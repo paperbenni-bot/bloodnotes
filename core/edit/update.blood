@@ -135,10 +135,7 @@ fn commit_pending(mut s: State) {
 }
 
 pub fn reset_history(mut s: State) {
-    s.text.active = false
-    s.text.is_new = true
-    s.text.index = 0u64
-    s.text.draft = ""
+    clear_text_edit(mut s)
     s.content_rev += 1u64
     note_ink_structural(mut s)
     s.history.undo.clear()
@@ -574,7 +571,7 @@ pub fn agent_select_rect(mut s: State, xs: [f32]) {
     // Also capture text boxes in the same rectangle (direct selection helper for scripted runs).
     if s.page_slot() is .Some((ni, pi)) {
         let page = s.doc.notebooks[ni].pages[pi]
-        let tx = select_texts_in_rect(page, x0, y0, x1, y1)
+        let tx = select_texts_in_rect_in(s, page, x0, y0, x1, y1)
         s.input.text_selection = move tx
     }
 }
@@ -826,7 +823,7 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
                 if moved && s.input.select_path.len() >= 3u64 {
                     let ids = select_strokes_in_lasso(page, s.input.select_path.view_of())
                     s.input.selection = move ids
-                    let tids = select_texts_in_lasso(page, s.input.select_path.view_of())
+                    let tids = select_texts_in_lasso_in(s, page, s.input.select_path.view_of())
                     s.input.text_selection = move tids
                 }
             } else if s.tool == TOOL_SELECT_RECT {
@@ -836,7 +833,7 @@ fn finish_pointer_release(mut s: State, t_ns: u64) -> bool {
                     if dx >= 1.0 || dy >= 1.0 {
                         let ids = select_strokes_in_rect(page, s.input.press_x, s.input.press_y, s.input.last_x, s.input.last_y)
                         s.input.selection = move ids
-                        let tids = select_texts_in_rect(page, s.input.press_x, s.input.press_y, s.input.last_x, s.input.last_y)
+                        let tids = select_texts_in_rect_in(s, page, s.input.press_x, s.input.press_y, s.input.last_x, s.input.last_y)
                         s.input.text_selection = move tids
                     }
                 }
@@ -929,13 +926,19 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.hl_color = palette_color(TOOL_HIGHLIGHT, ix)
             } else {
                 s.pen_color = palette_color(TOOL_PEN, ix)
-                if s.text.active { s.text.color = s.pen_color }
+                if s.text.active {
+                    s.text.color = s.pen_color
+                    cmds.focus(page_text_editor_id(s.page_ix))
+                }
             }
         }
         .SetSize(ix) => {
             if s.input.gesture == Gesture.Idle {
                 s.size_ix = std.num.min<u64>(ix.to_u64(), 2u64).to_u8()
-                if s.text.active { s.text.size = text_size_for_ix(s.size_ix) }
+                if s.text.active {
+                    s.text.size = text_size_for_ix(s.size_ix)
+                    cmds.focus(page_text_editor_id(s.page_ix))
+                }
             }
         }
         .ToggleSelAspect => {
@@ -950,6 +953,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .SetTextDraft(text) => {
             set_text_draft(mut s, text)
+        }
+        .TextEdited(change) => {
+            apply_text_editor_change(mut s, change)
         }
         .CommitText => {
             finish_text_edit(mut s, true)
@@ -1079,7 +1085,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Press { mode, x, y, p, t_ns } => {
             if start_press(mut s, mode, x, y, p, t_ns) {
-                cmds.focus(ui.key("editor_root").child("text_input"))
+                cmds.focus(page_text_editor_id(s.page_ix))
             }
         }
         .PressAt { page, mode, x, y, p, t_ns } => {
@@ -1095,7 +1101,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 }
             }
             if start_press(mut s, mode, x, y, p, t_ns) {
-                cmds.focus(ui.key("editor_root").child("text_input"))
+                cmds.focus(page_text_editor_id(s.page_ix))
             }
         }
         .Move { x, y, p, t_ns } => {

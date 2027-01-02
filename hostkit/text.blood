@@ -1,0 +1,76 @@
+/// Host-measured text layout helpers shared by the editor cache, thumbnails and PDF export.
+namespace bnhost
+
+fn host_font_metrics(host: u64, size: f32) -> ui.FontMetrics needs { ui.WindowHost } {
+    let sz = if size > 0.0 && std.f32.is_finite(size) { size } else { 1.0 }
+    let slots: [f32; 4] = [0.0; 4]
+    let got = ui.WindowHost.font_metrics(host, sz, ui.FACE_REGULAR.to_u64(), mut slots)
+    ui.engine.txa_metrics_from_host(got, slots, sz / 13.0)
+}
+
+fn host_measure_span(
+    host: u64, bytes: [u8], lo: u64, hi: u64, size: f32, face: u32,
+) -> f32 needs { ui.WindowHost } {
+    if host == 0u64 || hi <= lo { return 0.0 }
+    let empty: [u8] = []
+    ui.WindowHost.measure_text(host, bytes[lo..hi], size, face.to_u64(), empty)
+}
+
+/// Measures a wrapped text layout through the same host font metrics/advances pkg/ui uses.
+pub fn measure_text_layout(
+    host: u64, text: str, size: f32, width: f32, path_breaks: bool,
+) -> bn.TextLayout needs { ui.WindowHost } {
+    let sz = if size > 0.0 && std.f32.is_finite(size) { size } else { 1.0 }
+    let metrics = host_font_metrics(host, sz)
+    let face = ui.Font.sized(sz, ui.FACE_REGULAR).measure_key()
+    bn.layout_text_measured(text, sz, width, path_breaks, metrics,
+        |bytes: [u8], lo: u64, hi: u64| -> f32 {
+            host_measure_span(host, bytes, lo, hi, sz, face)
+        })
+}
+
+/// Measured layouts for every text box on a page (same order as `page.texts`).
+pub fn page_text_layouts(
+    host: u64, page: bn.Page, path_breaks: bool,
+) -> Vec<bn.TextLayout> needs { ui.WindowHost } {
+    let out: Vec<bn.TextLayout> = []
+    for ti in 0..page.texts.len() {
+        let tb = page.texts[ti]
+        out.push(measure_text_layout(host, tb.text, tb.size, tb.w, path_breaks))
+    }
+    move out
+}
+
+/// Fills `s.text_layouts` with measured layouts for every loaded page text and the live draft.
+/// Returns true when new entries were added (callers can invalidate/redraw once).
+pub fn refresh_text_layouts(mut s: bn.State, host: u64) -> bool needs { ui.WindowHost } {
+    let changed = false
+    if s.screen != bn.Screen.Editor { return false }
+    let .Some((ni, _)) = s.page_slot() else { return false }
+    let pb = s.host.text_path_breaks
+    let page_count = s.doc.notebooks[ni].pages.len()
+    for pi in 0..page_count {
+        let page = s.doc.notebooks[ni].pages[pi]
+        if page.texts.len() == 0u64 { continue }
+        let page_copy = page.clone()
+        for ti in 0..page_copy.texts.len() {
+            let tb = page_copy.texts[ti]
+            if bn.text_layout_lookup(s.text_layouts, tb.text, tb.size, tb.w, pb) is .None {
+                let layout = measure_text_layout(host, tb.text, tb.size, tb.w, pb)
+                bn.text_layout_cache_put(mut s.text_layouts, tb.text, tb.size, tb.w, pb, layout)
+                changed = true
+            }
+        }
+    }
+    if s.text.active {
+        let text = s.text.draft.clone()
+        let size = s.text.size
+        let w = s.text.w
+        if bn.text_layout_lookup(s.text_layouts, text, size, w, pb) is .None {
+            let layout = measure_text_layout(host, text, size, w, pb)
+            bn.text_layout_cache_put(mut s.text_layouts, text, size, w, pb, layout)
+            changed = true
+        }
+    }
+    changed
+}

@@ -106,7 +106,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang-19 libharfbuzz-dev libfreetype-dev libfontconfig1-dev \
             libwayland-dev libxcb1-dev libxcb-randr0-dev libxcb-xinput-dev libxkbcommon-dev \
-            libdbus-1-dev libx11-dev mesa-vulkan-drivers patchelf poppler-utils
+            libdbus-1-dev libx11-dev librsvg2-bin mesa-vulkan-drivers patchelf poppler-utils
           clang-19 --version | head -1
 
       - name: Install wgpu-native v29.0.1.1 (static archive)
@@ -117,6 +117,19 @@ jobs:
           sudo cp -r "$RUNNER_TEMP/wgpu/include/webgpu" /usr/local/include/
           sudo cp "$RUNNER_TEMP/wgpu/lib/libwgpu_native.a" /usr/local/lib/
           sudo ldconfig
+
+      - name: Install appimagetool 1.9.1
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimagetool"
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool/appimagetool.AppImage" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool/appimagetool.AppImage"
+          (cd "$RUNNER_TEMP/appimagetool" && ./appimagetool.AppImage --appimage-extract >/dev/null)
+          printf '#!/bin/sh\nexec "%s/squashfs-root/AppRun" "$@"\n' "$RUNNER_TEMP/appimagetool" \
+            > "$RUNNER_TEMP/appimagetool/appimagetool"
+          chmod +x "$RUNNER_TEMP/appimagetool/appimagetool"
+          echo "$RUNNER_TEMP/appimagetool" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/appimagetool/appimagetool" --version
 
       - name: Install Blood 0.0.30
         run: |
@@ -157,6 +170,23 @@ jobs:
             --headless-render "$RUNNER_TEMP/isolated.png" --frames 2
           test -s "$RUNNER_TEMP/isolated.png"
           find "$RUNNER_TEMP/isolated-cache/bloodnotes/runtime" -name libpdfium.so -size +1M | grep -q .
+
+      - name: Build Linux AppImage
+        run: |
+          ./scripts/build-appimage.sh
+          cp build/bloodnotes-linux.AppImage dist/bloodnotes-linux-x86_64.AppImage
+          chmod +x dist/bloodnotes-linux-x86_64.AppImage
+          file dist/bloodnotes-linux-x86_64.AppImage
+          # Standalone check: copy the AppImage away from dist, with fresh HOME/cache and no
+          # sibling libpdfium.so; the AppImage runtime must mount/extract the embedded real
+          # binary + libpdfium.so and render without the self-extracting launcher.
+          mkdir -p "$RUNNER_TEMP/isolated-appimage"
+          cp dist/bloodnotes-linux-x86_64.AppImage "$RUNNER_TEMP/isolated-appimage/bloodnotes.AppImage"
+          HOME="$RUNNER_TEMP/isolated-appimage-home" XDG_CACHE_HOME="$RUNNER_TEMP/isolated-appimage-cache" \
+            VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+            "$RUNNER_TEMP/isolated-appimage/bloodnotes.AppImage" --appimage-extract-and-run \
+            --demo editor --headless-render "$RUNNER_TEMP/isolated-appimage.png" --frames 2
+          test -s "$RUNNER_TEMP/isolated-appimage.png"
 
       - name: Smoke-test headless render and agent folder storage
         run: |
@@ -216,6 +246,7 @@ jobs:
           name: bloodnotes-linux
           path: |
             dist/bloodnotes-linux-x86_64
+            dist/bloodnotes-linux-x86_64.AppImage
             dist/bloodnotes-linux-x86_64.tar.gz
           if-no-files-found: error
 
@@ -247,6 +278,8 @@ jobs:
           grep -q 'paperbenni-bot/assets/main/bloodnotes/editor.png' dist/site/index.html
           test -f dist/site/logo.svg
           grep -Eq 'bloodnotes-[0-9]+\.[0-9]+\.[0-9]+\.apk' dist/site/index.html
+          grep -q 'AppImage' dist/site/index.html
+          python3 -c 'import json; d=json.load(open("dist/site/version.json")); assert "linux_appimage" in d["assets"]'
           ! grep -q '__VERSION__' dist/site/index.html
           ! grep -q '{{' dist/site/index.html
           test -f dist/site/version.json
@@ -300,12 +333,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml | head -1)
-          chmod +x dist/bloodnotes-linux-x86_64
+          chmod +x dist/bloodnotes-linux-x86_64 dist/bloodnotes-linux-x86_64.AppImage
           cp dist/bloodnotes.apk "dist/bloodnotes-$version.apk"
           cp dist/bloodnotes-linux-x86_64 "dist/bloodnotes-$version-linux-x86_64"
           cp dist/bloodnotes-linux-x86_64.tar.gz "dist/bloodnotes-$version-linux-x86_64.tar.gz"
-          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and self-contained Linux x86_64 binary/tar bundle, version $version."
-          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz"
+          cp dist/bloodnotes-linux-x86_64.AppImage "dist/bloodnotes-$version-linux-x86_64.AppImage"
+          notes="Automatic build of \`main\` at ${GITHUB_SHA}: Android APK (arm64-v8a) and self-contained Linux x86_64 binary/tar bundle/AppImage, version $version."
+          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz dist/bloodnotes-$version-linux-x86_64.AppImage"
           if gh release view continuous >/dev/null 2>&1; then
             gh release upload continuous $assets --clobber
             gh release edit continuous --notes "$notes"
@@ -323,11 +357,12 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml | head -1)
-          chmod +x dist/bloodnotes-linux-x86_64
+          chmod +x dist/bloodnotes-linux-x86_64 dist/bloodnotes-linux-x86_64.AppImage
           cp dist/bloodnotes.apk "dist/bloodnotes-$version.apk"
           cp dist/bloodnotes-linux-x86_64 "dist/bloodnotes-$version-linux-x86_64"
           cp dist/bloodnotes-linux-x86_64.tar.gz "dist/bloodnotes-$version-linux-x86_64.tar.gz"
-          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz"
+          cp dist/bloodnotes-linux-x86_64.AppImage "dist/bloodnotes-$version-linux-x86_64.AppImage"
+          assets="dist/bloodnotes-$version.apk dist/bloodnotes.apk dist/bloodnotes-$version-linux-x86_64 dist/bloodnotes-linux-x86_64 dist/bloodnotes-$version-linux-x86_64.tar.gz dist/bloodnotes-linux-x86_64.tar.gz dist/bloodnotes-$version-linux-x86_64.AppImage"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" $assets --clobber
           else

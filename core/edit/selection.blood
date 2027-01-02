@@ -111,17 +111,17 @@ fn sel_stroke_poly(st: Stroke, poly: [Pt]) -> bool {
     false
 }
 
-fn sel_text_rect(tb: TextBox, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
-    let b = text_box_aabb(tb)
+fn sel_text_rect_in(s: State, tb: TextBox, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    let b = text_box_aabb_in(s, tb)
     b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1
 }
 
-fn sel_text_poly(tb: TextBox, poly: [Pt]) -> bool {
-    let cs = text_box_corners(tb)
+fn sel_text_poly_in(s: State, tb: TextBox, poly: [Pt]) -> bool {
+    let cs = text_box_corners_in(s, tb)
     for i in 0..4u64 {
         if sel_point_in_poly(cs[i].x, cs[i].y, poly) { return true }
     }
-    let h = text_box_height(tb)
+    let h = text_box_height_in(s, tb)
     let cx = tb.x + tb.w * 0.5
     let cy = tb.y + h * 0.5
     if sel_point_in_poly(cx, cy, poly) { return true }
@@ -133,25 +133,23 @@ fn sel_text_poly(tb: TextBox, poly: [Pt]) -> bool {
     false
 }
 
-/// Indices of text boxes intersecting the normalized rectangle `(x0,y0)-(x1,y1)`.
-pub fn select_texts_in_rect(page: Page, ax: f32, ay: f32, bx: f32, by: f32) -> Vec<u64> {
+pub fn select_texts_in_rect_in(s: State, page: Page, ax: f32, ay: f32, bx: f32, by: f32) -> Vec<u64> {
     let x0 = std.num.min<f32>(ax, bx)
     let x1 = std.num.max<f32>(ax, bx)
     let y0 = std.num.min<f32>(ay, by)
     let y1 = std.num.max<f32>(ay, by)
     let out: Vec<u64> = []
     for i in 0..page.texts.len() {
-        if sel_text_rect(page.texts[i], x0, y0, x1, y1) { out.push(i) }
+        if sel_text_rect_in(s, page.texts[i], x0, y0, x1, y1) { out.push(i) }
     }
     move out
 }
 
-/// Indices of text boxes intersecting or enclosed by the lasso polygon `path`.
-pub fn select_texts_in_lasso(page: Page, path: [Pt]) -> Vec<u64> {
+pub fn select_texts_in_lasso_in(s: State, page: Page, path: [Pt]) -> Vec<u64> {
     let out: Vec<u64> = []
     if path.len() < 3u64 { return move out }
     for i in 0..page.texts.len() {
-        if sel_text_poly(page.texts[i], path) { out.push(i) }
+        if sel_text_poly_in(s, page.texts[i], path) { out.push(i) }
     }
     move out
 }
@@ -220,7 +218,7 @@ pub fn selection_bbox(s: State) -> Option<InkBBox> {
     for k in 0..s.input.text_selection.len() {
         let idx = s.input.text_selection[k]
         if idx >= page.texts.len() { continue }
-        let b = text_box_aabb(page.texts[idx])
+        let b = text_box_aabb_in(s, page.texts[idx])
         if !found {
             x0 = b.x0; y0 = b.y0; x1 = b.x1; y1 = b.y1
             found = true

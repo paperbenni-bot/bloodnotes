@@ -1567,6 +1567,39 @@ test "text wrapping, clamping, persistence and bitmap thumbnails" {
     assert dark > 8u64
 }
 
+test "measured text layout drives cached boxes and UTF-16 selection mapping" {
+    let s = State.new()
+    let metrics = ui.FontMetrics { ascent: 15.0, descent: 5.0, leading: 0.0, cap_height: 11.0 }
+    let layout = layout_text_measured("aa bb cc", 10.0, 70.0, false, metrics,
+        |_bytes: [u8], lo: u64, hi: u64| -> f32 { (hi - lo).to_f32() * 10.0 })
+    assert layout.lines.len() == 2u64
+    assert layout.line_h == 20.0 && layout.base == 15.0 && layout.height == 40.0
+    let parts = text_layout_lines_text("aa bb cc", layout)
+    assert parts.len() == 2u64 && parts[0] == "aa bb" && parts[1] == "cc"
+    let layout2 = layout_text_measured("aa bb cc", 10.0, 70.0, false, metrics,
+        |_bytes: [u8], lo: u64, hi: u64| -> f32 { (hi - lo).to_f32() * 10.0 })
+    let tb = TextBox { x: 10.0, y: 20.0, w: 100.0, text: "aa bb cc", size: 10.0, color: 0x23262D }
+    text_layout_cache_put(mut s.text_layouts, tb.text, tb.size, tb.w, false, layout2)
+    assert text_box_height_in(s, tb) == 40.0
+    let bb = text_box_aabb_in(s, tb)
+    assert bb.y0 == 20.0 && bb.y1 == 60.0 && bb.x1 == 110.0
+    let sel = text_selection_utf16("a😀b", 0i32, 3i32)
+    assert sel.anchor == 0u64 && sel.caret == 5u64
+    let sel2 = text_selection_utf16("a😀b", 4i32, 5i32)
+    assert sel2.anchor == 6u64 && sel2.caret == 6u64
+    // Opening/committing page text creates and retires a real SharedDocument.
+    let s2 = new_editor()
+    fire(mut s2, Msg.SetTool(TOOL_TEXT))
+    fire(mut s2, Msg.Press { mode: Gesture.Text, x: 40.0, y: 50.0, p: 0.55, t_ns: 1_000_000u64 })
+    assert s2.text.active && s2.text.doc is .Some(_) && s2.text.owner is .Some(_)
+    fire(mut s2, Msg.SetTextDraft("shared doc"))
+    assert s2.text.draft == "shared doc"
+    assert ui.SharedDocument.text(s2.text.doc ?? return) == "shared doc"
+    fire(mut s2, Msg.CommitText)
+    assert !s2.text.active && s2.text.doc is .None && s2.text.owner is .None
+    assert page_of(s2).texts.len() == 1u64 && page_of(s2).texts[0].text == "shared doc"
+}
+
 test "stylus barrel button hold erases and release returns to the selected pen" {
     let s = new_editor()
     draw_line(mut s, 100.0, 100.0, 160.0, 100.0)

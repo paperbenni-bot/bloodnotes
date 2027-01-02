@@ -36,6 +36,7 @@ import java.nio.charset.StandardCharsets;
  */
 public final class ImeBridge {
     private static EditText editor;
+    private static boolean multiline = false;
     private static boolean seeding = false;
     private static boolean syncing = false;
     private static int nativeDepth = 0;
@@ -113,6 +114,37 @@ public final class ImeBridge {
         }
     }
 
+    private static void configureEditor(boolean wantMultiline) {
+        if (editor == null) return;
+        multiline = wantMultiline;
+        if (wantMultiline) {
+            editor.setSingleLine(false);
+            editor.setHorizontallyScrolling(false);
+            editor.setFilters(new InputFilter[] { new InputFilter.LengthFilter(8192) });
+            editor.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            editor.setImeOptions(EditorInfo.IME_ACTION_NONE
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+            editor.setMinLines(1);
+            editor.setMaxLines(8);
+        } else {
+            editor.setSingleLine(true);
+            editor.setFilters(new InputFilter[] { new InputFilter.LengthFilter(200) });
+            editor.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_NORMAL
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            editor.setImeOptions(EditorInfo.IME_ACTION_DONE
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+            editor.setMinLines(1);
+            editor.setMaxLines(1);
+        }
+    }
+
     private static void ensureEditor(Context context) {
         if (editor != null) {
             return;
@@ -150,14 +182,24 @@ public final class ImeBridge {
         editor = edit;
     }
 
-    /** Start a new focus session: seed the hidden editor with Blood's UTF-8 text. */
+    /** Start a new single-line focus session: seed the hidden editor with Blood's UTF-8 text. */
     public static void show(Context context, byte[] initialBytes) {
+        showMode(context, initialBytes, false);
+    }
+
+    /** Start a multiline editor focus session (inline page text boxes). */
+    public static void showMultiline(Context context, byte[] initialBytes) {
+        showMode(context, initialBytes, true);
+    }
+
+    private static void showMode(Context context, byte[] initialBytes, boolean wantMultiline) {
         if (!(context instanceof Activity)) {
             return;
         }
         nativeDepth++;
         try {
             ensureEditor(context);
+            configureEditor(wantMultiline);
             Activity activity = (Activity) context;
             ViewGroup root = (ViewGroup) activity.getWindow().getDecorView();
             if (editor.getParent() == null) {

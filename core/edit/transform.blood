@@ -428,7 +428,7 @@ pub fn selection_transform_text(s: State, old: TextBox) -> TextBox {
             text: old.text.clone(), size: old.size, color: old.color, rot: old.rot,
         },
         .Rotate => {
-            let h = text_box_height(old)
+            let h = text_box_height_in(s, old)
             let cx = (b.x0 + b.x1) * 0.5
             let cy = (b.y0 + b.y1) * 0.5
             let ocx = old.x + old.w * 0.5
@@ -450,7 +450,7 @@ pub fn selection_transform_text(s: State, old: TextBox) -> TextBox {
             let ay = s.input.sel_anchor_y
             let sx = s.input.sel_scale_x
             let sy = s.input.sel_scale_y
-            let old_h = text_box_height(old)
+            let old_h = text_box_height_in(s, old)
             let nx0 = ax + (old.x - ax) * sx
             let nx1 = ax + (old.x + old.w - ax) * sx
             let ny0 = ay + (old.y - ay) * sy
@@ -460,7 +460,7 @@ pub fn selection_transform_text(s: State, old: TextBox) -> TextBox {
             let probe = TextBox {
                 x: 0.0, y: 0.0, w: nw, text: old.text.clone(), size: nsz, color: old.color, rot: old.rot
             }
-            let nh = text_box_height(probe)
+            let nh = text_box_height_in(s, probe)
             let sel_cy = (b.y0 + b.y1) * 0.5
             let ny = if ay < sel_cy - 0.01 { ny0 }
                 else if ay > sel_cy + 0.01 { ny1 - nh }

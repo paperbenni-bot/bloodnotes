@@ -14,6 +14,7 @@ Package {
             allow_callbacks: ["blood_ui_live_relayout_cb"]
         },
         Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "ui.doc", source: .Blood },
         Dep { name: "ui.android", source: .Blood, allow_ffi: true },
     ]
     ffi: Ffi {
@@ -43,6 +44,7 @@ Package {
             "blood_android_cache_delete",
             "blood_android_set_immersive",
             "blood_android_ime_show",
+            "blood_android_ime_show_editor",
             "blood_android_ime_resume",
             "blood_android_ime_hide",
             "blood_android_ime_select",

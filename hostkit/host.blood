@@ -756,9 +756,11 @@ pub fn shutdown_pdf_worker() needs { bnpdf.Pdfium } {
 
 /// Exports the open notebook's pages as vector ink over its original PDF bytes. The host
 /// reads `data` from the linked/embedded PDF and writes the returned annotated copy.
-pub fn export_pdf(s: bn.State, data: [u8]) -> Option<Vec<u8>> needs { bnpdf.Pdfium } {
+pub fn export_pdf(
+    s: bn.State, data: [u8], layout: |bn.TextBox| -> bn.TextLayout,
+) -> Option<Vec<u8>> needs { bnpdf.Pdfium } {
     let .Some((ni, _)) = s.page_slot() else { return .None }
     let nb = s.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 { return .None }
-    bnpdf.export_doc(data, nb.pages.view_of(), nb.page_w, nb.page_h)
+    bnpdf.export_doc(data, nb.pages.view_of(), nb.page_w, nb.page_h, layout)
 }

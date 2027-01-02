@@ -44,6 +44,7 @@ extern service AndroidWindowHost {
 /// edits a tiny hidden EditText and streams full UTF-8 text + UTF-16 selection back.
 extern service AndroidImeHost {
     fn show(handle: u64, text: [u8]) -> u64 = "blood_android_ime_show"
+    fn show_editor(handle: u64, text: [u8]) -> u64 = "blood_android_ime_show_editor"
     fn resume(handle: u64) -> u64 = "blood_android_ime_resume"
     fn hide(handle: u64) -> u64 = "blood_android_ime_hide"
     fn select(handle: u64, start: i32, end: i32) -> u64 = "blood_android_ime_select"
@@ -247,7 +248,7 @@ fn prepare_pdf_view(handle: u64, mut app: App) -> bool needs { AndroidStorageHos
 }
 
 /// Exports a copy of the open notebook's PDF with all ink as vector paths into the folder.
-fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpdf.Pdfium } {
+fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
     let .Some((ni, _)) = s.page_slot() else {
         bn.set_notice(mut s, "Open a notebook first.")
         return
@@ -257,7 +258,11 @@ fn export_current(handle: u64, mut s: bn.State) needs { AndroidStorageHost, bnpd
         bn.set_notice(mut s, "This notebook is not backed by a PDF.")
         return
     }
-    let .Some((out_bytes, name)) = bnhost.export_pdf_payload(mut s, |n| read_storage(handle, n)) else {
+    let pb = s.host.text_path_breaks
+    let .Some((out_bytes, name)) = bnhost.export_pdf_payload(mut s, |n| read_storage(handle, n),
+        |tb: bn.TextBox| -> bn.TextLayout {
+            bnhost.measure_text_layout(handle, tb.text, tb.size, tb.w, pb)
+        }) else {
         bn.set_notice(mut s, "PDF export failed.")
         return
     }
@@ -274,6 +279,7 @@ pub fn blood_android_open(snapshot: [u8]) -> u64 {
     let _ = snapshot
     let state = bn.State.new()
     state.input.fling_host_ticks = true
+    state.host.text_path_breaks = true
     let app = App {
         state
         surface: ui.android.Surface.new<bn.Msg>(384u64, ui.tokens.Theme.Light)
@@ -327,11 +333,12 @@ fn handle_wire_event(
                 app.state.overlay_text = text_str.clone()
             } else if app.ime_kind == 2u64 {
                 bn.set_search_text(mut app.state, text_str.clone())
-            } else if app.ime_kind == 3u64 {
-                bn.set_text_draft(mut app.state, text_str.clone())
+            } else if app.ime_kind == 4u64 {
+                apply_ime_editor_text(mut app, text_str.clone(), a, b)
             }
             app.ime_last_text = text_str.clone()
-            app.ime_pending_sel = true
+            app.ime_pending_sel = app.ime_kind != 4u64
+            let _ = bnhost.refresh_text_layouts(mut app.state, handle)
             app.ime_sel_a = a
             app.ime_sel_b = b
             if a < b {
@@ -511,6 +518,7 @@ fn tick_android_frame(
     now_ns: u64,
 ) needs { AndroidStorageHost, AndroidCacheHost, AndroidImeHost, bnpdf.Pdfium, ui.WindowHost } {
     let hint_changed = bn.update_editor_hints(mut app.state, now_ns)
+    let _ = bnhost.refresh_text_layouts(mut app.state, handle)
     let tick_busy = app.state.input.fling_active || app.state.ink.tile_pending
         || bn.any_scroll_fling_active(app.state) || bnhost.pdf_wants_frame(app.state)
     bn.fling_tick(mut app.state, now_ns)
@@ -546,7 +554,7 @@ fn tick_android_frame(
         app.surface.inner.window.invalidate()
     }
     ui.android.Surface.frame_with(mut app.surface, app.state, handle, bn.draw)
-    if app.ime_active && app.ime_pending_sel {
+    if app.ime_active && app.ime_kind != 4u64 && app.ime_pending_sel {
         let sel_ev = ui.engine.HostEvent {
             kind: ui.ios.EV_SELECT
             mods: 0u32
@@ -592,6 +600,7 @@ fn same_u32_list(a: Vec<u32>, b: Vec<u32>) -> bool {
 
 fn prepare_android_idle(handle: u64, mut app: App) needs { AndroidStorageHost, bnpdf.Pdfium, ui.WindowHost } {
     ensure_page_loaded(handle, mut app)
+    let text_layout_changed = bnhost.refresh_text_layouts(mut app.state, handle)
     let view_changed = prepare_pdf_view(handle, mut app)
     let hi_changed = bnhost.prepare_pdf_hi_pages(mut app.state, handle)
     let search_changed = if bn.search_work_pending(app.state) { index_one_search(handle, mut app) } else { false }
@@ -615,29 +624,64 @@ fn prepare_android_idle(handle: u64, mut app: App) needs { AndroidStorageHost, b
             || prev_page_w != app.state.ink.tile_page_w
             || !same_u32_list(prev_imgs, app.state.ink.tile_images)
     } else { false }
-    if view_changed || hi_changed || search_changed || previews_changed || ink_changed
+    if view_changed || hi_changed || search_changed || previews_changed || ink_changed || text_layout_changed
         || (idle_ink && app.state.ink.tile_pending) {
         app.surface.inner.window.invalidate()
         app.dirty = true
     }
 }
 
-/// Keeps the hidden Android EditText in step with Blood's focused simple text field.
+fn apply_ime_editor_text(mut app: App, text: str, anchor_u16: i32, caret_u16: i32) {
+    if !app.state.text.active { return }
+    let sel = bn.text_selection_utf16(text, anchor_u16, caret_u16)
+    let old_text = if app.state.text.doc is .Some(doc) {
+        ui.SharedDocument.text(doc).to_owned()
+    } else { "" }
+    if old_text == text {
+        bn.position_text_pane(mut app.state, sel)
+        app.dirty = true
+        app.surface.inner.window.invalidate()
+        return
+    }
+    let .Some(doc0) = std.Option.take(mut app.state.text.doc) else {
+        bn.set_text_draft_selection(mut app.state, text, anchor_u16, caret_u16)
+        return
+    }
+    let doc = doc0
+    let field_id = bn.page_text_editor_id(app.state.page_ix)
+    let rev = ui.SharedDocument.rev(doc)
+    let full = ui.doc.Selection { anchor: 0u64, caret: ui.SharedDocument.len(doc) }
+    let delta = app.surface.inner.window.edit_document(
+        mut doc, field_id, rev, ui.doc.Edit.Replace { selection: full, text: text.clone() }
+    )
+    app.state.text.doc = .Some(move doc)
+    if delta is .Some(_) {
+        app.state.text.draft = text.clone()
+        bn.position_text_pane(mut app.state, sel)
+        app.state.content_rev += 1u64
+    } else {
+        bn.set_text_draft_selection(mut app.state, text, anchor_u16, caret_u16)
+    }
+    app.dirty = true
+    app.surface.inner.window.invalidate()
+}
+
+/// Keeps the hidden Android EditText in step with Blood's focused simple field or page editor.
 fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost, ui.WindowHost } {
     let focused = app.surface.inner.window.focused()
     let search_id = ui.key("home_root").child("home_col").child("header").child("search").child("search_field")
     let editor_search_id = ui.key("editor_root").child("search_wrap").child("search_panel").child("search_row").child("search_field")
     let home_dialog_id = ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
     let editor_dialog_id = ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
-    let text_field_id = ui.key("editor_root").child("text_input")
+    let text_field_id = bn.page_text_editor_id(app.state.page_ix)
     let found_kind: u64 = if focused.is_none() { 0u64 }
         else if focused == home_dialog_id || focused == editor_dialog_id { 1u64 }
         else if focused == search_id || focused == editor_search_id { 2u64 }
-        else if focused == text_field_id { 3u64 }
+        else if app.state.text.active && focused == text_field_id { 4u64 }
         else { 0u64 }
     let found_text = if found_kind == 1u64 { app.state.overlay_text.clone() }
         else if found_kind == 2u64 { app.state.search_text.clone() }
-        else if found_kind == 3u64 { app.state.text.draft.clone() }
+        else if found_kind == 4u64 { app.state.text.draft.clone() }
         else { "" }
     if found_kind != 0u64 {
         if !app.ime_active || app.ime_kind != found_kind {
@@ -647,14 +691,22 @@ fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost,
             app.ime_sent_a = -1i32
             app.ime_sent_b = -1i32
             app.ime_last_text = found_text.clone()
-            let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
+            if found_kind == 4u64 {
+                let _ = AndroidImeHost.show_editor(handle, std.bytes.of_str(found_text))
+            } else {
+                let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
+            }
         } else if found_text != app.ime_last_text {
             // App code reset the field (e.g. search clear button): reseed the hidden editor.
             app.ime_last_text = found_text.clone()
             app.ime_pending_sel = false
             app.ime_sent_a = -1i32
             app.ime_sent_b = -1i32
-            let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
+            if found_kind == 4u64 {
+                let _ = AndroidImeHost.show_editor(handle, std.bytes.of_str(found_text))
+            } else {
+                let _ = AndroidImeHost.show(handle, std.bytes.of_str(found_text))
+            }
         } else if kind == ui.engine.EV_UP {
             let _ = AndroidImeHost.resume(handle)
         }

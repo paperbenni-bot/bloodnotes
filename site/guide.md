@@ -43,13 +43,12 @@
    press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
    tooltip; the top bar order is Back, then Search. The **T** text tool places editable text
    boxes: tap empty page space to create one or tap an existing box to edit it inline on the
-   page — the wrapped draft and caret render in place and the Android keyboard opens as soon as
-   the box starts editing (or desktop keys type). Pick a pen colour and text size in the
+   page using pkg/ui's real multiline editor (native caret/selection, Shift/Ctrl/word/line
+   selection, clipboard, undo/redo, IME preedit, Enter newlines); the Android keyboard opens as
+   soon as the box starts editing (or desktop keys type). Pick a pen colour and text size in the
    options pill, press Done/check or Back to commit (one undo step), or Delete to remove the
-   box. Text wraps to its box width, appears in thumbnails/page previews, and is exported to
-   PDF as real selectable text. Inline page text editing currently uses a custom hidden input
-   with app-drawn wrapping/caret rather than `pkg/ui`'s standard multiline field, so standard
-   field selection shortcuts and caret/bbox metric parity are deferred to a future migration. If you use a stylus, holding its barrel button
+   box. Text wraps to its box width using the same measured layout as selection bbox/hit-testing,
+   thumbnails/page previews and annotated PDF export (real selectable text). If you use a stylus, holding its barrel button
    temporarily turns the pen into an eraser (including mid-stroke) and releasing returns to the
    selected pen/highlighter. On Linux desktop, X11/XWayland is the default: the app uses XInput
    2.4 on a second XCB connection for tablet pressure, eraser tip and barrel button without
@@ -290,5 +289,6 @@ vector fallback renderer. `--size WxH` sets the logical viewport size (e.g.
 ```sh
 blood pkg fetch && blood check && blood test
 ./scripts/build-linux.sh                                      # self-contained build/bloodnotes-linux (PDFium embedded)
+./scripts/build-appimage.sh                                   # build/bloodnotes-linux.AppImage (needs appimagetool)
 ANDROID_HOME=... ANDROID_NDK_HOME=... ./scripts/build-apk.sh   # build/bloodnotes.apk
 ```

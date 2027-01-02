@@ -32,7 +32,16 @@ v0.2.1 can still find the next update.
 Linux: the single `bloodnotes-0.17.0-linux-x86_64` download is self-contained (PDFium is
 embedded and extracted to a per-user cache on launch); the `.tar.gz` contains the same
 single binary. The in-app updater replaces that one executable, so no sibling `libpdfium.so`
-is needed or moved around.
+is needed or moved around. CI also builds a versioned AppImage
+(`bloodnotes-<version>-linux-x86_64.AppImage`): it embeds the real binary and
+`libpdfium.so` directly in its AppImage filesystem, so it foregoes the self-extracting
+launcher/cache wrapper, and the in-app updater replaces the original `.AppImage` file (not
+the read-only mount) when an update is installed.
+
+> **Unreleased after v0.17.0 — AppImage release + inline text editing on pkg/ui's real multiline editor.**
+> - **AppImage CI release.** CI packages the real Linux binary + `libpdfium.so` into `bloodnotes-<version>-linux-x86_64.AppImage` with an `AppRun` and no self-extracting launcher/cache wrapper, smoke-tests it in isolation, and publishes it with continuous and tag releases. The in-app updater downloads `.AppImage` assets and replaces the original `APPIMAGE` file.
+> - **Real pkg/ui multiline text editor.** Inline page text boxes now use pkg/ui's `View.editor`/`SharedDocument`: native 2D caret and selection painting, Shift/Ctrl/Word/line selection shortcuts, clipboard, undo/redo, IME preedit and Enter newlines replace the custom hidden 1×1 field/manual caret. Android's hidden EditText bridge gains a multiline mode and keeps UTF-16 selection snapshots in sync with the shared document.
+> - **Shared measured text layout.** Host font measurements feed one wrapping/layout model used by the editor, selection bbox/hit-testing/transforms, page thumbnails/previews and PDF text export; hostless CLI export falls back to pkg/ui's deterministic headless metrics.
 
 > **Status: v0.17.0 — Linux X11/XWayland input bridge (tablet pressure, touchscreen pan/pinch, touchpad pinch and horizontal scroll), Linux tool shortcuts with hover shortcut tooltips, `--size`-friendly 1280×720 desktop windows, fixed text drag previews, scroll-view wheel fixes, and a Native Wayland settings toggle.**
 > - **Linux X11/XWayland input.** Desktop sessions now default to X11/XWayland, so the window manager draws minimize/maximize/close decorations. A second XCB connection with XInput 2.4 supplies graphics-tablet pressure, eraser tip and barrel buttons without needing raw `/dev/input` permissions; raw touch events provide touchscreen two-finger pan/pinch (single-finger touch uses X11 pointer emulation), XI 2.4 pinch gestures drive trackpad zoom, horizontal scroll valuators drive two-finger horizontal panning, and raw evdev remains a fallback for native Wayland/older X servers. X11 ignores non-left button releases so releasing a stylus barrel button mid-stroke no longer ends the stroke.
@@ -433,12 +442,14 @@ refreshed only for major visual releases, not for every app release.
   Search or any dialog text field opens the system keyboard through the hidden-EditText IME
   bridge with selection and caret sync.
 - **Text tool.** The **T** toolbar button places editable text boxes on any page: tap empty
-  space to create, tap a box to edit it; the wrapped draft and caret appear inline on the page
-  (Android IME opens immediately on focus, or desktop keyboard), with colour/size in the
-  options pill and Done/Delete beside them. Text boxes are selectable, movable, scalable and
-  deletable with the selection tools. Text wraps to the box width, draws crisp with the real UI
-  font at every zoom, appears in page thumbnails and page-manager previews through the shared
-  bitmap preview rasterizer, and is written into annotated PDF exports as real selectable text.
+  space to create, tap a box to edit it inline using pkg/ui's real multiline `View.editor` /
+  `SharedDocument` (native 2D caret/selection, selection shortcuts, clipboard, undo/redo, IME
+  preedit and Enter newlines), with colour/size in the options pill and Done/Delete beside
+  them. Android's hidden-EditText bridge runs in multiline mode for page boxes and keeps the
+  UTF-16 selection in sync. Text boxes are selectable, movable, scalable and deletable with
+  the selection tools. One host-measured layout model wraps text for the editor, bbox/hit
+  testing/transforms, thumbnails/page previews and annotated PDF export; text draws crisp with
+  the real UI font at every zoom and exports as real selectable PDF text.
 - **Search.** The home top bar searches the whole library and the editor search button (left
   side of the top bar, immediately right of Back) searches the open notebook. Matches cover notebook/page
   titles, typed text boxes, archived page text and PDF text extracted via PDFium; matching
@@ -484,8 +495,8 @@ refreshed only for major visual releases, not for every app release.
   generation and lazy-page followups through inline host callbacks. Platform crates keep only
   real platform differences: SAF/JNI vs filesystem and zenity, Android IME/system-bars/raw
   touch vs Linux X11/XWayland + XInput 2.4 input bridge/window backend selection, and update
-  installation (Linux self-contained launcher updater vs Android `UpdateBridge` Java shim for
-  HTTP + `PackageInstaller`). Linux additionally supports mouse-wheel and two-finger scrolling
+  installation (Linux AppImage / self-contained launcher updater vs Android `UpdateBridge`
+  Java shim for HTTP + `PackageInstaller`). Linux additionally supports mouse-wheel and two-finger scrolling
   across the app, horizontal two-finger pan, Ctrl/Cmd+wheel or pinch zoom, tool shortcuts
   (P/H/E/T/S/V/G, L/O/R/Y, Q/W, Shift+E), hover shortcut tooltips, Cmd/Ctrl+Z /
   Cmd/Ctrl+Shift+Z undo/redo, Esc back and Delete/Backspace selection delete.
@@ -750,8 +761,9 @@ linux/                bn_linux — desktop window, folder/PDF load + save, agent
 site/                 VitePress website
 tools/icons/          build-time Lucide → base64 alpha masks (pkg/svg)
 examples/             lecture.typ + lecture.pdf sample used in screenshots and CI
-scripts/              build-linux.sh, build-apk.sh, build-site.sh, linux-clang
-.github/workflows/    CI: test → APK + Linux bundle + site → continuous/tag release → Pages
+scripts/              build-linux.sh, build-appimage.sh, build-apk.sh, build-site.sh,
+                      pack_linux.py, linux-clang
+.github/workflows/    CI: test → APK + Linux binary/tar/AppImage + site → continuous/tag release → Pages
 ```
 
 - **Blood side.** The UI is `bn.draw(State, ui.View<Msg>)` and `bn.on(State, Msg, ui.Cmds<Msg>)`
@@ -788,7 +800,11 @@ scripts/              build-linux.sh, build-apk.sh, build-site.sh, linux-clang
   executable; the launcher extracts them into a per-user content-addressed runtime cache,
   supplies the library search path and execs the real binary. The real inner binary is also
   patched to rpath `$ORIGIN` when `patchelf` is available, and the updater replaces the outer
-  launcher via `BLOODNOTES_LAUNCHER`. `linux/host_linux.c` prefers X11/XWayland
+  launcher via `BLOODNOTES_LAUNCHER`. `scripts/build-appimage.sh` packages the same real
+  binary and `libpdfium.so` into a single AppImage (`AppRun` puts `usr/lib` on
+  `LD_LIBRARY_PATH`, no launcher/cache extraction needed); its updater selects the `.AppImage`
+  release asset and replaces the file named by the runtime's `APPIMAGE` environment variable.
+  `linux/host_linux.c` prefers X11/XWayland
   for WM decorations and adds an XInput 2.4 bridge (tablet pressure/tool/barrel, touchscreen
   pan/pinch, trackpad pinch and horizontal scroll, live Scene viewport size) with an evdev
   fallback; Settings can opt into native Wayland for the next launch (grayed out on Android).
@@ -807,6 +823,10 @@ blood test                                   # 74 tests
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3
 # and a C compiler for the launcher)
 ./scripts/build-linux.sh
+
+# AppImage from those intermediates (no launcher involved; needs appimagetool on PATH or
+# APPIMAGETOOL=/path/to/appimagetool and rsvg-convert or ImageMagick convert for the icon)
+./scripts/build-appimage.sh                  # -> build/bloodnotes-linux.AppImage
 
 # Android arm64 APK (needs Android SDK 34, build-tools 35, NDK r27+, JDK; bundles
 # libpdfium.so for android-arm64)

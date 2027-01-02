@@ -243,7 +243,10 @@ fn paper_thumb_base(template: u8, pw: f32, ph: f32, w: u64, h: u64) -> Vec<u8> {
 
 /// Composites all ink strokes of `page` over an existing opaque RGBA8 base image, scaling page
 /// points to the thumbnail dimensions.
-pub fn thumb_overlay_ink(base: [u8], w: u32, h: u32, page: Page, page_w: f32, page_h: f32) -> Vec<u8> {
+pub fn thumb_overlay_ink_layouts(
+    base: [u8], w: u32, h: u32, page: Page, page_w: f32, page_h: f32,
+    layouts: [TextLayout],
+) -> Vec<u8> {
     let wu = w.to_u64()
     let hu = h.to_u64()
     let n = wu * hu
@@ -284,15 +287,40 @@ pub fn thumb_overlay_ink(base: [u8], w: u32, h: u32, page: Page, page_w: f32, pa
         }
     }
     if page.texts.len() > 0u64 {
-        draw_page_text_bitmap(mut out, wu, hu, page, page_w, page_h)
+        draw_page_text_bitmap_layouts(mut out, wu, hu, page, page_w, page_h, layouts)
     }
     move out
+}
+
+fn fallback_page_text_layouts(page: Page) -> Vec<TextLayout> {
+    let layouts: Vec<TextLayout> = []
+    for ti in 0..page.texts.len() {
+        let tb = page.texts[ti]
+        layouts.push(text_layout_fallback(
+            tb.text, std.num.clamp<f32>(tb.size, 1.0, 500.0), std.num.max<f32>(tb.w, 1.0), false
+        ))
+    }
+    move layouts
+}
+
+/// Headless fallback: composites strokes and deterministic fallback text layouts.
+pub fn thumb_overlay_ink(base: [u8], w: u32, h: u32, page: Page, page_w: f32, page_h: f32) -> Vec<u8> {
+    let layouts = fallback_page_text_layouts(page)
+    thumb_overlay_ink_layouts(base, w, h, page, page_w, page_h, layouts.view_of())
 }
 
 /// Full paper-page thumbnail (template base + ink overlay).
 pub fn render_paper_thumbnail(template: u8, page: Page, page_w: f32, page_h: f32, w: u32, h: u32) -> Vec<u8> {
     let base = paper_thumb_base(template, page_w, page_h, w.to_u64(), h.to_u64())
     thumb_overlay_ink(base.view_of(), w, h, page, page_w, page_h)
+}
+
+pub fn render_paper_thumbnail_layouts(
+    template: u8, page: Page, page_w: f32, page_h: f32, w: u32, h: u32,
+    layouts: [TextLayout],
+) -> Vec<u8> {
+    let base = paper_thumb_base(template, page_w, page_h, w.to_u64(), h.to_u64())
+    thumb_overlay_ink_layouts(base.view_of(), w, h, page, page_w, page_h, layouts)
 }
 
 // --- library thumbnail state helpers --------------------------------------

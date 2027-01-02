@@ -216,10 +216,24 @@ fn prepare_pdf_view(mut s: bn.State, host: u64) needs { bnpdf.Pdfium, ui.WindowH
     let _ = bnhost.prepare_pdf_view_bytes(mut s, host, |name| load_note_file(dir, name))
 }
 
-/// Builds the annotated PDF bytes for the open notebook (loading lazy pages first).
-fn export_build_pdf(mut s: bn.State) -> Option<(Vec<u8>, str)> needs { std.sys.Fs, bnpdf.Pdfium } {
+/// Builds the annotated PDF bytes using real host font layout (interactive exports).
+fn export_build_pdf_host(
+    mut s: bn.State, host: u64, path_breaks: bool,
+) -> Option<(Vec<u8>, str)> needs { std.sys.Fs, bnpdf.Pdfium, ui.WindowHost } {
     let dir = s.host.notes_path.clone()
-    bnhost.export_pdf_payload(mut s, |name| load_note_file(dir, name))
+    bnhost.export_pdf_payload(mut s, |name| load_note_file(dir, name),
+        |tb: bn.TextBox| -> bn.TextLayout {
+            bnhost.measure_text_layout(host, tb.text, tb.size, tb.w, path_breaks)
+        })
+}
+
+/// Hostless CLI export fallback (deterministic pkg/ui headless metrics).
+fn export_build_pdf_cli(mut s: bn.State) -> Option<(Vec<u8>, str)> needs { std.sys.Fs, bnpdf.Pdfium } {
+    let dir = s.host.notes_path.clone()
+    bnhost.export_pdf_payload(mut s, |name| load_note_file(dir, name),
+        |tb: bn.TextBox| -> bn.TextLayout {
+            bn.text_layout_fallback(tb.text, tb.size, tb.w, false)
+        })
 }
 
 /// Exports the open notebook's PDF with all ink as vector paths into the notes folder (CLI).
@@ -229,7 +243,7 @@ fn export_current_pdf(mut s: bn.State) -> str needs { std.sys.Fs, bnpdf.Pdfium }
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 {
         return "This notebook is not backed by a PDF."
     }
-    let .Some((out_bytes, name)) = export_build_pdf(mut s) else {
+    let .Some((out_bytes, name)) = export_build_pdf_cli(mut s) else {
         return "PDF export failed."
     }
     ensure_dir(s.host.notes_path)
@@ -239,13 +253,15 @@ fn export_current_pdf(mut s: bn.State) -> str needs { std.sys.Fs, bnpdf.Pdfium }
 }
 
 /// Interactive export: asks the user where to save via a native save dialog.
-fn export_current_pdf_choose(mut s: bn.State) -> str needs { std.sys.Fs, bnpdf.Pdfium, std.sys.Process } {
+fn export_current_pdf_choose(mut s: bn.State) -> str needs { std.sys.Fs, bnpdf.Pdfium, std.sys.Process, ui.WindowHost } {
     let .Some((ni, _)) = s.page_slot() else { return "Open a notebook first." }
     let nb = s.doc.notebooks[ni]
     if nb.pdf_pages == 0u32 || nb.pdf.len() == 0u64 {
         return "This notebook is not backed by a PDF."
     }
-    let .Some((out_bytes, name)) = export_build_pdf(mut s) else {
+    let host = s.host.window_host
+    let pb = s.host.text_path_breaks
+    let .Some((out_bytes, name)) = export_build_pdf_host(mut s, host, pb) else {
         return "PDF export failed."
     }
     let suggested = if s.host.notes_path.len() > 0u64 {
@@ -480,6 +496,7 @@ fn linux_on(
             s.update.stage = bn.UpdateStage.Failed
         }
     }
+    let _ = bnhost.refresh_text_layouts(mut s, s.host.window_host)
     prepare_pdf_view(mut s, s.host.window_host)
     let _ = bnhost.prepare_pdf_hi_pages(mut s, s.host.window_host)
     let _ = bnhost.prepare_pdf_thumbs(mut s, s.host.window_host)
@@ -717,6 +734,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
         bnupd.reset_status(updater_dir)
     }
     let api = bnupd.api_url()
+    let appimage_update = bnupd.running_appimage()
     let local_api = api.starts_with("http://")
     let fetch_cfg = http.ClientFetchConfig { allow_http: local_api, allow_private_ips: local_api }
     state.host.updater_dir = updater_dir.clone()
@@ -727,6 +745,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
         defer sh.close()
         let host = ui.Window.host_handle(sh)
         state.host.window_host = host
+        let _ = bnhost.refresh_text_layouts(mut state, host)
         if interactive {
             let sc = ui.Window.ui_scale(sh)
             bn.set_display_scale(mut state, if sc > 0.0 { sc } else { 1.0 })
@@ -742,7 +761,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                 if state.pages_open { prepare_page_thumbs(mut state) }
                 provide { std.sys.Host, std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.ClientFetch(fetch_cfg) } {
                     scope {
-                        let task = fork { bnupd.worker(updater_dir, api) }
+                        let task = fork { bnupd.worker(updater_dir, api, appimage_update) }
                         provide { LinuxHost } {
                             LinuxHost.tablet_start(state.host.window_host)
                             sh.run_with(mut scene, mut state, 16u64, linux_draw, linux_on)
@@ -766,6 +785,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Proces
                         let cmd = std.text.trim(cmds[ci])
                         if cmd.len() > 0u64 {
                             bn.run_script(mut state, cmd)
+                            let _ = bnhost.refresh_text_layouts(mut state, host)
                             prepare_pdf_view(mut state, host)
                             let _ = bnhost.prepare_pdf_thumbs(mut state, host)
                             bnhost.wait_pdf_ready(mut state, host)

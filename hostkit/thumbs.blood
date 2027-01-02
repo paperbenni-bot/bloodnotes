@@ -87,9 +87,12 @@ pub fn library_thumb_dims(nb: bn.Notebook) -> bn.ThumbDims {
 }
 
 /// Builds a paper-page thumbnail (template base + ink overlay) in memory.
-pub fn build_paper_thumb(nb: bn.Notebook, page: bn.Page, dims: bn.ThumbDims) -> Vec<u8> {
+pub fn build_paper_thumb(
+    nb: bn.Notebook, page: bn.Page, dims: bn.ThumbDims, host: u64, path_breaks: bool,
+) -> Vec<u8> needs { ui.WindowHost } {
     let tpl = bn.page_template(nb, page)
-    bn.render_paper_thumbnail(tpl, page, nb.page_w, nb.page_h, dims.w, dims.h)
+    let layouts = page_text_layouts(host, page, path_breaks)
+    bn.render_paper_thumbnail_layouts(tpl, page, nb.page_w, nb.page_h, dims.w, dims.h, layouts.view_of())
 }
 
 /// Builds a PDF-page thumbnail synchronously (mutex-serialized; call once per idle tick on a
@@ -100,9 +103,12 @@ pub fn build_pdf_thumb(
     nb: bn.Notebook,
     page: bn.Page,
     dims: bn.ThumbDims,
-) -> Option<Vec<u8>> needs { bnpdf.Pdfium } {
+    host: u64,
+    path_breaks: bool,
+) -> Option<Vec<u8>> needs { bnpdf.Pdfium, ui.WindowHost } {
     let base = bnpdf.render_page_thumbnail(pdf_data, pdf_ix, dims.w, dims.h) ?? return .None
-    .Some(bn.thumb_overlay_ink(base.view_of(), dims.w, dims.h, page, nb.page_w, nb.page_h))
+    let layouts = page_text_layouts(host, page, path_breaks)
+    .Some(bn.thumb_overlay_ink_layouts(base.view_of(), dims.w, dims.h, page, nb.page_w, nb.page_h, layouts.view_of()))
 }
 
 // --- page manager grid previews ---------------------------------------------
@@ -203,8 +209,12 @@ pub fn page_thumbs_pending(s: bn.State) -> bool {
 }
 
 /// Composites page annotations over a worker-rendered PDF preview base image.
-pub fn overlay_worker_thumb(base: [u8], nb: bn.Notebook, page: bn.Page, dims: bn.ThumbDims) -> Vec<u8> {
-    bn.thumb_overlay_ink(base, dims.w, dims.h, page, nb.page_w, nb.page_h)
+pub fn overlay_worker_thumb(
+    base: [u8], nb: bn.Notebook, page: bn.Page, dims: bn.ThumbDims,
+    host: u64, path_breaks: bool,
+) -> Vec<u8> needs { ui.WindowHost } {
+    let layouts = page_text_layouts(host, page, path_breaks)
+    bn.thumb_overlay_ink_layouts(base, dims.w, dims.h, page, nb.page_w, nb.page_h, layouts.view_of())
 }
 
 pub fn put_page_thumb(
