@@ -1330,6 +1330,20 @@ fn selection_overlay_top(mut v: ui.View<Msg>, s: State, page: Page, g: PageGeom,
     if s.input.gesture == Gesture.MoveSelection && s.input.sel_action != .Idle {
         let b = s.input.sel_bbox
         let lb = selection_live_bbox(s) ?? b
+        let src_pi = s.page_ix
+        let target_pi = if is_continuous_layout(s) && s.input.sel_action == .Move
+            && s.input.sel_target_page < layout_page_count(s)
+        {
+            s.input.sel_target_page
+        } else {
+            src_pi
+        }
+        let tg = if is_continuous_layout(s) {
+            continuous_page_geom(s, target_pi, area_w, area_h)
+        } else {
+            g
+        }
+        let (off_x, off_y) = selection_page_offset(s, target_pi, src_pi)
         let nbw = std.num.max<f32>(lb.x1 - lb.x0, 1.0)
         let nbh = std.num.max<f32>(lb.y1 - lb.y0, 1.0)
         let lcx = g.x + (lb.x0 + lb.x1) * 0.5 * g.scale
@@ -1355,17 +1369,20 @@ fn selection_overlay_top(mut v: ui.View<Msg>, s: State, page: Page, g: PageGeom,
                 }
             }
         }
-        // Selected text boxes render at their live transformed page positions/sizes.
+        // Selected text boxes render at their live transformed page positions/sizes (on the
+        // destination page when a continuous-layout move lands there).
         let src = if s.input.pending_valid { s.input.pending_page.clone() } else { page.clone() }
         if s.input.text_selection.len() > 0u64 {
-            page_box(mut v, "sel_txt_layer", g, area_w, area_h) { mut v =>
+            page_box(mut v, "sel_txt_layer", tg, area_w, area_h) { mut v =>
                 for k in 0..s.input.text_selection.len() {
                     let ti = s.input.text_selection[k]
                     if ti < src.texts.len() {
                         let tb = src.texts[ti]
                         if tb.text.len() == 0u64 { continue }
                         let ptb = selection_transform_text(s, tb)
-                        page_text_node(mut v, s, "sel_txt_$ti", rot_text_sel_slot(k), ptb, g)
+                        ptb.x -= off_x
+                        ptb.y -= off_y
+                        page_text_node(mut v, s, "sel_txt_$ti", rot_text_sel_slot(k), ptb, tg)
                     }
                 }
             }
@@ -2119,8 +2136,11 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         .Send(Msg.Move { x: ev.x, y: ev.y, p: s.input.pressure, t_ns: ev.time_ns })
                     } else {
                         let (pxp, pyp) = screen_to_page(g2, ev.x, ev.y)
-                        let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
-                        let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
+                        // A continuous-layout selection drag keeps unclamped page coordinates so
+                        // it can cross page gaps and reach the adjacent page.
+                        let free = continuous_now && s.input.gesture == Gesture.MoveSelection
+                        let cx = if free { pxp } else { std.num.clamp<f32>(pxp, 0.0, pw2) }
+                        let cy = if free { pyp } else { std.num.clamp<f32>(pyp, 0.0, ph2) }
                         .Send(Msg.Move { x: cx, y: cy, p: s.input.pressure, t_ns: ev.time_ns })
                     }
                 }

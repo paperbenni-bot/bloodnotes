@@ -126,7 +126,13 @@ fn commit_pending(mut s: State) {
     if !s.input.pending_valid { return }
     s.input.pending_valid = false
     let .Some((ni, pi)) = s.page_slot() else { return }
-    s.history.undo.push(s.input.pending_page.clone())
+    let entry = HistoryEntry {
+        page_ix: pi
+        page: s.input.pending_page.clone()
+        before_ix: pi
+        after_ix: pi
+    }
+    s.history.undo.push(move entry)
     if s.history.undo.len() > 40u64 { s.history.undo = s.history.undo.slice(1u64, s.history.undo.len()) }
     s.history.redo.clear()
     s.input.pending_page = Page {}
@@ -1090,13 +1096,32 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let .Some((ni, pi)) = s.page_slot() else { return move cmds }
             if s.history.undo.len() == 0u64 { return move cmds }
             clear_selection(mut s)
-            let cur = s.doc.notebooks[ni].pages[pi].clone()
-            let prev = s.history.undo.pop() ?? Page {}
-            s.history.redo.push(move cur)
-            s.doc.notebooks[ni].pages[pi] = move prev
+            let entry = s.history.undo.pop() ?? HistoryEntry {}
+            let pages_n = s.doc.notebooks[ni].pages.len()
+            if entry.page_ix >= pages_n { return move cmds }
+            let redo_entry = HistoryEntry {
+                page_ix: entry.page_ix
+                page: s.doc.notebooks[ni].pages[entry.page_ix].clone()
+                other_ix: entry.other_ix
+                before_ix: entry.before_ix
+                after_ix: entry.after_ix
+            }
+            let touched_other = entry.other_ix != HISTORY_NO_PAGE && entry.other_ix < pages_n
+            if touched_other {
+                redo_entry.other = s.doc.notebooks[ni].pages[entry.other_ix].clone()
+            }
+            s.doc.notebooks[ni].pages[entry.page_ix] = entry.page.clone()
+            s.doc.notebooks[ni].pages[entry.page_ix].loaded = true
+            if touched_other {
+                s.doc.notebooks[ni].pages[entry.other_ix] = entry.other.clone()
+                s.doc.notebooks[ni].pages[entry.other_ix].loaded = true
+            }
+            s.page_ix = if entry.before_ix < pages_n { entry.before_ix } else { pi }
+            s.history.redo.push(move redo_entry)
             s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
             note_ink_structural(mut s)
-            s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            s.doc.notebooks[ni].pages[entry.page_ix].rev = s.ink.rev
+            if touched_other { s.doc.notebooks[ni].pages[entry.other_ix].rev = s.ink.rev }
             mark_dirty(mut s)
         }
         .Redo => {
@@ -1105,14 +1130,33 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let .Some((ni, pi)) = s.page_slot() else { return move cmds }
             if s.history.redo.len() == 0u64 { return move cmds }
             clear_selection(mut s)
-            let cur = s.doc.notebooks[ni].pages[pi].clone()
-            let next = s.history.redo.pop() ?? Page {}
-            s.history.undo.push(move cur)
+            let entry = s.history.redo.pop() ?? HistoryEntry {}
+            let pages_n = s.doc.notebooks[ni].pages.len()
+            if entry.page_ix >= pages_n { return move cmds }
+            let undo_entry = HistoryEntry {
+                page_ix: entry.page_ix
+                page: s.doc.notebooks[ni].pages[entry.page_ix].clone()
+                other_ix: entry.other_ix
+                before_ix: entry.before_ix
+                after_ix: entry.after_ix
+            }
+            let touched_other = entry.other_ix != HISTORY_NO_PAGE && entry.other_ix < pages_n
+            if touched_other {
+                undo_entry.other = s.doc.notebooks[ni].pages[entry.other_ix].clone()
+            }
+            s.doc.notebooks[ni].pages[entry.page_ix] = entry.page.clone()
+            s.doc.notebooks[ni].pages[entry.page_ix].loaded = true
+            if touched_other {
+                s.doc.notebooks[ni].pages[entry.other_ix] = entry.other.clone()
+                s.doc.notebooks[ni].pages[entry.other_ix].loaded = true
+            }
+            s.page_ix = if entry.after_ix < pages_n { entry.after_ix } else { pi }
+            s.history.undo.push(move undo_entry)
             if s.history.undo.len() > 40u64 { s.history.undo = s.history.undo.slice(1u64, s.history.undo.len()) }
-            s.doc.notebooks[ni].pages[pi] = move next
             s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
             note_ink_structural(mut s)
-            s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            s.doc.notebooks[ni].pages[entry.page_ix].rev = s.ink.rev
+            if touched_other { s.doc.notebooks[ni].pages[entry.other_ix].rev = s.ink.rev }
             mark_dirty(mut s)
         }
         .ZoomIn => {

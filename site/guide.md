@@ -48,8 +48,10 @@
    tap **Aspect** in the options pill to lock the aspect ratio for uniform scaling from the
    opposite corner/edge; or drag the knob to rotate strokes and text boxes. Corner scaling a
    text box combines both axis factors so shrinking it never grows the font or wrapped block
-   height. Everything is page-clamped, previewed cheaply, and committed as one undo step; press
-   the icon-only trash button (hold it
+   height. In vertical or horizontal continuous layouts, dragging a selection past a page edge
+   keeps it clamped until the entire selection fits on the adjacent page, then follows the pointer
+   onto that page; releasing moves it with one two-page undo step. Everything is page-clamped,
+   previewed cheaply, and committed as one undo step; press the icon-only trash button (hold it
    for the Delete selection tooltip) to remove the selection. Tap empty space, switch tools or
    press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
    tooltip; the top bar order is Back, then Search. The **T** text tool places editable text

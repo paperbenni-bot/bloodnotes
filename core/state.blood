@@ -2,7 +2,7 @@
 namespace bn
 
 /// Kept in sync with the Android manifest and release tags.
-pub const APP_VERSION: str = "0.18.0"
+pub const APP_VERSION: str = "0.19.0"
 pub const APP_URL: str = "https://paperbenni-bot.github.io/bloodnotes/"
 pub const WAYLAND_ISSUE_URL: str = "https://github.com/anomalyco/blood/issues/14968"
 
@@ -390,6 +390,8 @@ pub struct InputState {
     pub last_y: f32 = 0.0
     /// True when a move-selection drag actually changed the page.
     pub move_changed: bool = false
+    /// Continuous-layout destination page while dragging a selection across page boundaries.
+    pub sel_target_page: u64 = 0u64
     // --- live selection transform (move / 8-handle scale / rotate knob) -----
     pub sel_action: SelectionAction = .Idle
     pub sel_handle: SelectionHandle = .Miss
@@ -413,10 +415,25 @@ pub struct PageManagerState {
     pub scroll: ScrollState = ScrollState {}
 }
 
-/// Per-page undo/redo snapshots for the open page (cleared on navigation).
+/// Sentinel for `HistoryEntry.other_ix` when an edit touched one page only.
+pub const HISTORY_NO_PAGE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+/// One undo/redo step. Ordinary edits snapshot the active page; a selection moved to another
+/// page snapshots both pages and records the active page before/after so undo returns to the
+/// source page and redo returns to the destination.
+pub struct HistoryEntry {
+    pub page_ix: u64 = 0u64
+    pub page: Page = Page {}
+    pub other_ix: u64 = HISTORY_NO_PAGE
+    pub other: Page = Page {}
+    pub before_ix: u64 = 0u64
+    pub after_ix: u64 = 0u64
+}
+
+/// Undo/redo snapshots for the open notebook (cleared on page navigation).
 pub struct HistoryState {
-    pub undo: Vec<Page> = []
-    pub redo: Vec<Page> = []
+    pub undo: Vec<HistoryEntry> = []
+    pub redo: Vec<HistoryEntry> = []
 }
 
 /// Camera/identity signature of a rendered PDF viewport texture.

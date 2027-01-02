@@ -18,9 +18,9 @@ exported as a copy of the original PDF with ink added as real vector path object
 | | |
 |---|---|
 | **Website (start here)** | **https://paperbenni-bot.github.io/bloodnotes/** |
-| **Android APK (v0.18.0, arm64-v8a, Android 9+)** | [bloodnotes-0.18.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.18.0.apk) |
-| **Linux single file (v0.18.0, x86_64)** | [bloodnotes-0.18.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.18.0-linux-x86_64) |
-| **Linux bundle (v0.18.0, x86_64)** | [bloodnotes-0.18.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.18.0-linux-x86_64.tar.gz) |
+| **Android APK (v0.19.0, arm64-v8a, Android 9+)** | [bloodnotes-0.19.0.apk](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.19.0.apk) |
+| **Linux single file (v0.19.0, x86_64)** | [bloodnotes-0.19.0-linux-x86_64](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.19.0-linux-x86_64) |
+| **Linux bundle (v0.19.0, x86_64)** | [bloodnotes-0.19.0-linux-x86_64.tar.gz](https://github.com/paperbenni-bot/bloodnotes/releases/latest/download/bloodnotes-0.19.0-linux-x86_64.tar.gz) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) |
 | **All releases** | https://github.com/paperbenni-bot/bloodnotes/releases |
 | **Continuous build of `main`** | https://github.com/paperbenni-bot/bloodnotes/releases/tag/continuous |
@@ -34,7 +34,7 @@ v0.2.1 can still find the next update.
 key, so Android will refuse to install over them — uninstall once. Every release from v0.2.2
 on uses the same release signing key, so in-app updates work from v0.2.2 onward.
 
-Linux: the single `bloodnotes-0.18.0-linux-x86_64` download is self-contained (PDFium is
+Linux: the single `bloodnotes-0.19.0-linux-x86_64` download is self-contained (PDFium is
 embedded and extracted to a per-user cache on launch); the `.tar.gz` contains the same
 single binary. The in-app updater replaces that one executable, so no sibling `libpdfium.so`
 is needed or moved around. CI also builds a versioned AppImage
@@ -116,7 +116,9 @@ refreshed only for major visual releases, not for every app release.
   opposite corner/edge; corner handles scale freely with a 12° diagonal aspect snap, side
   handles scale one axis, and the `Aspect` chip locks the ratio. Drag inside to move, drag a
   handle to scale, drag the knob to rotate strokes and text boxes, all committed as one undo step and
-  clamped to the page; use the icon-only Delete button (with hold tooltip) in the options pill
+  clamped to the page (in continuous layouts, dragging past a page edge hops the selection to the
+  adjacent page once it fits entirely there, with one two-page undo step); use the icon-only Delete
+  button (with hold tooltip) in the options pill
   to remove the selection. Selected ink and text can be recolored from the stroke palette (outline
   swatches), and selected closed shapes can be filled/refilled or switched back to No fill from
   the adjacent fill palette; each change is a single undoable edit. Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
@@ -449,7 +451,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    85 host tests
+  core_tests.blood    88 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
@@ -526,7 +528,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19. On Linux the build needs `libxcb-xinp
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 85 tests
+blood test                                   # 88 tests
 
 # Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3

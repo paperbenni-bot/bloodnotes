@@ -774,6 +774,138 @@ test "continuous scroll settles on the page nearest the viewport centre and Pres
     assert s.doc.notebooks[0].pages[0u64].strokes.len() == before0
 }
 
+test "selection drag moves objects to an adjacent vertical page with two-page undo" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 1u64)
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 250.0, 300.0, 300.0, 320.0)
+    scroll_to_page(mut s, 0u64)
+    reset_history(mut s)
+    assert s.page_ix == 0u64
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 100.0, 180.0, 120.0)
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 120.0, y: 150.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Move me"))
+    fire(mut s, Msg.CommitText)
+    let p0_before = s.doc.notebooks[0].pages[0].clone()
+    assert p0_before.strokes.len() == 1u64 && p0_before.texts.len() == 1u64
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 60.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 450.0, y: 260.0, p: 0.55, t_ns: 2_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_000_000u64 })
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let (_, ph) = s.page_size()
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let src_upper = ph - b.y1
+    let next_lower = ph + PAGE_GAP - b.y0
+    assert next_lower > src_upper + 10.0
+    let u_before = s.history.undo.len()
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 4_000_000u64 })
+    assert s.input.sel_action == .Move && s.input.sel_target_page == 0u64
+    // Past the source bottom but before the whole selection fits on page 2: stays clamped.
+    fire(mut s, Msg.Move { x: cx, y: cy + src_upper + 8.0, p: 0.55, t_ns: 4_100_000u64 })
+    assert s.input.sel_target_page == 0u64
+    assert std.f32.abs(s.input.sel_dy - src_upper) < 0.01
+    // As soon as the entire bbox fits on page 2, the preview switches there and follows the
+    // pointer in the new page's coordinates.
+    let raw = next_lower + 25.0
+    fire(mut s, Msg.Move { x: cx + 7.0, y: cy + raw, p: 0.55, t_ns: 4_200_000u64 })
+    assert s.input.sel_target_page == 1u64
+    assert std.f32.abs(s.input.sel_dy - raw) < 0.01 && std.f32.abs(s.input.sel_dx - 7.0) < 0.01
+    let lb = selection_live_bbox(s) ?? return
+    let oy = ph + PAGE_GAP
+    assert lb.y0 - oy >= -0.01 && lb.y1 - oy <= ph + 0.01
+    fire(mut s, Msg.ReleaseAt { t_ns: 4_300_000u64 })
+    assert s.input.gesture == Gesture.Idle && s.page_ix == 1u64
+    let p0 = s.doc.notebooks[0].pages[0]
+    let p1 = s.doc.notebooks[0].pages[1]
+    assert p0.strokes.len() == 0u64 && p0.texts.len() == 0u64
+    assert p1.strokes.len() == 2u64 && p1.texts.len() == 1u64
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    assert s.input.selection[0] == 1u64 && s.input.text_selection[0] == 0u64
+    let moved_tb = p1.texts[0]
+    assert moved_tb.text == "Move me"
+    assert std.f32.abs(moved_tb.x - (p0_before.texts[0].x + 7.0)) < 0.05
+    assert std.f32.abs(moved_tb.y - (p0_before.texts[0].y + raw - oy)) < 0.05
+    let moved_pt = p1.strokes[1].points[0]
+    assert std.f32.abs(moved_pt.x - (p0_before.strokes[0].points[0].x + 7.0)) < 0.05
+    assert std.f32.abs(moved_pt.y - (p0_before.strokes[0].points[0].y + raw - oy)) < 0.05
+    assert s.history.undo.len() == u_before + 1u64
+    // Undo restores both pages and returns to the source; redo returns to the destination.
+    fire(mut s, Msg.Undo)
+    assert s.page_ix == 0u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 1u64 && s.doc.notebooks[0].pages[0].texts.len() == 1u64
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 1u64 && s.doc.notebooks[0].pages[1].texts.len() == 0u64
+    fire(mut s, Msg.Redo)
+    assert s.page_ix == 1u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 0u64 && s.doc.notebooks[0].pages[0].texts.len() == 0u64
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 2u64 && s.doc.notebooks[0].pages[1].texts.len() == 1u64
+}
+
+test "selection drag moves objects left to right in horizontal continuous layout" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Horizontal))
+    scroll_to_page(mut s, 0u64)
+    assert s.page_ix == 0u64
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 100.0, 160.0, 110.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 60.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: 220.0, y: 180.0, p: 0.55, t_ns: 1_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    assert s.input.selection.len() == 1u64
+    let b = selection_bbox(s) ?? return
+    let (pw, _) = s.page_size()
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    let ox = pw + PAGE_GAP
+    let raw_dx = ox - b.x0 + 30.0
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 3_000_000u64 })
+    assert s.input.sel_action == .Move
+    fire(mut s, Msg.Move { x: cx + raw_dx, y: cy + 5.0, p: 0.55, t_ns: 3_100_000u64 })
+    assert s.input.sel_target_page == 1u64
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_200_000u64 })
+    assert s.page_ix == 1u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 0u64
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 1u64
+    fire(mut s, Msg.Undo)
+    assert s.page_ix == 0u64 && s.doc.notebooks[0].pages[0].strokes.len() == 1u64
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 0u64
+}
+
+test "cross-page selection move never targets an unloaded lazy page" {
+    let s = new_editor()
+    fire(mut s, Msg.AddPage)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    scroll_to_page(mut s, 0u64)
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 100.0, 160.0, 110.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 60.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: 220.0, y: 180.0, p: 0.55, t_ns: 1_500_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_000_000u64 })
+    let b = selection_bbox(s) ?? return
+    let (_, ph) = s.page_size()
+    let cx = (b.x0 + b.x1) * 0.5
+    let cy = (b.y0 + b.y1) * 0.5
+    s.doc.notebooks[0].pages[1].loaded = false
+    s.doc.notebooks[0].pages[1].strokes.clear()
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: cx, y: cy, p: 0.55, t_ns: 3_000_000u64 })
+    fire(mut s, Msg.Move { x: cx, y: cy + ph + PAGE_GAP - b.y0 + 20.0, p: 0.55, t_ns: 3_100_000u64 })
+    assert s.input.sel_target_page == 0u64
+    assert std.f32.abs(s.input.sel_dy - (ph - b.y1)) < 0.01
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_200_000u64 })
+    assert s.page_ix == 0u64 && !s.doc.notebooks[0].pages[1].loaded
+    assert s.doc.notebooks[0].pages[1].strokes.len() == 0u64
+    assert s.doc.notebooks[0].pages[0].strokes.len() == 1u64
+}
+
 test "page content revisions advance on edits and undo/redo for preview caches" {
     let s = new_editor()
     let r0 = s.doc.notebooks[0].pages[0u64].rev

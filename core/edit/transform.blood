@@ -191,6 +191,31 @@ pub fn selection_live_bbox(s: State) -> Option<InkBBox> {
     }
 }
 
+/// Continuous-layout page-origin offset from `src` to `target` in page-point space.
+pub fn selection_page_offset(s: State, target: u64, src: u64) -> (f32, f32) {
+    if !is_continuous_layout(s) || target == src { return (0.0, 0.0) }
+    let (pw, ph) = s.page_size()
+    let delta = target.to_f32() - src.to_f32()
+    if s.view.page_layout == PageLayout.Horizontal {
+        (delta * (pw + PAGE_GAP), 0.0)
+    } else {
+        (0.0, delta * (ph + PAGE_GAP))
+    }
+}
+
+/// True when translating selection bbox `b` by `(dx, dy)` in `src` page coordinates places the
+/// entire selection on `target`'s page bounds (after subtracting the page-origin offset).
+pub fn selection_page_fits(s: State, b: InkBBox, target: u64, src: u64, dx: f32, dy: f32) -> bool {
+    let (ox, oy) = selection_page_offset(s, target, src)
+    let (pw, ph) = s.page_size()
+    let eps = 0.01f32
+    let x0 = b.x0 + dx - ox
+    let y0 = b.y0 + dy - oy
+    let x1 = b.x1 + dx - ox
+    let y1 = b.y1 + dy - oy
+    x0 >= -eps && y0 >= -eps && x1 <= pw + eps && y1 <= ph + eps
+}
+
 /// Starts a transform gesture from the pre-gesture page snapshot. The selection indices stay
 /// valid against `pending_page` throughout the drag.
 pub fn start_selection_transform(
@@ -252,6 +277,7 @@ pub fn start_selection_transform(
     s.input.sel_bbox = b
     s.input.sel_action = action
     s.input.sel_handle = handle
+    s.input.sel_target_page = pi
     s.input.sel_dx = 0.0
     s.input.sel_dy = 0.0
     s.input.sel_scale_x = 1.0
@@ -379,10 +405,43 @@ pub fn update_selection_transform(mut s: State, x: f32, y: f32) {
     let old_rot = s.input.sel_rot
     match s.input.sel_action {
         .Move => {
-            let max_dx = std.num.max<f32>(-b.x0, pw - b.x1)
-            let max_dy = std.num.max<f32>(-b.y0, ph - b.y1)
-            s.input.sel_dx = std.num.clamp<f32>(x - s.input.press_x, -b.x0, max_dx)
-            s.input.sel_dy = std.num.clamp<f32>(y - s.input.press_y, -b.y0, max_dy)
+            let dx_raw = x - s.input.press_x
+            let dy_raw = y - s.input.press_y
+            let continuous = is_continuous_layout(s) && s.page_slot() is .Some(_)
+            if continuous {
+                let .Some((ni, src)) = s.page_slot() else { return }
+                let pages = s.doc.notebooks[ni].pages
+                let n = layout_page_count(s)
+                let fit = n
+                for p in 0..n {
+                    if p >= pages.len() { continue }
+                    if p != src && !pages[p].loaded { continue }
+                    if selection_page_fits(s, b, p, src, dx_raw, dy_raw) { fit = p }
+                }
+                let target = if fit < n { fit } else if s.input.sel_target_page < pages.len() {
+                    s.input.sel_target_page
+                } else {
+                    src
+                }
+                s.input.sel_target_page = target
+                let (ox, oy) = selection_page_offset(s, target, src)
+                let lo_dx = ox - b.x0
+                let hi_dx = std.num.max<f32>(lo_dx, ox + pw - b.x1)
+                let lo_dy = oy - b.y0
+                let hi_dy = std.num.max<f32>(lo_dy, oy + ph - b.y1)
+                if fit < n {
+                    s.input.sel_dx = dx_raw
+                    s.input.sel_dy = dy_raw
+                } else {
+                    s.input.sel_dx = std.num.clamp<f32>(dx_raw, lo_dx, hi_dx)
+                    s.input.sel_dy = std.num.clamp<f32>(dy_raw, lo_dy, hi_dy)
+                }
+            } else {
+                let max_dx = std.num.max<f32>(-b.x0, pw - b.x1)
+                let max_dy = std.num.max<f32>(-b.y0, ph - b.y1)
+                s.input.sel_dx = std.num.clamp<f32>(dx_raw, -b.x0, max_dx)
+                s.input.sel_dy = std.num.clamp<f32>(dy_raw, -b.y0, max_dy)
+            }
         }
         .Scale => update_selection_scale(mut s, x, y),
         .Rotate => {
@@ -408,6 +467,7 @@ pub fn update_selection_transform(mut s: State, x: f32, y: f32) {
 fn reset_selection_transform(mut s: State) {
     s.input.sel_action = .Idle
     s.input.sel_handle = .Miss
+    s.input.sel_target_page = 0u64
     s.input.sel_dx = 0.0
     s.input.sel_dy = 0.0
     s.input.sel_scale_x = 1.0
@@ -511,6 +571,91 @@ pub fn transform_selection_page(s: State, src: Page) -> Page {
     move out
 }
 
+/// Destination page of a live move gesture: the tracked page when the selection fits fully on
+/// another loaded page of the continuous strip, otherwise the source page.
+fn selection_move_destination(s: State, ni: u64, src: u64) -> u64 {
+    if s.input.sel_action != .Move || !is_continuous_layout(s) || !s.input.move_changed { return src }
+    let pages = s.doc.notebooks[ni].pages
+    let target = s.input.sel_target_page
+    if target >= pages.len() || target == src || !pages[target].loaded { return src }
+    if selection_page_fits(s, s.input.sel_bbox, target, src, s.input.sel_dx, s.input.sel_dy) {
+        return target
+    }
+    src
+}
+
+/// Commits selected strokes/text moved from the source page onto another page: source keeps
+/// its unselected content (already stripped during the preview), destination receives the
+/// translated selection, selection indices follow it, and one two-page undo entry is pushed.
+fn commit_selection_transfer(mut s: State, ni: u64, src: u64, dest: u64) {
+    let pending = s.input.pending_page.clone()
+    let b = s.input.sel_bbox
+    let k = std.f32.sqrt(std.num.max<f32>(s.input.sel_scale_x * s.input.sel_scale_y, 0.0001))
+    let (ox, oy) = selection_page_offset(s, dest, src)
+    let dest_before = s.doc.notebooks[ni].pages[dest].clone()
+    let moved_strokes: Vec<Stroke> = []
+    let moved_texts: Vec<TextBox> = []
+    for i in 0..pending.strokes.len() {
+        if !sel_stroke_selected(s, i) { continue }
+        let st = pending.strokes[i].clone()
+        for j in 0..st.points.len() {
+            let p = st.points[j]
+            let (nx, ny) = selection_map_point(s, b, p.x, p.y)
+            st.points[j].x = nx - ox
+            st.points[j].y = ny - oy
+        }
+        st.size = std.num.max<f32>(0.2, st.size * k)
+        moved_strokes.push(move st)
+    }
+    for i in 0..pending.texts.len() {
+        if !sel_text_selected(s, i) { continue }
+        let old = pending.texts[i]
+        let ptb = selection_transform_text(s, old)
+        moved_texts.push(TextBox {
+            x: ptb.x - ox
+            y: ptb.y - oy
+            w: ptb.w
+            text: ptb.text.clone()
+            size: ptb.size
+            color: ptb.color
+            rot: ptb.rot
+        })
+    }
+    let base_s = dest_before.strokes.len()
+    let base_t = dest_before.texts.len()
+    let dest_page = dest_before.clone()
+    for i in 0..moved_strokes.len() { dest_page.strokes.push(moved_strokes[i].clone()) }
+    for i in 0..moved_texts.len() { dest_page.texts.push(moved_texts[i].clone()) }
+    dest_page.loaded = true
+    s.doc.notebooks[ni].pages[dest] = move dest_page
+    let new_sel: Vec<u64> = []
+    for i in 0..moved_strokes.len() { new_sel.push(base_s + i) }
+    let new_txt: Vec<u64> = []
+    for i in 0..moved_texts.len() { new_txt.push(base_t + i) }
+    s.input.selection = move new_sel
+    s.input.text_selection = move new_txt
+    let entry = HistoryEntry {
+        page_ix: dest
+        page: dest_before
+        other_ix: src
+        other: pending
+        before_ix: src
+        after_ix: dest
+    }
+    s.history.undo.push(move entry)
+    if s.history.undo.len() > 40u64 { s.history.undo = s.history.undo.slice(1u64, s.history.undo.len()) }
+    s.history.redo.clear()
+    s.input.pending_valid = false
+    s.input.pending_page = Page {}
+    s.doc.notebooks[ni].pages[src].loaded = true
+    s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[src].rev = s.ink.rev
+    s.doc.notebooks[ni].pages[dest].rev = s.ink.rev
+    s.page_ix = dest
+    mark_dirty(mut s)
+}
+
 /// Finishes/cancels the active selection transform. On commit the transformed page replaces the
 /// temporary page and one undo snapshot is pushed; on cancel/no-op the pre-gesture snapshot is
 /// restored. Selection indices stay valid either way.
@@ -521,12 +666,17 @@ pub fn finish_selection_transform(mut s: State, commit: bool) {
     }
     if s.page_slot() is .Some((ni, pi)) {
         if commit && s.input.move_changed && s.input.pending_valid {
-            let page = transform_selection_page(s, s.input.pending_page)
-            s.doc.notebooks[ni].pages[pi] = move page
-            s.doc.notebooks[ni].pages[pi].loaded = true
-            commit_pending(mut s)
-            note_ink_structural(mut s)
-            s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            let dest = selection_move_destination(s, ni, pi)
+            if dest != pi {
+                commit_selection_transfer(mut s, ni, pi, dest)
+            } else {
+                let page = transform_selection_page(s, s.input.pending_page)
+                s.doc.notebooks[ni].pages[pi] = move page
+                s.doc.notebooks[ni].pages[pi].loaded = true
+                commit_pending(mut s)
+                note_ink_structural(mut s)
+                s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+            }
         } else {
             if s.input.pending_valid {
                 s.doc.notebooks[ni].pages[pi] = s.input.pending_page.clone()
