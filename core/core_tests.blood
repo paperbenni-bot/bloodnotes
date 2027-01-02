@@ -2785,14 +2785,54 @@ fn pie_test_items(n: u64) -> Vec<PieItem> {
     move items
 }
 
+fn pie_test_icon_items(n: u64) -> Vec<PieItem> {
+    let items: Vec<PieItem> = []
+    for i in 0..n {
+        items.push(PieItem { icon: ICON_COPY, label: "", action: .Noop })
+    }
+    move items
+}
+
+/// True when any two visible pie entries overlap each other or the center hub.
+fn pie_test_layout_overlaps(items: [PieItem], g: PieGeom) -> bool {
+    for i in 0..g.pie_count {
+        let ai = pie_slot_angle(i, items.len())
+        let wi = pie_item_width(items[i])
+        let cx = g.center_x + std.f32.cos(ai) * g.radius
+        let cy = g.center_y + std.f32.sin(ai) * g.radius
+        let ax0 = cx - wi * 0.5
+        let ax1 = cx + wi * 0.5
+        let ay0 = cy - PIE_ITEM_RADIUS
+        let ay1 = cy + PIE_ITEM_RADIUS
+        let qx = std.num.clamp<f32>(g.center_x, ax0, ax1)
+        let qy = std.num.clamp<f32>(g.center_y, ay0, ay1)
+        let hx = g.center_x - qx
+        let hy = g.center_y - qy
+        if hx * hx + hy * hy < PIE_HUB_RADIUS * PIE_HUB_RADIUS { return true }
+        for j in i + 1u64..g.pie_count {
+            let aj = pie_slot_angle(j, items.len())
+            let wj = pie_item_width(items[j])
+            let cx2 = g.center_x + std.f32.cos(aj) * g.radius
+            let cy2 = g.center_y + std.f32.sin(aj) * g.radius
+            let bx0 = cx2 - wj * 0.5
+            let bx1 = cx2 + wj * 0.5
+            let by0 = cy2 - PIE_ITEM_RADIUS
+            let by1 = cy2 + PIE_ITEM_RADIUS
+            if ax0 < bx1 && ax1 > bx0 && ay0 < by1 && ay1 > by0 { return true }
+        }
+    }
+    false
+}
+
 test "pie layout fits up to eight items around the center, clamps near edges and overflows to a list" {
-    let items8 = pie_test_items(8u64)
+    let items8 = pie_test_icon_items(8u64)
     let g = pie_layout_items(items8, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
     assert !g.overflow && g.pie_count == 8u64 && g.radius > 0.0
-    // Every bubble fits in the safe screen bounds.
+    // Every entry fits in the safe screen bounds.
     assert g.bounds_x0 >= 10.0 - 0.01 && g.bounds_y0 >= 10.0 - 0.01
     assert g.bounds_x1 <= 401.0 + 0.01 && g.bounds_y1 <= 850.0 + 0.01
-    // Even spacing and no overlapping bubbles.
+    assert !pie_test_layout_overlaps(items8, g)
+    // Even spacing and no overlapping circles for icon-only menus.
     for i in 0..8u64 {
         let ai = pie_slot_angle(i, 8u64)
         let xi = g.center_x + std.f32.cos(ai) * g.radius
@@ -2806,6 +2846,12 @@ test "pie layout fits up to eight items around the center, clamps near edges and
             assert dx * dx + dy * dy >= (PIE_ITEM_SIZE * 0.999) * (PIE_ITEM_SIZE * 0.999)
         }
     }
+    // Labeled entries are pills wider than a bare circle and get the same non-overlap guarantee
+    // by growing the radius when necessary.
+    let labeled8 = pie_test_items(8u64)
+    let lg8 = pie_layout_items(labeled8, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert lg8.radius > g.radius
+    assert !pie_test_layout_overlaps(labeled8, lg8)
     // Pushing the anchor into the top-left and bottom-right corners shifts the whole menu inside.
     let edge_tl = pie_layout_items(items8, 0.0, 0.0, 411.0, 860.0, 20.0, 30.0, 15.0, 40.0)
     assert edge_tl.bounds_x0 >= 20.0 + 10.0 - 0.01 && edge_tl.bounds_y0 >= 30.0 + 10.0 - 0.01
@@ -2820,11 +2866,12 @@ test "pie layout fits up to eight items around the center, clamps near edges and
     assert std.f32.abs(pie_slot_angle(0u64, 11u64) - (-1.57079632679f32)) < 0.001
     assert pie_slot_angle(1u64, 11u64) > pie_slot_angle(0u64, 11u64)
     assert pie_slot_angle(2u64, 11u64) < pie_slot_angle(0u64, 11u64)
-    assert og.list_y > og.center_y
+    assert og.list_y > og.center_y + PIE_HUB_RADIUS
     assert og.list_y > og.center_y + std.f32.sin(pie_slot_angle(1u64, 11u64)) * og.radius + PIE_ITEM_RADIUS
     assert og.bounds_y1 >= og.list_y + og.list_h - 0.01
     assert og.bounds_x0 >= 10.0 - 0.01 && og.bounds_x1 <= 401.0 + 0.01
-    // Hit testing finds bubbles, labels and overflow list rows.
+    assert !pie_test_layout_overlaps(items11, og)
+    // Hit testing finds a whole pill entry (icon side and text side) and overflow list rows.
     let s = new_editor()
     s.pie.items = pie_test_items(11u64)
     s.pie.active = true
@@ -2835,17 +2882,24 @@ test "pie layout fits up to eight items around the center, clamps near edges and
     let b1x = lg.center_x + std.f32.cos(a1) * lg.radius
     let b1y = lg.center_y + std.f32.sin(a1) * lg.radius
     assert pie_item_hit(s, b1x, b1y) == 1u64
-    let l0 = pie_label_width(s.pie.items[0].label)
-    assert pie_item_hit(s, lg.center_x + PIE_ITEM_RADIUS + PIE_LABEL_GAP + l0 * 0.5, lg.center_y - lg.radius) == 0u64
+    let p0w = pie_item_width(s.pie.items[0])
+    let p0x = lg.center_x
+    let p0y = lg.center_y - lg.radius
+    assert pie_item_hit(s, p0x - p0w * 0.5 + PIE_PILL_PAD_L + PIE_PILL_DISC * 0.5, p0y) == 0u64
+    assert pie_item_hit(s, p0x + p0w * 0.5 - PIE_PILL_PAD_R * 0.5, p0y) == 0u64
     let row_y = lg.list_y + PIE_LIST_PAD_Y + PIE_LIST_ROW_H * 2.5
     assert pie_item_hit(s, lg.list_x + lg.list_w * 0.5, row_y) == 5u64
     assert pie_item_hit(s, 1.0, 1.0) == PIE_NO_ITEM
-    // The initial selection menu exposes copy, duplicate and cut.
+    // The initial selection menu exposes copy, duplicate and cut as labeled pill entries.
     let sel_items = pie_menu_items(.Selection)
     assert sel_items.len() == 3u64
     assert sel_items[0].action == .CopySelection && sel_items[1].action == .DuplicateSelection && sel_items[2].action == .CutSelection
     assert sel_items[0].label == "Copy" && sel_items[1].label == "Duplicate" && sel_items[2].label == "Cut"
     assert sel_items[0].icon == ICON_COPY && sel_items[1].icon == ICON_DUPLICATE && sel_items[2].icon == ICON_CUT
+    assert pie_item_width(sel_items[0]) > PIE_ITEM_SIZE
+    assert pie_item_width(PieItem { icon: ICON_COPY, label: "", action: .Noop }) == PIE_ITEM_SIZE
+    let sg = pie_layout_items(sel_items, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert !pie_test_layout_overlaps(sel_items, sg) && sg.radius >= 100.0
     // Trigger placement stays inside the stage near the selection.
     let ts = new_selection_editor()
     let pg = editor_page_geom(ts, ts.view.width, ts.view.height)

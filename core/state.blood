@@ -120,8 +120,9 @@ pub enum PieAction {
 /// Sentinel for `PieState.held` when no directional item is highlighted.
 pub const PIE_NO_ITEM: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 
-/// One pie menu entry: circular icon bubble plus optional label to its right, or a normal
-/// context-menu row when the menu has more than 8 items.
+/// One pie menu entry. Without a label it renders as a circular icon button; with a label it
+/// renders as one capsule pill with an icon circle on the left and text to its right. Overflow
+/// entries beyond the first 8 menu items render as normal context-menu rows.
 pub struct PieItem {
     pub icon: u64 = 0u64
     pub label: str = ""

@@ -9,13 +9,21 @@ pub const PIE_MAX_ITEMS: u64 = 8u64
 /// Hold duration before a trigger press switches from tap mode to hold/drag mode.
 pub const PIE_HOLD_NS: u64 = 260_000_000u64
 pub const PIE_ITEM_RADIUS: f32 = 24.0
+/// Item height (also the diameter of an icon-only entry's circle).
 pub const PIE_ITEM_SIZE: f32 = 48.0
 pub const PIE_ITEM_ICON: f32 = 22.0
-pub const PIE_LABEL_H: f32 = 22.0
-pub const PIE_LABEL_GAP: f32 = 8.0
-pub const PIE_LABEL_PAD_X: f32 = 8.0
-pub const PIE_LABEL_FONT: f32 = 12.5
-/// Label alpha spring target switches on once the bubbles have expanded far enough.
+/// Labeled entries are a single capsule pill: a small icon circle on the left with the label
+/// to its right. These constants define that geometry and the UI derives its layout from them.
+pub const PIE_PILL_DISC: f32 = 36.0
+pub const PIE_PILL_PAD_L: f32 = 6.0
+pub const PIE_PILL_GAP: f32 = 8.0
+pub const PIE_PILL_PAD_R: f32 = 12.0
+pub const PIE_PILL_ICON: f32 = 20.0
+pub const PIE_LABEL_FONT: f32 = 13.0
+/// Minimum clear space kept between neighboring items and between items and the center hub.
+pub const PIE_ITEM_GAP: f32 = 4.0
+pub const PIE_HUB_GAP: f32 = 6.0
+/// Label alpha spring target switches on once the entries have expanded far enough.
 pub const PIE_LABEL_FADE_AT: f32 = 0.82
 /// Small decorative circle at the pie center; the menu bounds always include it.
 pub const PIE_HUB_SIZE: f32 = 22.0
@@ -60,15 +68,75 @@ pub struct PieGeom {
     pub bounds_y1: f32 = 0.0
 }
 
-/// Approximate single-line label width at the pie label font (layout/bounds only).
+/// Approximate single-line label width at the pie label font (layout/bounds only). Character
+/// classes keep short uppercase labels from wrapping while narrow letters do not over-widen pills.
 pub fn pie_text_width(text: str) -> f32 {
     if text.len() == 0u64 { return 0.0 }
-    std.num.max<f32>(12.0, text.len().to_f32() * 7.5)
+    let w: f32 = 0.0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 32u8 { w += 4.6 }
+        else if b == 105u8 || b == 108u8 || b == 116u8 || b == 102u8 || b == 106u8 || b == 73u8 || b == 46u8 || b == 44u8 || b == 58u8 || b == 39u8 { w += 6.4 }
+        else if b == 109u8 || b == 119u8 || b == 77u8 || b == 87u8 { w += 12.2 }
+        else if b >= 65u8 && b <= 90u8 { w += 10.6 }
+        else { w += 8.8 }
+    }
+    std.num.max<f32>(16.0, w + 3.0)
 }
 
-/// Width of the rounded label pill drawn to the right of a bubble.
-pub fn pie_label_width(label: str) -> f32 {
-    pie_text_width(label) + PIE_LABEL_PAD_X * 2.0
+/// Width of a pie entry: an icon-only entry is a circle, a labeled entry is one capsule pill
+/// containing its left icon circle and right-aligned label text.
+pub fn pie_item_width(item: PieItem) -> f32 {
+    if item.label.len() == 0u64 { return PIE_ITEM_SIZE }
+    PIE_PILL_PAD_L + PIE_PILL_DISC + PIE_PILL_GAP + pie_text_width(item.label) + PIE_PILL_PAD_R
+}
+
+/// Axis-aligned entry rectangle relative to the menu center at `radius`.
+fn pie_item_rect(items: [PieItem], total: u64, i: u64, radius: f32) -> (f32, f32, f32, f32) {
+    let a = pie_slot_angle(i, total)
+    let w = pie_item_width(items[i])
+    let cx = std.f32.cos(a) * radius
+    let cy = std.f32.sin(a) * radius
+    (cx - w * 0.5, cy - PIE_ITEM_RADIUS, cx + w * 0.5, cy + PIE_ITEM_RADIUS)
+}
+
+/// True when any entry overlaps another entry or the center hub at this radius.
+fn pie_radius_collides(items: [PieItem], pie_count: u64, total: u64, radius: f32) -> bool {
+    let hub_r = PIE_HUB_RADIUS + PIE_HUB_GAP
+    for i in 0..pie_count {
+        let (ax0, ay0, ax1, ay1) = pie_item_rect(items, total, i, radius)
+        // Closest point on the entry rectangle to the pie center.
+        let qx = std.num.clamp<f32>(0.0, ax0, ax1)
+        let qy = std.num.clamp<f32>(0.0, ay0, ay1)
+        if qx * qx + qy * qy < hub_r * hub_r { return true }
+        for j in i + 1u64..pie_count {
+            let (bx0, by0, bx1, by1) = pie_item_rect(items, total, j, radius)
+            if ax0 < bx1 + PIE_ITEM_GAP && ax1 + PIE_ITEM_GAP > bx0
+                && ay0 < by1 + PIE_ITEM_GAP && ay1 + PIE_ITEM_GAP > by0 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Smallest radius at or above `base` at which no entry overlaps another entry or the hub.
+fn pie_fit_radius(items: [PieItem], pie_count: u64, total: u64, base: f32) -> f32 {
+    if !pie_radius_collides(items, pie_count, total, base) { return base }
+    let hi = base
+    let guard = 0u64
+    while pie_radius_collides(items, pie_count, total, hi) && hi < 900.0 && guard < 32u64 {
+        hi = std.num.min<f32>(900.0, hi * 1.35)
+        guard += 1u64
+    }
+    if pie_radius_collides(items, pie_count, total, hi) { return hi }
+    let lo = base
+    let high = hi
+    for step in 0..16u64 {
+        let mid = (lo + high) * 0.5
+        if pie_radius_collides(items, pie_count, total, mid) { lo = mid } else { high = mid }
+    }
+    high
 }
 
 fn pie_radius_for(pie_count: u64, overflow: bool) -> f32 {
@@ -131,36 +199,18 @@ pub fn pie_layout_items(
     }
     let overflow = n > PIE_MAX_ITEMS
     let pie_count = if overflow { 3u64 } else { n }
-    let radius = pie_radius_for(pie_count, overflow)
-    let r = PIE_ITEM_RADIUS
+    let radius = pie_fit_radius(items, pie_count, n, pie_radius_for(pie_count, overflow))
     // Bounds relative to the unshifted menu center, including the center hub circle.
     let bx0: f32 = -PIE_HUB_RADIUS
     let by0: f32 = -PIE_HUB_RADIUS
     let bx1: f32 = PIE_HUB_RADIUS
     let by1: f32 = PIE_HUB_RADIUS
     for i in 0..pie_count {
-        let a = pie_slot_angle(i, n)
-        let dx = std.f32.cos(a) * radius
-        let dy = std.f32.sin(a) * radius
-        let ix0 = dx - r
-        let iy0 = dy - r
-        let ix1 = dx + r
-        let iy1 = dy + r
+        let (ix0, iy0, ix1, iy1) = pie_item_rect(items, n, i, radius)
         if ix0 < bx0 { bx0 = ix0 }
         if iy0 < by0 { by0 = iy0 }
         if ix1 > bx1 { bx1 = ix1 }
         if iy1 > by1 { by1 = iy1 }
-        let item = items[i]
-        if item.label.len() > 0u64 {
-            let lx0 = dx + r + PIE_LABEL_GAP
-            let lx1 = lx0 + pie_label_width(item.label)
-            let ly0 = dy - PIE_LABEL_H * 0.5
-            let ly1 = dy + PIE_LABEL_H * 0.5
-            if lx1 > bx1 { bx1 = lx1 }
-            if lx0 < bx0 { bx0 = lx0 }
-            if ly0 < by0 { by0 = ly0 }
-            if ly1 > by1 { by1 = ly1 }
-        }
     }
     let list_w: f32 = 0.0
     let list_h: f32 = 0.0
@@ -273,24 +323,16 @@ pub fn pie_hold_index(s: State, x: f32, y: f32) -> u64 {
     best
 }
 
-/// Tap-mode/manual hit test for a pie menu item (bubble or label, or an overflow list row).
+/// Tap-mode/manual hit test for a pie menu item (whole entry rectangle, or an overflow list row).
 pub fn pie_item_hit(s: State, x: f32, y: f32) -> u64 {
     if !s.pie.active || s.pie.items.len() == 0u64 { return PIE_NO_ITEM }
     let g = pie_layout(s)
     let total = s.pie.items.len()
     for i in 0..g.pie_count {
-        let a = pie_slot_angle(i, total)
-        let dx = g.center_x + std.f32.cos(a) * g.radius
-        let dy = g.center_y + std.f32.sin(a) * g.radius
-        let rr = PIE_ITEM_RADIUS + 2.0
-        if (x - dx) * (x - dx) + (y - dy) * (y - dy) <= rr * rr { return i }
-        let item = s.pie.items[i]
-        if item.label.len() > 0u64 {
-            let lx0 = dx + PIE_ITEM_RADIUS + PIE_LABEL_GAP
-            let lx1 = lx0 + pie_label_width(item.label)
-            if x >= lx0 && x <= lx1 && y >= dy - PIE_LABEL_H * 0.5 && y <= dy + PIE_LABEL_H * 0.5 {
-                return i
-            }
+        let (rx0, ry0, rx1, ry1) = pie_item_rect(s.pie.items, total, i, g.radius)
+        if x >= g.center_x + rx0 && x <= g.center_x + rx1
+            && y >= g.center_y + ry0 && y <= g.center_y + ry1 {
+            return i
         }
     }
     if g.overflow && g.list_rows > 0u64 {
