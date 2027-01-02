@@ -394,6 +394,10 @@ pub struct ViewState {
     pub safe_bottom: f32 = 0.0
     pub safe_left: f32 = 0.0
     pub safe_right: f32 = 0.0
+    /// Safe top/bottom last seen with chrome visible, so width-limited vertical layouts stay
+    /// anchored when Android immersive mode zeroes insets while chrome is hidden.
+    pub shown_safe_top: f32 = 0.0
+    pub shown_safe_bottom: f32 = 0.0
     pub reduce_motion: bool = false
 }
 
@@ -1089,6 +1093,10 @@ pub fn reset_after_folder_load(mut s: State, move doc: Doc, folder_label: str) {
 pub fn set_safe_insets(mut s: State, top: f32, bottom: f32) {
     s.view.safe_top = std.num.clamp<f32>(top, 0.0, 200.0)
     s.view.safe_bottom = std.num.clamp<f32>(bottom, 0.0, 200.0)
+    if !s.chrome_hidden {
+        s.view.shown_safe_top = s.view.safe_top
+        s.view.shown_safe_bottom = s.view.safe_bottom
+    }
 }
 
 /// Host reports the device scale used to render physical-pixel-exact PDF views.

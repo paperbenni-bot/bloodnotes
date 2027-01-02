@@ -1225,15 +1225,27 @@ test "PDF viewport texture is crisp only for its exact notebook, page and camera
     assert s.pdf_view_current(id, 0u64)
     s.pdf.page_epoch += 1u64
     assert !s.pdf_view_current(id, 0u64)
-    // Chrome hiding and IME/safe-inset geometry changes are part of the camera signature:
-    // PDF and ink can never end up placed by different geometry.
+    // In a width-limited viewport, hiding chrome keeps the exact page geometry, so the cached
+    // PDF camera stays valid; height-limited chrome/inset changes invalidate it as usual.
+    s.pdf.sig = pdf_camera_now(s, id, 0u64)
+    assert s.pdf_view_current(id, 0u64)
+    toggle_chrome(mut s)
+    assert s.pdf_view_current(id, 0u64)
+    toggle_chrome(mut s)
+    assert !s.chrome_hidden
+    s.view.width = 800.0
+    s.view.height = 1280.0
+    set_safe_insets(mut s, 32.0, 16.0)
     s.pdf.sig = pdf_camera_now(s, id, 0u64)
     assert s.pdf_view_current(id, 0u64)
     toggle_chrome(mut s)
     assert !s.pdf_view_current(id, 0u64)
     s.pdf.sig = pdf_camera_now(s, id, 0u64)
     assert s.pdf_view_current(id, 0u64)
+    // Hidden chrome ignores safe insets entirely; showing it again reflects the new inset.
     set_safe_insets(mut s, 0.0, 300.0)
+    assert s.pdf_view_current(id, 0u64)
+    toggle_chrome(mut s)
     assert !s.pdf_view_current(id, 0u64)
     // The PDF camera geometry is exactly the geometry used for ink/text.
     let expected = editor_page_geom(s, s.view.width, s.view.height)
@@ -3209,4 +3221,62 @@ test "canvas single tap waits, double tap zooms at the tapped point, and movemen
     fire(mut s, Msg.Press { mode: Gesture.Pan, x: 200.0, y: 400.0, p: 0.55, t_ns: 4_000_000_000u64 })
     fire(mut s, Msg.ReleaseAt { t_ns: 4_400_000_000u64 })
     assert s.pie.active && s.pie.menu == .Context && s.pie.mode == .Tap
+}
+
+test "hiding chrome does not shift width-limited single, horizontal or vertical content" {
+    // Single page portrait (width-limited): toggling chrome must not move or rescale the page,
+    // even when Android immersive zeroes the safe insets at the same time.
+    let s = new_editor()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    set_safe_insets(mut s, 32.0, 16.0)
+    let s0 = editor_page_geom(s, 411.0, 860.0)
+    assert layout_width_limited(s, 411.0, 860.0 - (32.0 + EDITOR_TOP_H) - (16.0 + EDITOR_BOTTOM_H))
+    toggle_chrome(mut s)
+    // Hidden chrome/full-screen ignores safe insets so content can extend behind system bars.
+    assert editor_chrome_top(s) == 0.0 && editor_chrome_bottom(s) == 0.0
+    let s1 = editor_page_geom(s, 411.0, 860.0)
+    assert std.f32.abs(s1.x - s0.x) < 0.001 && std.f32.abs(s1.y - s0.y) < 0.001
+    assert std.f32.abs(s1.scale - s0.scale) < 0.0001
+    set_safe_insets(mut s, 0.0, 0.0)
+    let s2 = editor_page_geom(s, 411.0, 860.0)
+    assert std.f32.abs(s2.x - s0.x) < 0.001 && std.f32.abs(s2.y - s0.y) < 0.001
+    assert std.f32.abs(s2.scale - s0.scale) < 0.0001
+    // Same stability while zoomed and panned.
+    toggle_chrome(mut s)
+    set_safe_insets(mut s, 32.0, 16.0)
+    fire(mut s, Msg.ZoomBy { factor: 1.5 })
+    fire(mut s, Msg.EditorWheel { dx: 20.0, dy: 30.0 })
+    let z0 = editor_page_geom(s, 411.0, 860.0)
+    toggle_chrome(mut s)
+    set_safe_insets(mut s, 0.0, 0.0)
+    let z1 = editor_page_geom(s, 411.0, 860.0)
+    assert std.f32.abs(z1.x - z0.x) < 0.001 && std.f32.abs(z1.y - z0.y) < 0.001
+    assert std.f32.abs(z1.scale - z0.scale) < 0.0001
+    // Horizontal continuous pages keep their strip y/scale as well.
+    let h = new_editor()
+    h.view.width = 411.0
+    h.view.height = 860.0
+    set_safe_insets(mut h, 32.0, 16.0)
+    fire(mut h, Msg.AddPage)
+    fire(mut h, Msg.SetLayout(PageLayout.Horizontal))
+    let h0 = continuous_page_geom(h, 0u64, 411.0, 860.0)
+    toggle_chrome(mut h)
+    set_safe_insets(mut h, 0.0, 0.0)
+    let h1 = continuous_page_geom(h, 0u64, 411.0, 860.0)
+    assert std.f32.abs(h1.x - h0.x) < 0.001 && std.f32.abs(h1.y - h0.y) < 0.001
+    assert std.f32.abs(h1.scale - h0.scale) < 0.0001
+    // Vertical continuous pages keep their strip top anchored via the last shown safe top.
+    let v = new_editor()
+    v.view.width = 411.0
+    v.view.height = 860.0
+    set_safe_insets(mut v, 32.0, 16.0)
+    fire(mut v, Msg.AddPage)
+    fire(mut v, Msg.SetLayout(PageLayout.Vertical))
+    let v0 = continuous_page_geom(v, 0u64, 411.0, 860.0)
+    toggle_chrome(mut v)
+    set_safe_insets(mut v, 0.0, 0.0)
+    let v1 = continuous_page_geom(v, 0u64, 411.0, 860.0)
+    assert std.f32.abs(v1.x - v0.x) < 0.001 && std.f32.abs(v1.y - v0.y) < 0.001
+    assert std.f32.abs(v1.scale - v0.scale) < 0.0001
 }

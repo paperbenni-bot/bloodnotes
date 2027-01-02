@@ -56,6 +56,30 @@ pub fn layout_scale(s: State, aw: f32, avail_h: f32) -> f32 {
     std.num.min<f32>(fit_w, fit_h) * s.view.zoom
 }
 
+/// True when the 100% fit factor is width-limited, so changing the available height (hiding
+/// chrome/insets) does not change the page scale.
+pub fn layout_width_limited(s: State, aw: f32, avail_h: f32) -> bool {
+    let (pw, ph) = s.page_size()
+    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
+    let fit_h = std.num.max<f32>(1.0, avail_h - PAGE_MARGIN * 2.0) / ph
+    fit_w <= fit_h
+}
+
+/// Top coordinate used to position vertical continuous page strips. When width-limited,
+/// hiding chrome (and Android immersive zeroing insets) must not move the strip, so keep the
+/// last visible-chrome top; height-limited layouts use the current full-screen stage top.
+fn continuous_strip_top(s: State, full_w: f32, full_h: f32) -> f32 {
+    if !s.chrome_hidden { return editor_chrome_top(s) }
+    let aw = std.num.max<f32>(1.0, full_w)
+    let shown_avail = std.num.max<f32>(1.0, full_h
+        - (s.view.shown_safe_top + EDITOR_TOP_H)
+        - (s.view.shown_safe_bottom + EDITOR_BOTTOM_H))
+    if layout_width_limited(s, aw, shown_avail) {
+        return s.view.shown_safe_top + EDITOR_TOP_H
+    }
+    editor_chrome_top(s)
+}
+
 /// Geometry of page `pi` inside the full-window editor stage for continuous layouts.
 /// Returns `.None` only when the notebook has no pages.
 pub fn continuous_page_geom(s: State, pi: u64, full_w: f32, full_h: f32) -> PageGeom {
@@ -68,15 +92,21 @@ pub fn continuous_page_geom(s: State, pi: u64, full_w: f32, full_h: f32) -> Page
     let h = ph * scale
     let gap = PAGE_GAP * scale
     if s.view.page_layout == PageLayout.Horizontal {
+        let y = if layout_width_limited(s, aw, avail_h) {
+            (full_h - h) * 0.5 + s.view.pan_y
+        } else {
+            top + (avail_h - h) * 0.5 + s.view.pan_y
+        }
         PageGeom {
             x: PAGE_MARGIN + s.view.pan_x + pi.to_f32() * (w + gap)
-            y: top + (avail_h - h) * 0.5 + s.view.pan_y
+            y
             w, h, scale
         }
     } else {
+        let strip_top = continuous_strip_top(s, full_w, full_h)
         PageGeom {
             x: (aw - w) * 0.5 + s.view.pan_x
-            y: top + PAGE_MARGIN + s.view.pan_y + pi.to_f32() * (h + gap)
+            y: strip_top + PAGE_MARGIN + s.view.pan_y + pi.to_f32() * (h + gap)
             w, h, scale
         }
     }
@@ -225,7 +255,6 @@ pub fn visible_page_range(s: State, full_w: f32, full_h: f32) -> (u64, u64) {
     if !is_continuous_layout(s) { return (active, active) }
     let fw = std.num.max<f32>(1.0, full_w)
     let fh = std.num.max<f32>(1.0, full_h)
-    let top = editor_chrome_top(s)
     let avail_h = editor_stage_h(s, fh)
     let (pw, ph) = s.page_size()
     let scale = layout_scale(s, fw, avail_h)
@@ -245,6 +274,7 @@ pub fn visible_page_range(s: State, full_w: f32, full_h: f32) -> (u64, u64) {
     } else {
         let stride = h + gap
         if !(stride > 0.001) { return (active, active) }
+        let top = continuous_strip_top(s, fw, fh)
         let base = top + PAGE_MARGIN + s.view.pan_y
         let lo_f = std.f32.floor((0.0 - base) / stride)
         let hi_f = std.f32.floor((fh - base) / stride)
@@ -334,13 +364,15 @@ pub const EDITOR_TOP_H: f32 = 60.0
 pub const EDITOR_BOTTOM_H: f32 = 108.0
 
 pub fn editor_chrome_top(s: State) -> f32 {
-    // Hidden chrome frees its bar height so fit-to-screen 100% zoom fills the extra space;
-    // showing chrome again (or Android system bars returning) shrinks 100% back to fit.
-    s.view.safe_top + (if s.chrome_hidden { 0.0 } else { EDITOR_TOP_H })
+    // Hidden chrome/full-screen frees both bar and safe-area space so content extends behind
+    // system bars/notch; showing chrome returns to the safe area plus the bar height.
+    if s.chrome_hidden { return 0.0 }
+    s.view.safe_top + EDITOR_TOP_H
 }
 
 pub fn editor_chrome_bottom(s: State) -> f32 {
-    s.view.safe_bottom + (if s.chrome_hidden { 0.0 } else { EDITOR_BOTTOM_H })
+    if s.chrome_hidden { return 0.0 }
+    s.view.safe_bottom + EDITOR_BOTTOM_H
 }
 
 /// Height of the stage between the editor chrome bars inside a full `full_h` viewport.
@@ -360,7 +392,14 @@ pub fn editor_page_geom(s: State, full_w: f32, full_h: f32) -> PageGeom {
     let top = editor_chrome_top(s)
     let avail_h = editor_stage_h(s, full_h)
     let g = page_geom(s, full_w, avail_h)
-    PageGeom { x: g.x, y: g.y + top, w: g.w, h: g.h, scale: g.scale }
+    // Width-limited fit (the common portrait case) keeps the same scale when chrome hides;
+    // center in the full window so hiding/showing chrome and safe-inset changes do not move it.
+    let y = if layout_width_limited(s, full_w, avail_h) {
+        (full_h - g.h) * 0.5 + s.view.pan_y
+    } else {
+        g.y + top
+    }
+    PageGeom { x: g.x, y, w: g.w, h: g.h, scale: g.scale }
 }
 
 pub fn canvas_area_w(s: State) -> f32 {

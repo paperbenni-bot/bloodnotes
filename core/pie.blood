@@ -177,8 +177,9 @@ pub fn pie_trigger_pos(s: State, g: PageGeom, area_w: f32, area_h: f32) -> (f32,
     let half = PIE_TRIGGER_HIT * 0.5
     let l = s.view.safe_left + half + 4.0
     let r = std.num.max<f32>(l, area_w - s.view.safe_right - half - 4.0)
-    let top = editor_chrome_top(s) + half + 4.0
-    let bot = std.num.max<f32>(top, area_h - editor_chrome_bottom(s) - half - 4.0)
+    let top = std.num.max<f32>(s.view.safe_top, editor_chrome_top(s)) + half + 4.0
+    let bot = std.num.max<f32>(top, area_h
+        - std.num.max<f32>(s.view.safe_bottom, editor_chrome_bottom(s)) - half - 4.0)
     let tx = std.num.clamp<f32>((x0 + x1) * 0.5, l, r)
     let ty = std.num.clamp<f32>(y0 - PIE_TRIGGER_RISE, top, bot)
     (tx, ty)
