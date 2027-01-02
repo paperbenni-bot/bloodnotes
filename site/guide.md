@@ -53,11 +53,14 @@
    onto that page; releasing moves it with one two-page undo step. Everything is page-clamped,
    previewed cheaply, and committed as one undo step; press the icon-only trash button (hold it
    for the Delete selection tooltip) to remove the selection. A three-dot button beside the
-   selection opens a pie menu with **Copy**, **Duplicate** and **Cut**: tap it to open a
-   persistent menu and click an entry, or press and hold it, drag toward an entry (a soft cone
-   gradient from the center follows your finger) and release. Duplicate offsets and selects the
-   copies; Duplicate and Cut are single undo steps for strokes and text boxes. Tap empty space,
-   switch tools or press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
+   selection opens a pie menu immediately on press: release quickly to keep it open for clicking
+   an entry, or slide off/hold and drag toward an entry (a soft cone gradient from the center
+   follows your finger) and release to trigger it. The menu has **Copy**, **Duplicate** and
+   **Cut**; press and hold on empty canvas for a single-entry **Paste** pie. Duplicate/Paste
+   offset and select the new copies; Duplicate, Cut and Paste are single undo steps for strokes
+   and text boxes. A single finger tap on empty canvas toggles the UI after a short double-tap
+   window, and a double finger tap toggles 2x zoom at the tapped point. Tap empty space, switch
+   tools or press Back to clear. Hold any tool/subtool/mode/delete/top-bar button for an anchored
    tooltip; the top bar order is Back, then Search. The **T** text tool places editable text
    boxes: tap empty page space to create one or tap an existing box to edit it inline on the
    page using pkg/ui's real multiline editor (native caret/selection, Shift/Ctrl/word/line

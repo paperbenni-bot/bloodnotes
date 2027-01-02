@@ -119,11 +119,17 @@ refreshed only for major visual releases, not for every app release.
   clamped to the page (in continuous layouts, dragging past a page edge hops the selection to the
   adjacent page once it fits entirely there, with one two-page undo step); use the icon-only Delete
   button (with hold tooltip) in the options pill
-  to remove the selection. A three-dot button beside the selection opens a reusable pie menu:
-  tap it for click-to-choose or hold it to drag toward an item and release; while holding, a
-  soft cone gradient from the center follows the finger. Selection actions currently include
-  Copy, Duplicate and Cut (all single undo steps for Duplicate/Cut; Duplicate offsets and selects
-  the copies). Selected ink and text can be recolored from the stroke palette (outline
+  to remove the selection. A three-dot button above the middle of the selection opens a reusable
+  pie menu immediately on press: release quickly to keep it open for click-to-choose, or slide
+  off/hold to switch to drag-direction mode and release on an entry; while holding, a soft cone
+  gradient from the center follows the finger. Selection actions include Copy, Duplicate and Cut
+  (and Paste from the canvas context menu); Duplicate/Cut/Paste are single undo steps, and
+  Duplicate/Paste offset/select the new copies. Entries are circles or labeled pill buttons with
+  a center hub; more than 8 entries fall back to 3 upper bubbles plus a context-menu list, and
+  the rotate knob sits at the selection's top-right corner. On empty canvas, press and hold for
+  a single-entry Paste pie, single finger tap (confirmed after the double-tap window) toggles
+  the UI, and double finger tap toggles 2x zoom at the tapped point. Hiding the UI keeps
+  width-limited content in place and extends the canvas behind system bars/notch. Selected ink and text can be recolored from the stroke palette (outline
   swatches), and selected closed shapes can be filled/refilled or switched back to No fill from
   the adjacent fill palette; each change is a single undoable edit. Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.
@@ -457,7 +463,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    92 host tests
+  core_tests.blood    96 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
@@ -534,7 +540,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19. On Linux the build needs `libxcb-xinp
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 92 tests
+blood test                                   # 96 tests
 
 # Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3

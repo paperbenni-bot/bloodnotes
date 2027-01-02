@@ -3279,4 +3279,9 @@ test "hiding chrome does not shift width-limited single, horizontal or vertical 
     let v1 = continuous_page_geom(v, 0u64, 411.0, 860.0)
     assert std.f32.abs(v1.x - v0.x) < 0.001 && std.f32.abs(v1.y - v0.y) < 0.001
     assert std.f32.abs(v1.scale - v0.scale) < 0.0001
+    // Showing chrome again before the host refreshes insets still uses the shown anchor.
+    toggle_chrome(mut v)
+    let v2 = continuous_page_geom(v, 0u64, 411.0, 860.0)
+    assert std.f32.abs(v2.x - v0.x) < 0.001 && std.f32.abs(v2.y - v0.y) < 0.001
+    assert std.f32.abs(v2.scale - v0.scale) < 0.0001
 }

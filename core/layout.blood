@@ -69,8 +69,13 @@ pub fn layout_width_limited(s: State, aw: f32, avail_h: f32) -> bool {
 /// hiding chrome (and Android immersive zeroing insets) must not move the strip, so keep the
 /// last visible-chrome top; height-limited layouts use the current full-screen stage top.
 fn continuous_strip_top(s: State, full_w: f32, full_h: f32) -> f32 {
-    if !s.chrome_hidden { return editor_chrome_top(s) }
     let aw = std.num.max<f32>(1.0, full_w)
+    if !s.chrome_hidden {
+        if layout_width_limited(s, aw, editor_stage_h(s, full_h)) {
+            return s.view.shown_safe_top + EDITOR_TOP_H
+        }
+        return editor_chrome_top(s)
+    }
     let shown_avail = std.num.max<f32>(1.0, full_h
         - (s.view.shown_safe_top + EDITOR_TOP_H)
         - (s.view.shown_safe_bottom + EDITOR_BOTTOM_H))
