@@ -41,6 +41,9 @@ pub const PIE_SCREEN_MARGIN: f32 = 10.0
 /// Pointer must leave the trigger press point by this much before hold-direction selection.
 pub const PIE_HOLD_MOVE: f32 = 12.0
 pub const PIE_HOLD_CENTER_DEADZONE: f32 = 8.0
+/// Hold-mode pointer cone: soft accent fan from the center toward the current finger direction.
+pub const PIE_HOLD_CONE_HALF_ANGLE: f32 = 0.55
+pub const PIE_HOLD_CONE_ALPHA: f32 = 0.45
 /// Direction wedges for the 3 overflow pie bubbles stop below the upper half.
 pub const PIE_OVERFLOW_HALF_ANGLE: f32 = 1.04719755
 /// Overflow side bubbles sit 47 degrees either side of straight up.

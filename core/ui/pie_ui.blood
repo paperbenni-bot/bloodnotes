@@ -84,6 +84,56 @@ fn pie_item_node(
     }
 }
 
+/// Soft cone gradient from the pie center toward the pointer while holding. It follows the
+/// finger continuously (not just the highlighted wedge) and fades outward and toward its edges,
+/// drawn between the dim backdrop and the entries/hub.
+fn pie_hold_cone(mut v: ui.View<Msg>, s: State, g: PieGeom, k: f32, area_w: f32, area_h: f32) {
+    if !s.pie.active || s.pie.mode != .Hold { return }
+    let mdx = s.pie.pointer_x - s.pie.trigger_x
+    let mdy = s.pie.pointer_y - s.pie.trigger_y
+    if mdx * mdx + mdy * mdy < PIE_HOLD_MOVE * PIE_HOLD_MOVE { return }
+    let vx = s.pie.pointer_x - g.center_x
+    let vy = s.pie.pointer_y - g.center_y
+    let dist = std.f32.sqrt(vx * vx + vy * vy)
+    if dist < PIE_HUB_RADIUS * 0.5 { return }
+    let ang = std.f32.atan2(vy, vx)
+    let reach = std.num.min<f32>(1000.0, std.num.max<f32>(dist, g.radius + PIE_ITEM_RADIUS + 14.0))
+    let inner = PIE_HUB_RADIUS * 0.55
+    let half = PIE_HOLD_CONE_HALF_ANGLE
+    let peak = PIE_HOLD_CONE_ALPHA * std.num.clamp<f32>(k, 0.0, 1.0)
+    if peak <= 0.001 { return }
+    let rings = 4u64
+    let segs = 12u64
+    v.canvas_static("pie_cone", ui.Size { w: area_w, h: area_h }) { mut c =>
+        for ri in 0..rings {
+            let t0 = ri.to_f32() / rings.to_f32()
+            let t1 = (ri + 1u64).to_f32() / rings.to_f32()
+            let r0 = inner + (reach - inner) * t0
+            let r1 = inner + (reach - inner) * t1
+            let f0 = 1.0 - t0
+            let f1 = 1.0 - t1
+            for sj in 0..segs {
+                let u0 = -1.0 + 2.0 * sj.to_f32() / segs.to_f32()
+                let u1 = -1.0 + 2.0 * (sj + 1u64).to_f32() / segs.to_f32()
+                let ca0 = std.f32.cos(u0 * 1.57079632679)
+                let ca1 = std.f32.cos(u1 * 1.57079632679)
+                let th0 = ang + u0 * half
+                let th1 = ang + u1 * half
+                let p00 = ui.canvas.Pt.new(g.center_x + std.f32.cos(th0) * r0, g.center_y + std.f32.sin(th0) * r0)
+                let p01 = ui.canvas.Pt.new(g.center_x + std.f32.cos(th1) * r0, g.center_y + std.f32.sin(th1) * r0)
+                let p10 = ui.canvas.Pt.new(g.center_x + std.f32.cos(th0) * r1, g.center_y + std.f32.sin(th0) * r1)
+                let p11 = ui.canvas.Pt.new(g.center_x + std.f32.cos(th1) * r1, g.center_y + std.f32.sin(th1) * r1)
+                let c00 = rgba(0xFFFFFF, peak * f0 * ca0 * ca0)
+                let c01 = rgba(0xFFFFFF, peak * f0 * ca1 * ca1)
+                let c10 = rgba(0xFFFFFF, peak * f1 * ca0 * ca0)
+                let c11 = rgba(0xFFFFFF, peak * f1 * ca1 * ca1)
+                c.tri(p00, p01, p11, c00, c01, c11, 0u32)
+                c.tri(p00, p11, p10, c00, c11, c10, 0u32)
+            }
+        }
+    }
+}
+
 fn pie_overflow_list(
     mut v: ui.View<Msg>, s: State, g: PieGeom, label_alpha: f32, area_w: f32, area_h: f32,
 ) {
@@ -159,6 +209,13 @@ fn pie_overlay(
             v.on_click(Msg.PieDismiss)
         }
         pie_overflow_list(mut v, s, g, label_alpha, area_w, area_h)
+        for i in 0..g.pie_count {
+            let a = pie_slot_angle(i, n)
+            let bcx = g.center_x + std.f32.cos(a) * g.radius * k
+            let bcy = g.center_y + std.f32.sin(a) * g.radius * k
+            pie_item_node(mut v, s, i, bcx, bcy, k, label_alpha, area_w, area_h)
+        }
+        pie_hold_cone(mut v, s, g, k, area_w, area_h)
         let hub_st = v.style(ui.Style {
             bg: .Some(COL_SURFACE)
             radius: PIE_HUB_RADIUS
@@ -179,12 +236,6 @@ fn pie_overlay(
                 v.decorative()
                 v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: hub_dot_st })
             }
-        }
-        for i in 0..g.pie_count {
-            let a = pie_slot_angle(i, n)
-            let bcx = g.center_x + std.f32.cos(a) * g.radius * k
-            let bcy = g.center_y + std.f32.sin(a) * g.radius * k
-            pie_item_node(mut v, s, i, bcx, bcy, k, label_alpha, area_w, area_h)
         }
     }
 }
