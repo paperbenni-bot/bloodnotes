@@ -14,6 +14,8 @@ pub struct NotebookMeta {
     pub updated_ns: u64 = 0u64
     pub page_w: f32 = PAGE_W
     pub page_h: f32 = PAGE_H
+    /// Default pattern spacing in points (0 = template default).
+    pub spacing: f32 = 0.0
     pub pages: u32 = 1u32
     /// Linked PDF file name in the same folder, or the original display name when embedded.
     pub pdf: str = ""
@@ -24,6 +26,18 @@ pub struct NotebookMeta {
     /// Page-index -> PDF page-index mapping (0xFFFFFFFF for paper pages). Empty on legacy
     /// archives, where the leading `pdf_pages` pages are the PDF pages in order.
     pub pdf_page_ids: Vec<u32> = []
+    /// Per-page geometry/template metadata so lazy pages and heterogeneous documents can be
+    /// laid out and previewed without inflating every page. Empty on legacy archives.
+    pub page_meta: Vec<PageMeta> = []
+}
+
+/// Per-page metadata persisted in `notebook.json` (sizes in points).
+@derive(std.Json, Copy)
+pub struct PageMeta {
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub template: u8 = PAGE_TEMPLATE_INHERIT
+    pub spacing: f32 = 0.0
 }
 
 fn zip_options() -> zip.Options {
@@ -65,6 +79,12 @@ pub fn meta_from_notebook(nb: Notebook) -> NotebookMeta {
             if ix >= 0i32 { pdf_ids.push(ix.to_u32()) } else { pdf_ids.push(0xFFFF_FFFFu32) }
         }
     }
+    let page_meta: Vec<PageMeta> = []
+    for i in 0..nb.pages.len() {
+        let pg = nb.pages[i]
+        let (w, h) = page_dims(nb, pg)
+        page_meta.push(PageMeta { w, h, template: pg.template, spacing: pg.spacing })
+    }
     NotebookMeta {
         id: nb.id
         title: nb.title.clone()
@@ -73,6 +93,7 @@ pub fn meta_from_notebook(nb: Notebook) -> NotebookMeta {
         updated_ns: nb.updated_ns
         page_w: nb.page_w
         page_h: nb.page_h
+        spacing: nb.spacing
         pages: nb.pages.len().to_u32()
         pdf: nb.pdf.clone()
         pdf_pages: nb.pdf_pages
@@ -80,6 +101,7 @@ pub fn meta_from_notebook(nb: Notebook) -> NotebookMeta {
         layout: nb.layout
         file: nb.file.clone()
         pdf_page_ids: pdf_ids
+        page_meta
     }
 }
 
@@ -122,14 +144,27 @@ fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
         } else {
             -1i32
         }
-        let template = if pdf_ix >= 0i32 {
+        let has_pm = i < meta.page_meta.len()
+        let pm = if has_pm { meta.page_meta[i] } else { PageMeta {} }
+        let template = if has_pm {
+            if pm.template <= TEMPLATE_MUSIC { pm.template } else { PAGE_TEMPLATE_INHERIT }
+        } else if pdf_ix >= 0i32 {
             PAGE_TEMPLATE_INHERIT
         } else if meta.pdf_pages > 0u32 {
             TEMPLATE_RULED
         } else {
             PAGE_TEMPLATE_INHERIT
         }
-        pages.push(Page { loaded: false, template, pdf_ix })
+        let has_dims = has_pm && page_dims_valid(pm.w, pm.h)
+        let spacing = if has_pm && spacing_valid(pm.spacing) { pm.spacing } else { 0.0 }
+        pages.push(Page {
+            loaded: false
+            template
+            pdf_ix
+            page_w: if has_dims { pm.w } else { 0.0 }
+            page_h: if has_dims { pm.h } else { 0.0 }
+            spacing
+        })
         i += 1u64
     }
     let w = if meta.page_w >= 50.0 && meta.page_w <= 10000.0 { meta.page_w } else { PAGE_W }
@@ -137,10 +172,12 @@ fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
     let t = if meta.template < TEMPLATE_COUNT.to_u8() { meta.template } else { TEMPLATE_RULED }
     let default_file = filename_for(meta.title, meta.id)
     let title = if meta.title.len() > 0u64 { meta.title } else { "Untitled notebook" }
+    let spacing = if spacing_valid(meta.spacing) { meta.spacing } else { 0.0 }
     let nb = Notebook {
         id: meta.id
         title
         template: t
+        spacing
         pages
         created_ns: meta.created_ns
         updated_ns: meta.updated_ns
@@ -153,6 +190,16 @@ fn notebook_from_meta(move meta: NotebookMeta) -> Option<Notebook> {
         layout: if meta.layout <= 2u8 { meta.layout } else { 255u8 }
     }
     .Some(move nb)
+}
+
+/// Merges metadata fields from a lazy placeholder into a freshly inflated page.
+pub fn adopt_page_metadata(mut pg: Page, old: Page) {
+    pg.pdf_ix = old.pdf_ix
+    if !page_dims_valid(pg.page_w, pg.page_h) {
+        pg.page_w = old.page_w
+        pg.page_h = old.page_h
+    }
+    if !spacing_valid(pg.spacing) { pg.spacing = old.spacing }
 }
 
 /// Decodes a v2 `.bnote` ZIP archive (lazy pages unless `load_pages`).
@@ -169,7 +216,7 @@ pub fn notebook_from_bnote(bytes: [u8], load_pages: bool) -> Option<Notebook> {
     for i in 0..nb.pages.len() {
         if page_from_archive(bytes, i) is .Some(p) {
             let pg = p
-            pg.pdf_ix = nb.pages[i].pdf_ix
+            adopt_page_metadata(mut pg, nb.pages[i])
             nb.pages[i] = move pg
         }
     }
@@ -180,8 +227,20 @@ fn page_from_open_archive(a: zip.Archive, ix: u64) -> Option<Page> {
     let raw = archive_bytes(a, page_entry_name(ix)) ?? return .None
     let text = std.text.from_utf8_slice(raw.view_of()) ?? return .None
     let data: PageData = std.json.decode<PageData>(text) ?? return .None
-    let template = if data.template <= TEMPLATE_DOTS { data.template } else { PAGE_TEMPLATE_INHERIT }
-    .Some(Page { strokes: data.strokes, texts: data.texts, loaded: true, template, title: data.title, pdf_ix: -1i32 })
+    let template = if data.template <= TEMPLATE_MUSIC { data.template } else { PAGE_TEMPLATE_INHERIT }
+    let has_dims = page_dims_valid(data.page_w, data.page_h)
+    let spacing = if spacing_valid(data.spacing) { data.spacing } else { 0.0 }
+    .Some(Page {
+        strokes: data.strokes
+        texts: data.texts
+        loaded: true
+        template
+        title: data.title
+        pdf_ix: -1i32
+        page_w: if has_dims { data.page_w } else { 0.0 }
+        page_h: if has_dims { data.page_h } else { 0.0 }
+        spacing
+    })
 }
 
 /// Reads and inflates exactly one page payload from a v2 archive.
@@ -276,7 +335,15 @@ pub fn notebook_to_archive(nb: Notebook, prev_archive: [u8] = [], embedded_pdf: 
     for i in 0..nb.pages.len() {
         let page = nb.pages[i]
         if page.loaded {
-            let pd = PageData { strokes: page.strokes.clone(), texts: page.texts.clone(), template: page.template, title: page.title.clone() }
+            let pd = PageData {
+                strokes: page.strokes.clone()
+                texts: page.texts.clone()
+                template: page.template
+                title: page.title.clone()
+                page_w: page.page_w
+                page_h: page.page_h
+                spacing: page.spacing
+            }
             let json = std.json.encode(pd)
             if !put_entry(mut a, page_entry_name(i), std.bytes.of_str(json), true) { return .None }
         }
@@ -291,9 +358,29 @@ pub fn notebook_to_archive(nb: Notebook, prev_archive: [u8] = [], embedded_pdf: 
 }
 
 
-/// Adds a PDF-backed notebook for `pdf_file` (if not already represented and not an
-/// exported `-annotated.pdf` copy) and returns `(file_name, archive_bytes)` for the host to
-/// write into the notes folder. `embedded` stores `data` inside the archive.
+/// Adds a PDF-backed notebook with per-page PDF sizes for `pdf_file` and returns
+/// `(file_name, archive_bytes)`. `embedded` stores `data` inside the archive.
+pub fn import_pdf_notebook_sized(
+    mut doc: Doc,
+    pdf_file: str,
+    data: [u8],
+    page_count: u32,
+    dims: [PageDim],
+    pw: f32,
+    ph: f32,
+    embedded: bool,
+    now_ns: u64,
+) -> Option<(str, Vec<u8>)> {
+    if page_count == 0u32 || pdf_is_export(pdf_file) || pdf_notebook_exists(doc, pdf_file) { return .None }
+    let id = add_pdf_notebook_sized(mut doc, pdf_file, page_count, dims, pw, ph, embedded, now_ns)
+    let .Some(ni) = notebook_index(doc, id) else { return .None }
+    let nbc = doc.notebooks[ni].clone()
+    let embedded_bytes: [u8] = if embedded { data } else { [] }
+    let .Some(archive) = notebook_to_archive(nbc, [], embedded_bytes) else { return .None }
+    .Some((nbc.file.clone(), archive))
+}
+
+/// Adds a PDF-backed notebook using one page size for every page.
 pub fn import_pdf_notebook(
     mut doc: Doc,
     pdf_file: str,
@@ -304,13 +391,8 @@ pub fn import_pdf_notebook(
     embedded: bool,
     now_ns: u64,
 ) -> Option<(str, Vec<u8>)> {
-    if page_count == 0u32 || pdf_is_export(pdf_file) || pdf_notebook_exists(doc, pdf_file) { return .None }
-    let id = add_pdf_notebook(mut doc, pdf_file, page_count, pw, ph, embedded, now_ns)
-    let .Some(ni) = notebook_index(doc, id) else { return .None }
-    let nbc = doc.notebooks[ni].clone()
-    let embedded_bytes: [u8] = if embedded { data } else { [] }
-    let .Some(archive) = notebook_to_archive(nbc, [], embedded_bytes) else { return .None }
-    .Some((nbc.file.clone(), archive))
+    let dims: Vec<PageDim> = []
+    import_pdf_notebook_sized(mut doc, pdf_file, data, page_count, dims.view_of(), pw, ph, embedded, now_ns)
 }
 
 // --- lazy page loading into State -------------------------------------------
@@ -355,7 +437,7 @@ pub fn inflate_visible_pages(mut s: State) -> bool {
         if !s.doc.notebooks[ni].pages[p2].loaded {
             if page_from_open_archive(a, p2) is .Some(page) {
                 let pg = page
-                pg.pdf_ix = s.doc.notebooks[ni].pages[p2].pdf_ix
+                adopt_page_metadata(mut pg, s.doc.notebooks[ni].pages[p2])
                 s.doc.notebooks[ni].pages[p2] = move pg
                 any = true
             }
@@ -388,7 +470,7 @@ pub fn inflate_all_pages(mut s: State) -> bool {
         if !s.doc.notebooks[ni].pages[p].loaded {
             if page_from_archive(s.host.nb_archive.view_of(), p) is .Some(page) {
                 let pg = page
-                pg.pdf_ix = s.doc.notebooks[ni].pages[p].pdf_ix
+                adopt_page_metadata(mut pg, s.doc.notebooks[ni].pages[p])
                 s.doc.notebooks[ni].pages[p] = move pg
                 any = true
             }

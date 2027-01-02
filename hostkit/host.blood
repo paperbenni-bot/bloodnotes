@@ -16,20 +16,22 @@ fn camera_dims(cam: bn.PdfCamera) -> (u32, u32) {
     (w, h)
 }
 
-fn lowres_dims(nb: bn.Notebook) -> (u32, u32, f32) {
-    let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
-    let lsc = 1024.0 / max_side
-    let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
-    let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
+fn page_render_dims(pw: f32, ph: f32, max_side_px: f32) -> (u32, u32, f32) {
+    let max_side = std.num.max<f32>(std.num.max<f32>(pw, ph), 1.0)
+    let lsc = max_side_px / max_side
+    let lw = std.num.max<f32>(1.0, std.f32.round(pw * lsc)).to_u32()
+    let lh = std.num.max<f32>(1.0, std.f32.round(ph * lsc)).to_u32()
     (lw, lh, lsc)
 }
 
-fn thumb_dims(nb: bn.Notebook) -> (u32, u32, f32) {
-    let max_side = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
-    let lsc = 800.0 / max_side
-    let lw = std.num.max<f32>(1.0, std.f32.round(nb.page_w * lsc)).to_u32()
-    let lh = std.num.max<f32>(1.0, std.f32.round(nb.page_h * lsc)).to_u32()
-    (lw, lh, lsc)
+fn lowres_dims_at(nb: bn.Notebook, pi: u64) -> (u32, u32, f32) {
+    let (pw, ph) = bn.page_dims_at(nb, pi)
+    page_render_dims(pw, ph, 1024.0)
+}
+
+fn thumb_dims_at(nb: bn.Notebook, pi: u64) -> (u32, u32, f32) {
+    let (pw, ph) = bn.page_dims_at(nb, pi)
+    page_render_dims(pw, ph, 800.0)
 }
 
 // --- worker request helpers ---------------------------------------------------
@@ -235,9 +237,10 @@ pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
         }
         if s.pdf.view_req == 0u64 && !bn.same_pdf_camera(s.pdf.sig, cam) {
             let (ow, oh) = camera_dims(cam)
+            let (cpw, cph) = bn.page_dims_at(nb, pi)
             let req = bnpdf.worker_submit(
                 s.pdf.worker_gen, pdf_page_ix, ow, oh,
-                cam.gx, cam.gy, cam.gscale, cam.dpr, nb.page_w, nb.page_h,
+                cam.gx, cam.gy, cam.gscale, cam.dpr, cpw, cph,
             )
             if req != 0u64 {
                 s.pdf.view_req = req
@@ -253,7 +256,7 @@ pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
         let st = bnpdf.worker_status(req)
         if st == 1i32 && s.pdf.uploads_this_frame == 0u64 {
             s.pdf.lo_req = 0u64
-            let (lw, lh, _lsc) = lowres_dims(nb)
+            let (lw, lh, _lsc) = lowres_dims_at(nb, pi)
             if take_pixels(req, lw, lh) is .Some(buf) {
                 let raw = upload_rgba(host, s.pdf.lo_image, buf, lw, lh)
                 if raw != 0u32 {
@@ -277,10 +280,11 @@ pub fn render_pdf_if_needed(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
             let _ = ui.WindowHost.release_image(host, s.pdf.lo_image.to_u64())
             s.pdf.lo_image = 0u32
         }
-        let (lw, lh, lsc) = lowres_dims(nb)
+        let (lw, lh, lsc) = lowres_dims_at(nb, pi)
+        let (lpw, lph) = bn.page_dims_at(nb, pi)
         let req = bnpdf.worker_submit(
             s.pdf.worker_gen, pdf_page_ix, lw, lh,
-            0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h,
+            0.0, 0.0, lsc, 1.0, lpw, lph,
         )
         if req != 0u64 {
             s.pdf.lo_req = req
@@ -401,7 +405,8 @@ pub fn prepare_pdf_thumbs(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfi
             continue
         }
         let _ = s.pdf.thumb_reqs.swap_remove(i) ?? bn.PdfThumbPending {}
-        let (lw, lh, _lsc) = thumb_dims(nb)
+        let lw = pend.w
+        let lh = pend.h
         if st == 1i32 {
             thumb_uploads += 1u64
             if take_pixels(pend.req, lw, lh) is .Some(buf) {
@@ -426,14 +431,15 @@ pub fn prepare_pdf_thumbs(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pdfi
                 if !evict_oldest_thumb(mut s, host, tick) { break }
             }
             if s.pdf.thumbs.len() + s.pdf.thumb_reqs.len() < THUMB_CACHE {
-                let (lw, lh, lsc) = thumb_dims(nb)
+                let (lw, lh, lsc) = thumb_dims_at(nb, p)
+                let (tpw, tph) = bn.page_dims_at(nb, p)
                 let pdf_ix = nb.pages[p].pdf_ix.to_u32()
                 let req = bnpdf.worker_submit(
                     s.pdf.worker_gen, pdf_ix, lw, lh,
-                    0.0, 0.0, lsc, 1.0, nb.page_w, nb.page_h,
+                    0.0, 0.0, lsc, 1.0, tpw, tph,
                 )
                 if req != 0u64 {
-                    s.pdf.thumb_reqs.push(bn.PdfThumbPending { page_ix: p, req })
+                    s.pdf.thumb_reqs.push(bn.PdfThumbPending { page_ix: p, req, w: lw, h: lh })
                 }
             }
         }
@@ -449,18 +455,19 @@ const HI_CACHE_MAX: u64 = 6u64;
 const HI_MAX_SIDE: f32 = 2048.0;
 const HI_MIN_SIDE: f32 = 1024.0;
 
-fn hi_target_dims(s: bn.State, nb: bn.Notebook) -> (u32, u32) {
+fn hi_target_dims_at(s: bn.State, nb: bn.Notebook, pi: u64) -> (u32, u32) {
     let aw = bn.canvas_area_w(s)
     let ah = bn.canvas_area_h(s)
-    let sc = bn.layout_scale(s, aw, ah)
+    let (pw, ph) = bn.page_dims_at(nb, pi)
+    let sc = bn.page_fit_scale(pw, ph, aw, ah) * s.view.zoom
     let dpr = if s.view.display_scale > 0.0 { s.view.display_scale } else { 1.0 }
     let px_per_pt = std.num.max<f32>(sc * dpr, 0.05)
-    let max_side_pt = std.num.max<f32>(std.num.max<f32>(nb.page_w, nb.page_h), 1.0)
+    let max_side_pt = std.num.max<f32>(std.num.max<f32>(pw, ph), 1.0)
     let natural = max_side_pt * px_per_pt
     let max_side = std.num.clamp<f32>(natural, HI_MIN_SIDE, HI_MAX_SIDE)
     let scale = max_side / max_side_pt
-    let w = std.num.max<f32>(1.0, std.f32.round(nb.page_w * scale)).to_u32()
-    let h = std.num.max<f32>(1.0, std.f32.round(nb.page_h * scale)).to_u32()
+    let w = std.num.max<f32>(1.0, std.f32.round(pw * scale)).to_u32()
+    let h = std.num.max<f32>(1.0, std.f32.round(ph * scale)).to_u32()
     (w, h)
 }
 
@@ -559,7 +566,6 @@ pub fn prepare_pdf_hi_pages(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
     }
     s.pdf.hi_tick += 1u64
     let tick = s.pdf.hi_tick
-    let (want_w, want_h) = hi_target_dims(s, nb)
     let desired = hi_desired_pages(s, nb, pi)
     let motion = s.input.zoom_gesture_active || s.input.pan_gesture_active
         || s.input.gesture == bn.Gesture.Pan || s.input.scroll_drag_active || s.input.fling_active
@@ -578,6 +584,7 @@ pub fn prepare_pdf_hi_pages(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
     let i = 0u64
     while i < s.pdf.hi_reqs.len() {
         let pend = s.pdf.hi_reqs[i]
+        let (want_w, want_h) = hi_target_dims_at(s, nb, pend.page_ix)
         let still = for k in 0..desired.len() {
             if desired[k] == pend.page_ix && pend.w == want_w && pend.h == want_h { break true }
         } else { false }
@@ -661,18 +668,21 @@ pub fn prepare_pdf_hi_pages(mut s: bn.State, host: u64) -> bool needs { bnpdf.Pd
         for d in 0..desired.len() {
             let p = desired[d]
             if hi_entry_ix(s, p) is .Some(ei) { s.pdf.hi_pages[ei].last_used = tick }
-            if !hi_page_done(s, p, want_w, want_h) && !hi_has_req(s, p) {
+            let (sw, sh) = hi_target_dims_at(s, nb, p)
+            if !hi_page_done(s, p, sw, sh) && !hi_has_req(s, p) {
                 if submit_page is .None { submit_page = .Some(p) }
             }
         }
         if s.pdf.hi_reqs.len() == 0u64 && submit_page is .Some(sp) {
             let pdf_ix = nb.pages[sp].pdf_ix.to_u32()
-            let sx = want_w.to_f32() / std.num.max<f32>(nb.page_w, 1.0)
-            let sy = want_h.to_f32() / std.num.max<f32>(nb.page_h, 1.0)
+            let (spw, sph) = bn.page_dims_at(nb, sp)
+            let (want_w, want_h) = hi_target_dims_at(s, nb, sp)
+            let sx = want_w.to_f32() / std.num.max<f32>(spw, 1.0)
+            let sy = want_h.to_f32() / std.num.max<f32>(sph, 1.0)
             let hi_scale = std.num.min<f32>(sx, sy)
             let req = bnpdf.worker_submit(
                 s.pdf.worker_gen, pdf_ix, want_w, want_h,
-                0.0, 0.0, hi_scale, 1.0, nb.page_w, nb.page_h,
+                0.0, 0.0, hi_scale, 1.0, spw, sph,
             )
             if req != 0u64 {
                 s.pdf.hi_reqs.push(bn.PdfHiPending { page_ix: sp, req, w: want_w, h: want_h })
@@ -718,10 +728,10 @@ pub fn pdf_wants_frame(s: bn.State) -> bool {
                     || s.pdf.lo_id != nb.id || s.pdf.lo_page != pi))
             let _ = motion
             if !active_busy {
-                let (want_w, want_h) = hi_target_dims(s, nb)
                 let desired = hi_desired_pages(s, nb, pi)
                 for d in 0..desired.len() {
-                    if !hi_page_done(s, desired[d], want_w, want_h) && !hi_has_req(s, desired[d]) {
+                    let (ww, wh) = hi_target_dims_at(s, nb, desired[d])
+                    if !hi_page_done(s, desired[d], ww, wh) && !hi_has_req(s, desired[d]) {
                         return true
                     }
                 }

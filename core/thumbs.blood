@@ -194,10 +194,11 @@ fn thumb_vline(mut px: Vec<u8>, w: u64, h: u64, x: i64, y0: i64, y1: i64, r: u8,
 }
 
 /// Paper base (white sheet + soft template lines) for a page thumbnail.
-fn paper_thumb_base(template: u8, pw: f32, ph: f32, w: u64, h: u64) -> Vec<u8> {
+fn paper_thumb_base(template: u8, spacing: f32, pw: f32, ph: f32, w: u64, h: u64) -> Vec<u8> {
     let px = Vec.filled<u8>(w * h * 4u64, 255u8)
     let sx = w.to_f32() / std.num.max<f32>(pw, 1.0)
     let sy = h.to_f32() / std.num.max<f32>(ph, 1.0)
+    let sp = template_effective_spacing(template, spacing)
     if template == TEMPLATE_RULED {
         let yr: f32 = 92.0
         while yr < ph - 54.0 {
@@ -205,7 +206,7 @@ fn paper_thumb_base(template: u8, pw: f32, ph: f32, w: u64, h: u64) -> Vec<u8> {
             let x0 = std.f32.round(44.0 * sx).to_i64()
             let x1 = std.f32.round((pw - 38.0) * sx).to_i64()
             thumb_hline(mut px, w, h, x0, x1, py, 0xD9u8, 0xDDu8, 0xE7u8)
-            yr += 34.0
+            yr += sp
         }
     } else if template == TEMPLATE_GRID {
         let xr: f32 = 36.0
@@ -214,7 +215,7 @@ fn paper_thumb_base(template: u8, pw: f32, ph: f32, w: u64, h: u64) -> Vec<u8> {
             let y0 = std.f32.round(36.0 * sy).to_i64()
             let y1 = std.f32.round((ph - 36.0) * sy).to_i64()
             thumb_vline(mut px, w, h, px_x, y0, y1, 0xDCu8, 0xE0u8, 0xEAu8)
-            xr += 28.0
+            xr += sp
         }
         let yr: f32 = 36.0
         while yr < ph - 30.0 {
@@ -222,7 +223,7 @@ fn paper_thumb_base(template: u8, pw: f32, ph: f32, w: u64, h: u64) -> Vec<u8> {
             let x0 = std.f32.round(36.0 * sx).to_i64()
             let x1 = std.f32.round((pw - 36.0) * sx).to_i64()
             thumb_hline(mut px, w, h, x0, x1, py, 0xDCu8, 0xE0u8, 0xEAu8)
-            yr += 28.0
+            yr += sp
         }
     } else if template == TEMPLATE_DOTS {
         let yr: f32 = 38.0
@@ -233,9 +234,24 @@ fn paper_thumb_base(template: u8, pw: f32, ph: f32, w: u64, h: u64) -> Vec<u8> {
                 let px_x = std.f32.round(xr * sx).to_i64()
                 thumb_px(mut px, w, h, px_x, py, 0xAEu8, 0xB5u8, 0xC4u8)
                 thumb_px(mut px, w, h, px_x + 1i64, py, 0xAEu8, 0xB5u8, 0xC4u8)
-                xr += 32.0
+                thumb_px(mut px, w, h, px_x, py + 1i64, 0xAEu8, 0xB5u8, 0xC4u8)
+                thumb_px(mut px, w, h, px_x + 1i64, py + 1i64, 0xAEu8, 0xB5u8, 0xC4u8)
+                xr += sp
             }
-            yr += 32.0
+            yr += sp
+        }
+    } else if template == TEMPLATE_MUSIC {
+        let line_gap = std.num.clamp<f32>(sp / 9.0, 4.0, 14.0)
+        let top: f32 = 64.0
+        while top + line_gap * 4.0 < ph - 54.0 {
+            for li in 0..5u64 {
+                let yr = top + line_gap * li.to_f32()
+                let py = std.f32.round(yr * sy).to_i64()
+                let x0 = std.f32.round(46.0 * sx).to_i64()
+                let x1 = std.f32.round((pw - 24.0) * sx).to_i64()
+                thumb_hline(mut px, w, h, x0, x1, py, 0xD5u8, 0xD9u8, 0xE2u8)
+            }
+            top += sp
         }
     }
     move px
@@ -309,19 +325,27 @@ pub fn thumb_overlay_ink(base: [u8], w: u32, h: u32, page: Page, page_w: f32, pa
     thumb_overlay_ink_layouts(base, w, h, page, page_w, page_h, layouts.view_of())
 }
 
-/// Full paper-page thumbnail (template base + ink overlay).
-pub fn render_paper_thumbnail(template: u8, page: Page, page_w: f32, page_h: f32, w: u32, h: u32) -> Vec<u8> {
-    let base = paper_thumb_base(template, page_w, page_h, w.to_u64(), h.to_u64())
+/// Full paper-page thumbnail with explicit density/spacing (template base + ink overlay).
+pub fn render_paper_thumbnail_spaced(
+    template: u8, spacing: f32, page: Page, page_w: f32, page_h: f32, w: u32, h: u32
+) -> Vec<u8> {
+    let base = paper_thumb_base(template, spacing, page_w, page_h, w.to_u64(), h.to_u64())
     thumb_overlay_ink(base.view_of(), w, h, page, page_w, page_h)
 }
 
-pub fn render_paper_thumbnail_layouts(
-    template: u8, page: Page, page_w: f32, page_h: f32, w: u32, h: u32,
+pub fn render_paper_thumbnail_layouts_spaced(
+    template: u8, spacing: f32, page: Page, page_w: f32, page_h: f32, w: u32, h: u32,
     layouts: [TextLayout],
 ) -> Vec<u8> {
-    let base = paper_thumb_base(template, page_w, page_h, w.to_u64(), h.to_u64())
+    let base = paper_thumb_base(template, spacing, page_w, page_h, w.to_u64(), h.to_u64())
     thumb_overlay_ink_layouts(base.view_of(), w, h, page, page_w, page_h, layouts)
 }
+
+/// Full paper-page thumbnail (template base + ink overlay) with the template's default spacing.
+pub fn render_paper_thumbnail(template: u8, page: Page, page_w: f32, page_h: f32, w: u32, h: u32) -> Vec<u8> {
+    render_paper_thumbnail_spaced(template, template_default_spacing(template), page, page_w, page_h, w, h)
+}
+
 
 // --- library thumbnail state helpers --------------------------------------
 

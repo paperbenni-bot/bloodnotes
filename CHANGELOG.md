@@ -2,6 +2,15 @@
 
 Release notes and the version-by-version history of Bloodnotes. See the [releases page](https://github.com/paperbenni-bot/bloodnotes/releases) for downloadable builds.
 
+## Unreleased — new notebook/page paper builder, page sizes, music template and heterogeneous documents
+
+- **Shared new-document / new-page paper builder.** Template tiles now show only a clean preview and name (no colour dots or descriptions), the Dots preview thumbnail is fixed, and the same builder drives the new-notebook screen, the Add page dialog and the per-page style dialog. The new-notebook flow asks for a document name.
+- **Template density and sheet-music template.** Ruled, grid, dots and music templates expose Sparse / Normal / Dense spacing stored per document and per page; a five-line Music template was added. New pages default to the current page's template, density and size.
+- **Page sizes and orientation.** Choose A4, A5, A6, Letter, Legal or B5 and portrait/landscape for new documents and pages. Each page keeps its own logical dimensions (with legacy fallback to notebook dimensions), and heterogeneous documents are laid out page-by-page with aspect-preserving fit in single, vertical and horizontal layouts.
+- **Retroactive per-page styling.** The Pages sheet adds a style button for paper pages: change a single page's template, density, size or orientation, scaling ink/text on resize, as one undoable edit.
+- **Heterogeneous PDFs and thumbnails.** PDF imports store every PDF page's real point size so mixed-size/mixed-orientation PDFs no longer render squashed; page manager thumbnails contain-fit each page, and exported PDFs use each page's real dimensions. Home cards no longer show a template label (page counts only).
+- **Quality.** 106 pure-Blood tests, lint/dead-code clean, 42 Lucide icons bundled.
+
 ## v0.21.0 — document top-bar redesign, page-jump pill, add-page menu, document menu and pie/gesture polish
 
 - **Document top bar overhaul.** The editor top bar now has Back, Search, a four-square Pages (page manager) button and a three-dot document context menu; the old centered page pill and top-level export button are gone. The document menu contains Export annotated PDF, Rename document, Move to another folder and Delete document.

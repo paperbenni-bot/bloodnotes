@@ -3402,3 +3402,312 @@ test "page manager add-page menu inserts ruled, blank and duplicate pages at cho
     assert lazy.overlay == Overlay.Closed && lazy.doc.notebooks[0].pages.len() == 3u64
     assert lazy.doc.notebooks[0].pages[0].template == TEMPLATE_BLANK
 }
+
+test "new notebook builder uses name, template, density and page size" {
+    let s = State.new()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    fire(mut s, Msg.NewNotebook)
+    assert s.screen == Screen.Templates
+    assert s.paper.template == TEMPLATE_RULED && s.paper.size_ix == 0u64 && s.overlay_text == ""
+    fire(mut s, Msg.SetDialogText("Physics notes"))
+    fire(mut s, Msg.PaperSetTemplate(TEMPLATE_GRID))
+    fire(mut s, Msg.PaperSetDensity(2u64))
+    fire(mut s, Msg.PaperSetSize(1u64))
+    fire(mut s, Msg.PaperSetLandscape(true))
+    fire(mut s, Msg.ConfirmNewNotebook)
+    assert s.screen == Screen.Editor && s.overlay_text == ""
+    let nb = s.doc.notebooks[0]
+    assert nb.title == "Physics notes" && nb.file == "physics-notes-1.bnote"
+    assert nb.template == TEMPLATE_GRID
+    assert std.f32.abs(nb.spacing - template_spacing_option(TEMPLATE_GRID, 2u64)) < 0.001
+    assert nb.page_w == 595.0 && nb.page_h == 420.0
+    assert page_template(nb, nb.pages[0]) == TEMPLATE_GRID
+    assert std.f32.abs(page_spacing(nb, nb.pages[0]) - template_spacing_option(TEMPLATE_GRID, 2u64)) < 0.001
+    let (pw, ph) = s.page_size()
+    assert pw == 595.0 && ph == 420.0
+    // Leaving the name blank still creates a notebook with a sensible fallback title.
+    fire(mut s, Msg.Back)
+    assert s.screen == Screen.Home
+    fire(mut s, Msg.NewNotebook)
+    fire(mut s, Msg.PaperSetTemplate(TEMPLATE_MUSIC))
+    fire(mut s, Msg.ConfirmNewNotebook)
+    assert s.screen == Screen.Editor
+    assert s.doc.notebooks[1].template == TEMPLATE_MUSIC
+    assert s.doc.notebooks[1].title == "Untitled notebook 2"
+}
+
+test "template options, dots/music thumbnails and home card metadata" {
+    assert template_name(TEMPLATE_MUSIC) == "Music"
+    assert template_default_spacing(TEMPLATE_MUSIC) == 72.0
+    for ix in 0..3u64 {
+        let opt = template_spacing_option(TEMPLATE_GRID, ix)
+        assert template_spacing_index(TEMPLATE_GRID, opt) == ix
+    }
+    assert template_spacing_index(TEMPLATE_GRID, template_spacing_option(TEMPLATE_GRID, 0u64)) == 0u64
+    let (m0, l0) = page_size_match(595.0, 842.0)
+    assert m0 == 0u64 && !l0
+    let (m1, l1) = page_size_match(842.0, 595.0)
+    assert m1 == 0u64 && l1
+    let p = Page {}
+    let dims = library_thumb_dims(595.0, 842.0)
+    let sparse_rgba = render_paper_thumbnail_spaced(
+        TEMPLATE_DOTS, template_spacing_option(TEMPLATE_DOTS, 0u64), p, 595.0, 842.0, dims.w, dims.h)
+    let dense_rgba = render_paper_thumbnail_spaced(
+        TEMPLATE_DOTS, template_spacing_option(TEMPLATE_DOTS, 2u64), p, 595.0, 842.0, dims.w, dims.h)
+    let sparse_px = 0u64
+    let dense_px = 0u64
+    for i in 0..(dims.w.to_u64() * dims.h.to_u64()) {
+        let o = i * 4u64
+        if sparse_rgba[o].to_u64() < 245u64 { sparse_px += 1u64 }
+        if dense_rgba[o].to_u64() < 245u64 { dense_px += 1u64 }
+    }
+    assert sparse_px > 20u64 && dense_px > sparse_px * 2u64
+    let music_rgba = render_paper_thumbnail_spaced(
+        TEMPLATE_MUSIC, template_default_spacing(TEMPLATE_MUSIC), p, 595.0, 842.0, dims.w, dims.h)
+    let music_px = 0u64
+    for i in 0..(dims.w.to_u64() * dims.h.to_u64()) {
+        let o = i * 4u64
+        if music_rgba[o].to_u64() < 245u64 { music_px += 1u64 }
+    }
+    assert music_px > 80u64
+    let nb = Notebook { title: "Notes", template: TEMPLATE_GRID, pages: [Page {}] }
+    assert meta_text(nb) == "1 page"
+    let pdf_nb = Notebook { title: "Paper", pages: [Page {}, Page {}, Page {}], pdf_pages: 3u32 }
+    assert meta_text(pdf_nb) == "3 pages · PDF"
+}
+
+test "add page preselects current template and applies chosen template, density and size" {
+    let s = State.new()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    fire(mut s, Msg.NewNotebook)
+    fire(mut s, Msg.SetDialogText("Grid book"))
+    fire(mut s, Msg.PaperSetTemplate(TEMPLATE_GRID))
+    fire(mut s, Msg.PaperSetDensity(2u64))
+    fire(mut s, Msg.PaperSetSize(1u64))
+    fire(mut s, Msg.ConfirmNewNotebook)
+    fire(mut s, Msg.OpenAddPageMenu)
+    assert s.overlay == Overlay.AddPage
+    assert s.page_mgr.add_pos == .End
+    assert s.page_mgr.add_kind == .Grid
+    assert s.page_mgr.add_spacing_ix == 2u64
+    assert s.page_mgr.add_size_ix == PAGE_SIZE_KEEP
+    fire(mut s, Msg.SetAddPageKind(.Dots))
+    fire(mut s, Msg.SetAddPageDensity(0u64))
+    fire(mut s, Msg.SetAddPageSize(3u64))
+    fire(mut s, Msg.SetAddPageLandscape(true))
+    fire(mut s, Msg.ConfirmAddPage)
+    assert s.overlay == Overlay.Closed && s.page_ix == 1u64
+    let nb = s.doc.notebooks[0]
+    assert nb.pages.len() == 2u64
+    let p0 = nb.pages[0]
+    let p1 = nb.pages[1]
+    assert page_template(nb, p0) == TEMPLATE_GRID
+    assert p1.template == TEMPLATE_DOTS
+    assert std.f32.abs(p1.spacing - template_spacing_option(TEMPLATE_DOTS, 0u64)) < 0.001
+    assert p1.page_w == 792.0 && p1.page_h == 612.0
+    assert std.f32.abs(p0.spacing - 0.0) < 0.001 && p0.page_w == 0.0
+    // Opening the menu on the new Dots page preselects Dots + its sparse density.
+    fire(mut s, Msg.OpenAddPageMenu)
+    assert s.page_mgr.add_kind == .Dots
+    assert s.page_mgr.add_spacing_ix == 0u64
+    assert s.page_mgr.add_size_ix == PAGE_SIZE_KEEP
+    fire(mut s, Msg.CloseOverlay)
+    // Music and blank are selectable too.
+    fire(mut s, Msg.OpenAddPageMenu)
+    fire(mut s, Msg.SetAddPageKind(.Music))
+    fire(mut s, Msg.SetAddPageDensity(1u64))
+    fire(mut s, Msg.SetAddPageSize(PAGE_SIZE_KEEP))
+    fire(mut s, Msg.ConfirmAddPage)
+    assert s.doc.notebooks[0].pages[2u64].template == TEMPLATE_MUSIC
+    assert std.f32.abs(s.doc.notebooks[0].pages[2u64].spacing - 72.0) < 0.001
+    // Duplicate still copies template, spacing and size of the current page.
+    fire(mut s, Msg.OpenAddPageMenu)
+    fire(mut s, Msg.SetAddPageKind(.Duplicate))
+    fire(mut s, Msg.ConfirmAddPage)
+    let dup = s.doc.notebooks[0].pages[3u64]
+    assert dup.template == TEMPLATE_MUSIC && dup.spacing == s.doc.notebooks[0].pages[2u64].spacing
+    assert dup.page_w == s.doc.notebooks[0].pages[2u64].page_w
+}
+
+test "edit page style changes template, density and size and is undoable" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 300.0, 160.0)
+    fire(mut s, Msg.AddPage)
+    assert s.page_ix == 1u64
+    fire(mut s, Msg.OpenEditPageStyle(0u64))
+    assert s.overlay == Overlay.EditPageStyle && s.overlay_id == 0u64
+    assert s.paper.template == TEMPLATE_RULED && s.paper.size_ix == PAGE_SIZE_KEEP
+    assert s.paper.spacing_ix == 1u64
+    fire(mut s, Msg.PaperSetTemplate(TEMPLATE_DOTS))
+    fire(mut s, Msg.PaperSetDensity(2u64))
+    fire(mut s, Msg.PaperSetSize(1u64))
+    fire(mut s, Msg.PaperSetLandscape(true))
+    fire(mut s, Msg.ConfirmEditPageStyle)
+    assert s.overlay == Overlay.Closed
+    let nb = s.doc.notebooks[0]
+    let p0 = nb.pages[0]
+    let p1 = nb.pages[1]
+    assert p0.template == TEMPLATE_DOTS && p1.template == PAGE_TEMPLATE_INHERIT
+    assert std.f32.abs(p0.spacing - template_spacing_option(TEMPLATE_DOTS, 2u64)) < 0.001
+    assert p0.page_w == 595.0 && p0.page_h == 420.0
+    assert p1.page_w == 0.0 && p1.page_h == 0.0
+    assert p0.strokes.len() == 1u64
+    let pt = p0.strokes[0].points[0]
+    assert std.f32.abs(pt.x - 100.0) < 0.001
+    assert std.f32.abs(pt.y - 120.0 * 420.0 / 842.0) < 0.01
+    // Undo restores the page's previous template, density and dimensions.
+    fire(mut s, Msg.Undo)
+    let restored = s.doc.notebooks[0].pages[0]
+    assert restored.template == PAGE_TEMPLATE_INHERIT
+    assert restored.page_w == 0.0 && restored.page_h == 0.0
+    assert std.f32.abs(restored.strokes[0].points[0].y - 120.0) < 0.001
+    // Lazy pages request a host load before opening the style dialog.
+    let lazy = new_editor()
+    fire(mut lazy, Msg.AddPage)
+    lazy.doc.notebooks[0].pages[1].loaded = false
+    fire(mut lazy, Msg.OpenEditPageStyle(1u64))
+    assert lazy.overlay == Overlay.Closed && lazy.host.load_style_page_ix_plus1 == 2u64
+}
+
+test "heterogeneous page sizes keep aspect ratios in single and continuous layouts" {
+    let s = State.new()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    fire(mut s, Msg.NewNotebook)
+    fire(mut s, Msg.SetDialogText("Mixed sizes"))
+    fire(mut s, Msg.PaperSetTemplate(TEMPLATE_RULED))
+    fire(mut s, Msg.PaperSetSize(0u64))
+    fire(mut s, Msg.ConfirmNewNotebook)
+    // Page 1: A5 grid.
+    fire(mut s, Msg.OpenAddPageMenu)
+    fire(mut s, Msg.SetAddPageKind(.Grid))
+    fire(mut s, Msg.SetAddPageSize(1u64))
+    fire(mut s, Msg.SetAddPageLandscape(false))
+    fire(mut s, Msg.ConfirmAddPage)
+    // Page 2: Letter landscape dots.
+    fire(mut s, Msg.OpenAddPageMenu)
+    fire(mut s, Msg.SetAddPageKind(.Dots))
+    fire(mut s, Msg.SetAddPageSize(3u64))
+    fire(mut s, Msg.SetAddPageLandscape(true))
+    fire(mut s, Msg.ConfirmAddPage)
+    // Page 3: A5 landscape music.
+    fire(mut s, Msg.OpenAddPageMenu)
+    fire(mut s, Msg.SetAddPageKind(.Music))
+    fire(mut s, Msg.SetAddPageSize(1u64))
+    fire(mut s, Msg.SetAddPageLandscape(true))
+    fire(mut s, Msg.ConfirmAddPage)
+    let nb = s.doc.notebooks[0]
+    assert nb.pages.len() == 4u64
+    assert s.page_size_at(0u64) == (595.0, 842.0)
+    assert s.page_size_at(1u64) == (420.0, 595.0)
+    assert s.page_size_at(2u64) == (792.0, 612.0)
+    assert s.page_size_at(3u64) == (595.0, 420.0)
+    fire(mut s, Msg.SetLayout(PageLayout.Vertical))
+    let g0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
+    let g1 = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    let g2 = continuous_page_geom(s, 2u64, 411.0, 860.0)
+    let g3 = continuous_page_geom(s, 3u64, 411.0, 860.0)
+    assert std.f32.abs(g0.w / g0.h - 595.0 / 842.0) < 0.001
+    assert std.f32.abs(g1.w / g1.h - 420.0 / 595.0) < 0.001
+    assert std.f32.abs(g2.w / g2.h - 792.0 / 612.0) < 0.001
+    assert std.f32.abs(g3.w / g3.h - 595.0 / 420.0) < 0.001
+    assert g0.y < g1.y && g1.y < g2.y && g2.y < g3.y
+    assert g2.w > g2.h && g1.h > g1.w && g3.w > g3.h
+    assert std.f32.abs((g0.x + g0.w * 0.5) - 205.5) < 0.01
+    assert std.f32.abs((g2.x + g2.w * 0.5) - 205.5) < 0.01
+    assert page_at_screen(s, g2.x + g2.w * 0.5, g2.y + g2.h * 0.5, 411.0, 860.0) is .Some(_)
+    if page_at_screen(s, g2.x + g2.w * 0.5, g2.y + g2.h * 0.5, 411.0, 860.0) is .Some((hit, _, _)) {
+        assert hit == 2u64
+    }
+    // Scrolling to page 1 puts its top at the strip margin and makes it the active page.
+    scroll_to_page(mut s, 1u64)
+    assert s.page_ix == 1u64
+    let g1s = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    assert std.f32.abs(g1s.y - (editor_chrome_top(s) + PAGE_MARGIN)) < 0.01
+    let (lo, hi) = visible_page_range(s, 411.0, 860.0)
+    assert lo <= 1u64 && hi >= 1u64
+    // Pan bounds fit the full heterogeneous strip, not a uniform page grid.
+    let (x_min, x_max, y_min, y_max) = pan_bounds(s, canvas_area_w(s), canvas_area_h(s))
+    assert x_min <= x_max && y_min < 0.0 && y_max == 0.0
+    s.view.pan_y = y_min
+    clamp_pan(mut s, canvas_area_w(s), canvas_area_h(s))
+    assert s.view.pan_y == y_min
+    // Horizontal strip preserves each page's aspect ratio and left-to-right order.
+    fire(mut s, Msg.SetLayout(PageLayout.Horizontal))
+    let h0 = continuous_page_geom(s, 0u64, 411.0, 860.0)
+    let h1 = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    let h2 = continuous_page_geom(s, 2u64, 411.0, 860.0)
+    assert h0.x < h1.x && h1.x < h2.x
+    assert std.f32.abs(h2.w / h2.h - 792.0 / 612.0) < 0.001
+    scroll_to_page(mut s, 1u64)
+    let h1s = continuous_page_geom(s, 1u64, 411.0, 860.0)
+    assert std.f32.abs(h1s.x - PAGE_MARGIN) < 0.01
+    // Switching the active page changes the single-page logical size.
+    fire(mut s, Msg.SetLayout(PageLayout.Single))
+    s.page_ix = 2u64
+    assert s.page_size() == (792.0, 612.0)
+}
+
+test "archive metadata and payloads persist per-page sizes, templates and spacing" {
+    let s = State.new()
+    s.view.width = 411.0
+    s.view.height = 860.0
+    fire(mut s, Msg.NewNotebook)
+    fire(mut s, Msg.SetDialogText("Hetero archive"))
+    fire(mut s, Msg.PaperSetTemplate(TEMPLATE_GRID))
+    fire(mut s, Msg.PaperSetDensity(2u64))
+    fire(mut s, Msg.PaperSetSize(0u64))
+    fire(mut s, Msg.ConfirmNewNotebook)
+    fire(mut s, Msg.OpenAddPageMenu)
+    fire(mut s, Msg.SetAddPageKind(.Music))
+    fire(mut s, Msg.SetAddPageDensity(0u64))
+    fire(mut s, Msg.SetAddPageSize(3u64))
+    fire(mut s, Msg.SetAddPageLandscape(true))
+    fire(mut s, Msg.ConfirmAddPage)
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 300.0, 160.0)
+    let nb = s.doc.notebooks[0].clone()
+    let archive = notebook_to_archive(nb) ?? return
+    assert archive.len() > 0u64
+    let lazy = notebook_from_bnote(archive.view_of(), false) ?? return
+    assert lazy.pages.len() == 2u64 && !lazy.pages[0].loaded && !lazy.pages[1].loaded
+    assert lazy.pages[0].page_w == 595.0 && lazy.pages[0].page_h == 842.0
+    assert lazy.pages[1].page_w == 792.0 && lazy.pages[1].page_h == 612.0
+    assert lazy.pages[1].template == TEMPLATE_MUSIC
+    assert std.f32.abs(lazy.pages[1].spacing - template_spacing_option(TEMPLATE_MUSIC, 0u64)) < 0.001
+    assert page_template(lazy, lazy.pages[1]) == TEMPLATE_MUSIC
+    assert std.f32.abs(page_spacing(lazy, lazy.pages[0]) - template_spacing_option(TEMPLATE_GRID, 2u64)) < 0.001
+    let loaded = notebook_from_bnote(archive.view_of(), true) ?? return
+    assert loaded.pages[1].loaded && loaded.pages[1].strokes.len() == 1u64
+    assert loaded.pages[1].page_w == 792.0 && loaded.pages[1].page_h == 612.0
+    assert loaded.pages[1].template == TEMPLATE_MUSIC
+    // Metadata-only lazy pages still inflate with their archived template and dimensions.
+    let lazy2 = notebook_from_bnote(archive.view_of(), false) ?? return
+    let p1 = page_from_archive(archive.view_of(), 1u64) ?? Page {}
+    assert p1.page_w == 792.0 && p1.page_h == 612.0 && p1.template == TEMPLATE_MUSIC
+    assert lazy2.pages[1].page_w == p1.page_w && lazy2.pages[1].page_h == p1.page_h
+}
+
+test "PDF notebooks retain per-page PDF dimensions and the import wrapper" {
+    let d = Doc {}
+    let dims: Vec<PageDim> = []
+    dims.push(PageDim { w: 612.0, h: 792.0 })
+    dims.push(PageDim { w: 842.0, h: 595.0 })
+    let id = add_pdf_notebook_sized(mut d, "mixed.pdf", 2u32, dims.view_of(), 612.0, 792.0, false, 10u64)
+    let nb = d.notebooks[0]
+    assert nb.id == id && nb.pages.len() == 2u64
+    assert page_dims_at(nb, 0u64) == (612.0, 792.0)
+    assert page_dims_at(nb, 1u64) == (842.0, 595.0)
+    let archive = notebook_to_archive(nb) ?? return
+    let lazy = notebook_from_bnote(archive.view_of(), false) ?? return
+    assert lazy.pages[0].page_w == 612.0 && lazy.pages[1].page_w == 842.0 && lazy.pages[1].page_h == 595.0
+    // Legacy wrapper still creates a valid PDF notebook and archive.
+    let d2 = Doc {}
+    let data: [u8] = []
+    let created = import_pdf_notebook(mut d2, "scan.pdf", data, 2u32, 300.0, 400.0, false, 20u64)
+    assert created is .Some(_)
+    assert d2.notebooks.len() == 1u64 && d2.notebooks[0].page_w == 300.0 && d2.notebooks[0].page_h == 400.0
+}

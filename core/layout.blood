@@ -49,20 +49,35 @@ pub fn layout_page_count(s: State) -> u64 {
     if n == 0u64 { 1u64 } else { n }
 }
 
-pub fn layout_scale(s: State, aw: f32, avail_h: f32) -> f32 {
-    let (pw, ph) = s.page_size()
-    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
-    let fit_h = std.num.max<f32>(1.0, avail_h - PAGE_MARGIN * 2.0) / ph
-    std.num.min<f32>(fit_w, fit_h) * s.view.zoom
+/// Fit-to-stage scale for one page's logical dimensions (without the user zoom).
+pub fn page_fit_scale(pw: f32, ph: f32, aw: f32, avail_h: f32) -> f32 {
+    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / std.num.max<f32>(pw, 1.0)
+    let fit_h = std.num.max<f32>(1.0, avail_h - PAGE_MARGIN * 2.0) / std.num.max<f32>(ph, 1.0)
+    std.num.min<f32>(fit_w, fit_h)
 }
 
-/// True when the 100% fit factor is width-limited, so changing the available height (hiding
-/// chrome/insets) does not change the page scale.
+/// True when the active page's 100% fit factor is width-limited, so changing the available
+/// height (hiding chrome/insets) does not change its scale.
 pub fn layout_width_limited(s: State, aw: f32, avail_h: f32) -> bool {
     let (pw, ph) = s.page_size()
-    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
-    let fit_h = std.num.max<f32>(1.0, avail_h - PAGE_MARGIN * 2.0) / ph
+    let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / std.num.max<f32>(pw, 1.0)
+    let fit_h = std.num.max<f32>(1.0, avail_h - PAGE_MARGIN * 2.0) / std.num.max<f32>(ph, 1.0)
     fit_w <= fit_h
+}
+
+/// Cumulative strip offset before page `target` in a continuous layout (logical points).
+fn continuous_offset_to(s: State, target: u64, aw: f32, avail_h: f32, horizontal: bool) -> f32 {
+    let .Some(ni) = s.open_index() else { return 0.0 }
+    let nb = s.doc.notebooks[ni]
+    let n = std.num.min<u64>(target, nb.pages.len())
+    let off = 0.0
+    for j in 0..n {
+        let (pw, ph) = page_dims_at(nb, j)
+        let sc = page_fit_scale(pw, ph, aw, avail_h) * s.view.zoom
+        let extent = if horizontal { pw * sc } else { ph * sc }
+        off += extent + PAGE_GAP * sc
+    }
+    off
 }
 
 /// Top coordinate used to position vertical continuous page strips. When width-limited,
@@ -86,24 +101,27 @@ fn continuous_strip_top(s: State, full_w: f32, full_h: f32) -> f32 {
 }
 
 /// Geometry of page `pi` inside the full-window editor stage for continuous layouts.
-/// Returns `.None` only when the notebook has no pages.
+/// Every page keeps its own aspect ratio and is fit to the stage at 100% zoom.
 pub fn continuous_page_geom(s: State, pi: u64, full_w: f32, full_h: f32) -> PageGeom {
     let top = editor_chrome_top(s)
     let avail_h = editor_stage_h(s, full_h)
     let aw = std.num.max<f32>(1.0, full_w)
-    let (pw, ph) = s.page_size()
-    let scale = layout_scale(s, aw, avail_h)
+    let (pw, ph) = if s.open_index() is .Some(ni) {
+        page_dims_at(s.doc.notebooks[ni], pi)
+    } else { (PAGE_W, PAGE_H) }
+    let scale = page_fit_scale(pw, ph, aw, avail_h) * s.view.zoom
     let w = pw * scale
     let h = ph * scale
-    let gap = PAGE_GAP * scale
-    if s.view.page_layout == PageLayout.Horizontal {
+    let horizontal = s.view.page_layout == PageLayout.Horizontal
+    let off = continuous_offset_to(s, pi, aw, avail_h, horizontal)
+    if horizontal {
         let y = if layout_width_limited(s, aw, avail_h) {
             (full_h - h) * 0.5 + s.view.pan_y
         } else {
             top + (avail_h - h) * 0.5 + s.view.pan_y
         }
         PageGeom {
-            x: PAGE_MARGIN + s.view.pan_x + pi.to_f32() * (w + gap)
+            x: PAGE_MARGIN + s.view.pan_x + off
             y
             w, h, scale
         }
@@ -111,7 +129,7 @@ pub fn continuous_page_geom(s: State, pi: u64, full_w: f32, full_h: f32) -> Page
         let strip_top = continuous_strip_top(s, full_w, full_h)
         PageGeom {
             x: (aw - w) * 0.5 + s.view.pan_x
-            y: strip_top + PAGE_MARGIN + s.view.pan_y + pi.to_f32() * (h + gap)
+            y: strip_top + PAGE_MARGIN + s.view.pan_y + off
             w, h, scale
         }
     }
@@ -142,31 +160,42 @@ pub fn page_geom(s: State, area_w: f32, area_h: f32) -> PageGeom {
 pub fn pan_bounds(s: State, area_w: f32, area_h: f32) -> (f32, f32, f32, f32) {
     let aw = std.num.max<f32>(1.0, area_w)
     let ah = std.num.max<f32>(1.0, area_h)
+    if s.view.page_layout == PageLayout.Vertical || s.view.page_layout == PageLayout.Horizontal {
+        let horizontal = s.view.page_layout == PageLayout.Horizontal
+        let n = layout_page_count(s)
+        let has_nb = s.open_index() is .Some(_)
+        let ni = if s.open_index() is .Some(v) { v } else { 0u64 }
+        let max_w = 0.0
+        let max_h = 0.0
+        let content = 0.0
+        for j in 0..n {
+            let (pw, ph) = if has_nb { page_dims_at(s.doc.notebooks[ni], j) } else { (PAGE_W, PAGE_H) }
+            let sc = page_fit_scale(pw, ph, aw, ah) * s.view.zoom
+            let w = pw * sc
+            let h = ph * sc
+            if w > max_w { max_w = w }
+            if h > max_h { max_h = h }
+            content += if horizontal { w } else { h }
+            if j + 1u64 < n { content += PAGE_GAP * sc }
+        }
+        if horizontal {
+            let lim_y = std.num.max<f32>(0.0, (max_h - ah) * 0.5 + PAGE_MARGIN)
+            let x_min = std.num.min<f32>(0.0, (aw - PAGE_MARGIN * 2.0) - content)
+            return (x_min, 0.0, -lim_y, lim_y)
+        }
+        let lim_x = std.num.max<f32>(0.0, (max_w - aw) * 0.5 + PAGE_MARGIN)
+        let y_min = std.num.min<f32>(0.0, (ah - PAGE_MARGIN * 2.0) - content)
+        return (-lim_x, lim_x, y_min, 0.0)
+    }
     let (pw, ph) = s.page_size()
     let fit_w = std.num.max<f32>(1.0, aw - PAGE_MARGIN * 2.0) / pw
     let fit_h = std.num.max<f32>(1.0, ah - PAGE_MARGIN * 2.0) / ph
     let scale = std.num.min<f32>(fit_w, fit_h) * s.view.zoom
     let w = pw * scale
     let h = ph * scale
-    if s.view.page_layout == PageLayout.Vertical {
-        let gap = PAGE_GAP * scale
-        let n = layout_page_count(s)
-        let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
-        let content_h = n.to_f32() * h + (n - 1u64).to_f32() * gap
-        let y_min = std.num.min<f32>(0.0, (ah - PAGE_MARGIN * 2.0) - content_h)
-        (-lim_x, lim_x, y_min, 0.0)
-    } else if s.view.page_layout == PageLayout.Horizontal {
-        let gap = PAGE_GAP * scale
-        let n = layout_page_count(s)
-        let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
-        let content_w = n.to_f32() * w + (n - 1u64).to_f32() * gap
-        let x_min = std.num.min<f32>(0.0, (aw - PAGE_MARGIN * 2.0) - content_w)
-        (x_min, 0.0, -lim_y, lim_y)
-    } else {
-        let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
-        let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
-        (-lim_x, lim_x, -lim_y, lim_y)
-    }
+    let lim_x = std.num.max<f32>(0.0, (w - aw) * 0.5 + PAGE_MARGIN)
+    let lim_y = std.num.max<f32>(0.0, (h - ah) * 0.5 + PAGE_MARGIN)
+    (-lim_x, lim_x, -lim_y, lim_y)
 }
 
 /// Clamps pan into `pan_bounds` for the current camera/layout.
@@ -180,15 +209,10 @@ pub fn clamp_pan(mut s: State, area_w: f32, area_h: f32) {
 pub fn scroll_pan_for_page(s: State, target: u64, area_w: f32, area_h: f32) -> (f32, f32) {
     let aw = std.num.max<f32>(1.0, area_w)
     let ah = std.num.max<f32>(1.0, area_h)
-    let (pw, ph) = s.page_size()
-    let scale = layout_scale(s, aw, ah)
-    let w = pw * scale
-    let h = ph * scale
-    let gap = PAGE_GAP * scale
     if s.view.page_layout == PageLayout.Horizontal {
-        (-target.to_f32() * (w + gap), 0.0)
+        (-continuous_offset_to(s, target, aw, ah, true), 0.0)
     } else if s.view.page_layout == PageLayout.Vertical {
-        (0.0, -target.to_f32() * (h + gap))
+        (0.0, -continuous_offset_to(s, target, aw, ah, false))
     } else {
         (0.0, 0.0)
     }
@@ -258,36 +282,41 @@ pub fn visible_page_range(s: State, full_w: f32, full_h: f32) -> (u64, u64) {
     let n = layout_page_count(s)
     let active = std.num.min<u64>(s.page_ix, n - 1u64)
     if !is_continuous_layout(s) { return (active, active) }
+    let .Some(ni) = s.open_index() else { return (active, active) }
+    let nb = s.doc.notebooks[ni]
     let fw = std.num.max<f32>(1.0, full_w)
     let fh = std.num.max<f32>(1.0, full_h)
     let avail_h = editor_stage_h(s, fh)
-    let (pw, ph) = s.page_size()
-    let scale = layout_scale(s, fw, avail_h)
-    let w = pw * scale
-    let h = ph * scale
-    let gap = PAGE_GAP * scale
-    if s.view.page_layout == PageLayout.Horizontal {
-        let stride = w + gap
-        if !(stride > 0.001) { return (active, active) }
-        let base = PAGE_MARGIN + s.view.pan_x
-        let lo_f = std.f32.floor((0.0 - base) / stride)
-        let hi_f = std.f32.floor((fw - base) / stride)
-        let lo = if lo_f <= 0.0 { 0u64 } else { std.num.min<u64>(lo_f.to_u64(), n - 1u64) }
-        let hi_n = if hi_f < 0.0 { 0u64 } else { std.num.min<u64>(hi_f.to_u64(), n - 1u64) }
-        let hi = if hi_n < lo { lo } else { hi_n }
-        (lo, hi)
+    let horizontal = s.view.page_layout == PageLayout.Horizontal
+    let base = if horizontal {
+        PAGE_MARGIN + s.view.pan_x
     } else {
-        let stride = h + gap
-        if !(stride > 0.001) { return (active, active) }
-        let top = continuous_strip_top(s, fw, fh)
-        let base = top + PAGE_MARGIN + s.view.pan_y
-        let lo_f = std.f32.floor((0.0 - base) / stride)
-        let hi_f = std.f32.floor((fh - base) / stride)
-        let lo = if lo_f <= 0.0 { 0u64 } else { std.num.min<u64>(lo_f.to_u64(), n - 1u64) }
-        let hi_n = if hi_f < 0.0 { 0u64 } else { std.num.min<u64>(hi_f.to_u64(), n - 1u64) }
-        let hi = if hi_n < lo { lo } else { hi_n }
-        (lo, hi)
+        continuous_strip_top(s, fw, fh) + PAGE_MARGIN + s.view.pan_y
     }
+    let limit = if horizontal { fw } else { fh }
+    let off = 0.0
+    let lo = n
+    let hi = 0u64
+    let found = false
+    for p in 0..n {
+        let (pw, ph) = page_dims_at(nb, p)
+        let sc = page_fit_scale(pw, ph, fw, avail_h) * s.view.zoom
+        let extent = if horizontal { pw * sc } else { ph * sc }
+        if extent > 0.001 {
+            let a = base + off
+            let b = a + extent
+            if b > 0.0 && a < limit {
+                if !found { lo = p; found = true }
+                hi = p
+            } else if found && a >= limit {
+                break
+            }
+        }
+        off += extent + PAGE_GAP * sc
+    }
+    if !found { return (active, active) }
+    if hi < lo { hi = lo }
+    (lo, hi)
 }
 
 /// Page whose screen rect is nearest the viewport centre in a continuous layout (the active

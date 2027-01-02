@@ -193,11 +193,18 @@ pub enum Overlay {
     DocMenu
     PageJump
     AddPage
+    EditPageStyle
 }
 
 pub enum Msg {
     NewNotebook
     CreateNotebook(u8)
+    /// Shared new-notebook builder actions (name lives in `overlay_text`).
+    ConfirmNewNotebook
+    PaperSetTemplate(u8)
+    PaperSetDensity(u64)
+    PaperSetSize(u64)
+    PaperSetLandscape(bool)
     OpenNotebook(u64)
     Back
     SetTool(u8)
@@ -334,7 +341,12 @@ pub enum Msg {
     OpenAddPageMenu
     SetAddPagePosition(PageAddPosition)
     SetAddPageKind(PageAddKind)
+    SetAddPageDensity(u64)
+    SetAddPageSize(u64)
+    SetAddPageLandscape(bool)
     ConfirmAddPage
+    OpenEditPageStyle(u64)
+    ConfirmEditPageStyle
 }
 
 /// Full-page low-res PDF preview for a visible non-active page in continuous layout.
@@ -531,18 +543,35 @@ pub enum PageAddPosition {
     BeforeCurrent
 }
 
-/// Kind of page created by the page manager's Add Page menu.
+/// Kind of page created by the page manager's Add Page menu (template or duplicate).
 @derive(Copy, Eq, Show)
 pub enum PageAddKind {
     Ruled
     Blank
+    Grid
+    Dots
+    Music
     Duplicate
+}
+
+/// Shared draft settings for the new-notebook screen and the per-page style dialog.
+@derive(Copy, Eq, Show)
+pub struct PaperDraft {
+    pub template: u8 = TEMPLATE_RULED
+    /// Density option: 0 sparse, 1 normal, 2 dense.
+    pub spacing_ix: u64 = 1u64
+    /// Preset index, or `PAGE_SIZE_KEEP` to keep the existing page size.
+    pub size_ix: u64 = 0u64
+    pub landscape: bool = false
 }
 
 pub struct PageManagerState {
     pub scroll: ScrollState = ScrollState {}
     pub add_pos: PageAddPosition = .End
     pub add_kind: PageAddKind = .Ruled
+    pub add_spacing_ix: u64 = 1u64
+    pub add_size_ix: u64 = PAGE_SIZE_KEEP
+    pub add_landscape: bool = false
 }
 
 /// Sentinel for `HistoryEntry.other_ix` when an edit touched one page only.
@@ -624,6 +653,8 @@ pub fn same_pdf_camera(a: PdfCamera, b: PdfCamera) -> bool {
 pub struct PdfThumbPending {
     pub page_ix: u64 = 0u64
     pub req: u64 = 0u64
+    pub w: u32 = 0u32
+    pub h: u32 = 0u32
 }
 
 /// Uploaded PDF textures, background render requests and continuous-layout page previews.
@@ -758,6 +789,8 @@ pub struct HostState {
     pub delete_thumb_id: u64 = 0u64
     /// UI is about to edit page structure/titles; host should inflate every lazy page first.
     pub load_all_pages_requested: bool = false
+    /// Page-manager lazy load request for the style dialog (ix + 1), plus its follow-up action.
+    pub load_style_page_ix_plus1: u64 = 0u64
     /// Host should inflate exactly this page (`index + 1`, 0 = none) and retry OpenRenamePage.
     pub load_page_ix_plus1: u64 = 0u64
     /// After load_all_pages_requested finishes, retry ConfirmDeletePage.
@@ -932,6 +965,7 @@ pub struct State {
     pub overlay_id: u64 = 0u64
     pub overlay_text: str = ""
     pub overlay_color: u64 = 0u64
+    pub paper: PaperDraft = PaperDraft {}
     pub pages_open: bool = false
     // --- domain state -------------------------------------------------------
     pub view: ViewState = ViewState {}
@@ -996,13 +1030,19 @@ pub fn State.open_index(s: State) -> Option<u64> {
     notebook_index(s.doc, s.open_id)
 }
 
-/// Logical size of the open notebook's pages (defaults to A4 when none is open).
+/// Logical size of page `pi` of the open notebook (fallback A4 when none is open).
+pub fn State.page_size_at(s: State, pi: u64) -> (f32, f32) {
+    let .Some(ni) = s.open_index() else { return (PAGE_W, PAGE_H) }
+    page_dims_at(s.doc.notebooks[ni], pi)
+}
+
+/// Logical size of the active page (fallback A4 when none is open).
 pub fn State.page_size(s: State) -> (f32, f32) {
     let .Some(ni) = s.open_index() else { return (PAGE_W, PAGE_H) }
     let nb = s.doc.notebooks[ni]
-    let w = if nb.page_w >= 50.0 && nb.page_w <= 10000.0 { nb.page_w } else { PAGE_W }
-    let h = if nb.page_h >= 50.0 && nb.page_h <= 10000.0 { nb.page_h } else { PAGE_H }
-    (w, h)
+    if nb.pages.len() == 0u64 { return page_dims_at(nb, 0u64) }
+    let pi = std.num.min<u64>(s.page_ix, nb.pages.len() - 1u64)
+    page_dims_at(nb, pi)
 }
 
 /// True when the open notebook page is backed by a PDF.

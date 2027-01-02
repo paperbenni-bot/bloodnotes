@@ -99,9 +99,15 @@ refreshed only for major visual releases, not for every app release.
   move with notes via full paths, and delete recursively (descendant notes move to the parent).
   Folders can be moved into/out of other folders from their action sheet (cycles rejected),
   and the compact responsive grid fits up to eight columns on large tablets.
-  Template picker with Blank / Ruled / Grid / Dots. The Pages sheet adds pages at the end,
-  beginning or before the current page as a duplicate of the current page, a ruled page or a
-  completely blank page, and cycles Single / Vertical / Horizontal page layouts (PDFs default to
+  New notebook setup asks for a name and shares one paper builder with the page dialogs:
+  Blank / Ruled / Grid / Dots / Music templates, per-template density (sparse/normal/dense
+  spacing), A4 / A5 / A6 / Letter / Legal / B5 page sizes and portrait/landscape orientation.
+  Every page stores its own template, density and size, so mixed documents work naturally:
+  retroactively edit a single page's style from the Pages sheet, and PDFs with differently sized
+  pages keep each page's aspect ratio on screen, in thumbnails, in the page manager and in
+  exported PDFs. The Pages sheet adds pages at the end, beginning or before the current page as
+  a duplicate of the current page or any template, preselecting the current page's template,
+  density and size, and cycles Single / Vertical / Horizontal page layouts (PDFs default to
   vertical continuous; layout choice persists per notebook).
 - **Vector ink and drawing tools.** Pen and highlighter strokes store sampled points with
   pressure; the eraser has **Whole** (red preview of target strokes, removed on release) and
@@ -140,7 +146,7 @@ refreshed only for major visual releases, not for every app release.
   scroll/zoom/page activity and fades out 1.2 s after the last pan, fling, pinch or navigation;
   tapping the page number opens a numeric page-jump dialog. Desktop zooms with Ctrl/Cmd + wheel
   or Ctrl/Cmd + `=` / `-` / `0`. The Pages button opens a virtualized scrollable grid of real
-  cached page thumbnails (tap to jump, rename, delete, add, cycle layout) with pure-Blood kinetic
+  cached page thumbnails (tap to jump, rename, restyle, delete, add, cycle layout) with pure-Blood kinetic
   touch scrolling on Android; only visible pages are rendered/cached and persistent per-page
   cache files make warm opens instant, and previews render asynchronously on the background
   worker while the grid scrolls. Two-finger pan and zoom work simultaneously, with pinch
@@ -405,7 +411,9 @@ the default X11/XWayland path provides them through the app's XInput 2.4 bridge.
   --headless-render zoom-gesture.png --frames 2
 ```
 
-Commands (`;` or newline separated): `demo <name>`, `home`, `templates`, `new <blank|ruled|grid|dots>`,
+Commands (`;` or newline separated): `demo <name>`, `home`, `templates`, `new <blank|ruled|grid|dots|music>`,
+`paper-name <text>`, `paper-settings <template> <density 0-2> <size> <portrait|landscape>`, `paper-create`,
+`add-page-with <template|duplicate> <density|-> <size|same> <portrait|landscape>`, `edit-page-style`,
 `open <index>`, `title <text>`, `page <n>`, `prev-page`, `next-page`, `add-page`,
 `tool <pen|highlighter|eraser|line|ellipse|rect|triangle|lasso|select-rect|text>`, `shape x0,y0,x1,y1`, `triangle x0,y0,x1,y1`, `eraser-mode <whole|partial>`,
 `select-rect x0,y0,x1,y1`, `select-lasso x0,y0,...`, `delete-selection`, `color <i>`, `fill-color <i>`, `palette <pen|hl|fill> <i> <RRGGBB>`, `picker [pen|hl|fill]`, `size <0|1|2>`, `zoom <f>`, `pan <x> <y>`,
@@ -466,7 +474,7 @@ core/                 bncore — pure Blood model, state, ink, UI, demos, agent,
     icons.blood, icon_masks.blood   Lucide masks baked at build time by tools/icons
   agent.blood         text command language over the same state
   demo.blood          seeded sample notes, stress/flood/live states
-  core_tests.blood    99 host tests
+  core_tests.blood    106 host tests
 pdfkit/               bnpdf — PDFium FFI + C shim: global PDFium mutex, background render
                       worker (viewport/low-res/thumbnails), export vector ink over PDF pages
                       (takes bn.Page directly; appends paper pages as new PDF pages)
@@ -543,7 +551,7 @@ Needs Blood 0.0.30 on `PATH` and Clang 19. On Linux the build needs `libxcb-xinp
 ```sh
 blood pkg fetch
 blood check
-blood test                                   # 99 tests
+blood test                                   # 106 tests
 
 # Linux build (fetches PDFium for linux-x64; produces single-file build/bloodnotes-linux
 # with intermediates in build/bloodnotes-linux.real and build/libpdfium.so; needs python3

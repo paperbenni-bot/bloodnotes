@@ -91,8 +91,9 @@ fn build_index(mut c: InkCache, nb: Notebook, page_ix: u64, page: Page, rev: u64
     c.index_page = page_ix
     c.index_rev = rev
     c.index_count = page.strokes.len()
-    c.cell_cols = std.num.max<u64>(1u64, (nb.page_w / INDEX_CELL + 0.999).to_u64())
-    c.cell_rows = std.num.max<u64>(1u64, (nb.page_h / INDEX_CELL + 0.999).to_u64())
+    let (pw, ph) = page_dims(nb, page)
+    c.cell_cols = std.num.max<u64>(1u64, (pw / INDEX_CELL + 0.999).to_u64())
+    c.cell_rows = std.num.max<u64>(1u64, (ph / INDEX_CELL + 0.999).to_u64())
     c.bboxes.clear()
     c.seen.clear()
     c.seen_stamp = 0u32

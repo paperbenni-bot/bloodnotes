@@ -845,14 +845,17 @@ fn ink_stamp(s: State, nb: Notebook, pi: u64, g: PageGeom, area_w: f32, area_h: 
     h ^= nb.id * 0xBF58476D1CE4E5B9u64
     h ^= pi * 0x94D049BB133111EBu64
     let tpl = if pi < nb.pages.len() { page_template(nb, nb.pages[pi]) } else { nb.template }
+    let (p_pw, p_ph) = if pi < nb.pages.len() { page_dims(nb, nb.pages[pi]) } else { page_dims_at(nb, pi) }
+    let p_sp = if pi < nb.pages.len() { page_spacing(nb, nb.pages[pi]) } else { 0.0 }
     h ^= tpl.to_u64() * 0x2545F4914F6CDD1Du64
     h ^= std.num.clamp<f32>(g.x * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0x9E3779B97F4A7C15u64
     h ^= std.num.clamp<f32>(g.y * 1024.0 + 100000000.0, 0.0, 4.0e9).to_u64() * 0xC2B2AE3D27D4EB4Fu64
     h ^= (g.scale * 1000000.0).to_u64() * 0x165667B19E3779F9u64
     h ^= (area_w * 16.0).to_u64() * 0x27D4EB2F165667C5u64
     h ^= (area_h * 16.0).to_u64() * 0x85EBCA77C2B2AE63u64
-    h ^= (nb.page_w * 16.0).to_u64() * 0x9E3779B185EBCA87u64
-    h ^= (nb.page_h * 16.0).to_u64() * 0xC2B2AE3D27D4EB4Fu64
+    h ^= (p_pw * 16.0).to_u64() * 0x9E3779B185EBCA87u64
+    h ^= (p_ph * 16.0).to_u64() * 0xC2B2AE3D27D4EB4Fu64
+    h ^= (p_sp * 100.0).to_u64() * 0xD6E8FEB86659FD93u64
     if pdf_on { h ^= 0xCAFEBABEu64 }
     h
 }
@@ -913,10 +916,10 @@ fn pdf_page_preview_image(s: State, pi: u64) -> u32 {
 }
 
 @derive(Copy, Eq)
-priv enum PageBtnKind { Rename, Delete, DeleteDisabled }
+priv enum PageBtnKind { Rename, Style, Delete, DeleteDisabled }
 
 fn page_small_button(mut v: ui.View<Msg>, s: State, key: str, icon: u64, kind: PageBtnKind, move msg: Msg) {
-    let danger = kind != .Rename
+    let danger = kind == .Delete || kind == .DeleteDisabled
     let enabled = kind != .DeleteDisabled
     let st = v.style(ui.Style {
         bg: .Some(if danger { COL_DANGER_SOFT } else { COL_CHIP_OFF })
@@ -999,10 +1002,12 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                                 if i < total {
                                     let page = nb.pages[i]
                                     let is_pdf = page_has_pdf(nb, i)
-                                    let default_label = if is_pdf { "PDF page ${page.pdf_ix + 1i32}" } else { template_name(page_template(nb, page)) }
+                                    let default_label = if is_pdf { "PDF page ${page.pdf_ix + 1i32}" } else { "Page ${i + 1u64}" }
                                     let has_title = page.title.len() > 0u64
                                     let raw = s.page_thumb_image(nb.id, i, page.rev)
                                     let current = i == s.page_ix
+                                    let (ppw, pph) = page_dims_at(nb, i)
+                                    let (cover_w, cover_h) = page_contain_dims(ppw, pph, m.cell_w, m.prev_h)
                                     let prev_st = v.style(ui.Style {
                                         bg: .Some(COL_CHIP_OFF)
                                         radius: 10.0
@@ -1028,7 +1033,7 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                                             v.on_click(Msg.GoToPage(i))
                                             if raw != 0u32 {
                                                 v.col("fit", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                                                    v.image("img", ui.Size { w: m.cover_w, h: m.cover_h }, ui.ImageId { raw })
+                                                    v.image("img", ui.Size { w: cover_w, h: cover_h }, ui.ImageId { raw })
                                                 }
                                             } else {
                                                 v.col("ph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
@@ -1059,6 +1064,9 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
                                         }
                                         v.row("pactions_$i", ui.Box { w: .Fixed(m.cell_w), h: .Fixed(30.0), align: .Center, gap: 4.0 }) { mut v =>
                                             v.row("grow", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => let _ = v }
+                                            if !is_pdf {
+                                                page_small_button(mut v, s, "sty_$i", ICON_SLIDERS, PageBtnKind.Style, Msg.OpenEditPageStyle(i))
+                                            }
                                             page_small_button(mut v, s, "ren_$i", ICON_PENCIL, PageBtnKind.Rename, Msg.OpenRenamePage(i))
                                             page_small_button(mut v, s, "del_$i", ICON_TRASH, if total > 1u64 { PageBtnKind.Delete } else { PageBtnKind.DeleteDisabled }, Msg.OpenDeletePage(i))
                                         }
@@ -1088,54 +1096,6 @@ fn pages_overlay(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-fn add_page_pos_chip(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg) {
-    let st = v.style(ui.Style {
-        bg: .Some(if selected { COL_ACCENT_SOFT } else { COL_CHIP_OFF })
-        hover_bg: .Some(if selected { COL_ACCENT_SOFT_PRESSED } else { COL_HOVER })
-        pressed_bg: .Some(COL_PRESSED)
-        radius: 11.0
-        border_w: if selected { 1.2 } else { 0.0 }
-        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
-    })
-    let lbl = v.style(text_style(font(11.5, if selected { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }), if selected { COL_ACCENT } else { COL_INK }))
-    v.row(key, ui.Box { w: .Fill, h: .Fixed(34.0), style: st, align: .Center, justify: .Center }) { mut v =>
-        v.on_click(move msg)
-        v.text("t", label, lbl)
-    }
-}
-
-fn add_page_kind_row(
-    mut v: ui.View<Msg>, s: State, key: str, icon: u64, label: str, blurb: str,
-    selected: bool, move msg: Msg,
-) {
-    let st = v.style(ui.Style {
-        bg: .Some(if selected { COL_ACCENT_SOFT } else { COL_CHIP_OFF })
-        hover_bg: .Some(if selected { COL_ACCENT_SOFT_PRESSED } else { COL_HOVER })
-        pressed_bg: .Some(COL_PRESSED)
-        radius: 12.0
-        border_w: if selected { 1.2 } else { 0.0 }
-        border: .Some(if selected { COL_ACCENT } else { COL_LINE })
-    })
-    let badge = v.style(ui.Style { bg: .Some(if selected { COL_SURFACE } else { COL_SURFACE }), radius: 15.0 })
-    let lbl = v.style(text_style(font(13.0, ui.FACE_SEMIBOLD), if selected { COL_ACCENT } else { COL_INK }))
-    let sub = v.style(text_style(font(10.5, ui.FACE_MEDIUM), COL_MUTED))
-    v.row(key, ui.Box {
-        w: .Fill, h: .Fixed(46.0), style: st, align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0, 0.0)
-    }) { mut v =>
-        v.on_click(move msg)
-        v.row("ic", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: badge, align: .Center, justify: .Center }) { mut v =>
-            v.image("i", ui.Size { w: 16.0, h: 16.0 }, s.icon_image(icon, false))
-        }
-        v.col("tx", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
-            v.text("l", label, lbl)
-            v.text("s", blurb, sub)
-        }
-        if selected {
-            v.image("chk", ui.Size { w: 14.0, h: 14.0 }, s.icon_image(ICON_CHECK, false))
-        }
-    }
-}
-
 fn page_dialog(mut v: ui.View<Msg>, s: State) {
     if s.overlay == Overlay.RenamePage {
         dialog_shell(mut v, s, "Rename page", Msg.CloseOverlay) { mut v, s =>
@@ -1158,34 +1118,31 @@ fn page_dialog(mut v: ui.View<Msg>, s: State) {
             dialog_buttons(mut v, s, "Go", false, Msg.ConfirmPageJump)
         }
     } else if s.overlay == Overlay.AddPage {
+        let vp = v.vp()
+        let card_w = std.num.min<f32>(360.0, vp.w - 36.0)
+        let inner_w = std.num.max<f32>(120.0, card_w - 36.0)
         dialog_shell(mut v, s, "Add page", Msg.CloseOverlay) { mut v, s =>
             let sec = v.style(text_style(font(10.5, ui.FACE_SEMIBOLD), COL_MUTED))
             v.col("add_pos_sec", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
                 v.text("lbl", "POSITION", sec)
                 v.row("positions", ui.Box { w: .Fill, h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
-                    add_page_pos_chip(mut v, "pos_end", "At end", s.page_mgr.add_pos == .End, Msg.SetAddPagePosition(.End))
-                    add_page_pos_chip(mut v, "pos_begin", "Beginning", s.page_mgr.add_pos == .Beginning, Msg.SetAddPagePosition(.Beginning))
-                    add_page_pos_chip(mut v, "pos_before", "Before current", s.page_mgr.add_pos == .BeforeCurrent, Msg.SetAddPagePosition(.BeforeCurrent))
+                    paper_choice_chip(mut v, "pos_end", "At end", s.page_mgr.add_pos == .End, Msg.SetAddPagePosition(.End))
+                    paper_choice_chip(mut v, "pos_begin", "Beginning", s.page_mgr.add_pos == .Beginning, Msg.SetAddPagePosition(.Beginning))
+                    paper_choice_chip(mut v, "pos_before", "Before current", s.page_mgr.add_pos == .BeforeCurrent, Msg.SetAddPagePosition(.BeforeCurrent))
                 }
             }
-            v.col("add_kind_sec", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
-                v.text("lbl", "PAGE", sec)
-                v.col("kinds", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                    add_page_kind_row(
-                        mut v, s, "kind_dup", ICON_DUPLICATE, "Duplicate current page",
-                        "Copy this page's paper, ink and text",
-                        s.page_mgr.add_kind == .Duplicate, Msg.SetAddPageKind(.Duplicate))
-                    add_page_kind_row(
-                        mut v, s, "kind_ruled", ICON_FILE_TEXT, "Ruled page",
-                        "Lined page for writing",
-                        s.page_mgr.add_kind == .Ruled, Msg.SetAddPageKind(.Ruled))
-                    add_page_kind_row(
-                        mut v, s, "kind_blank", ICON_SINGLE_PAGE, "Blank page",
-                        "Completely empty page",
-                        s.page_mgr.add_kind == .Blank, Msg.SetAddPageKind(.Blank))
-                }
-            }
+            paper_builder_ui(mut v, s, .AddPage, inner_w, 3u64, 80.0)
             dialog_buttons(mut v, s, "Add page", false, Msg.ConfirmAddPage)
+        }
+    } else if s.overlay == Overlay.EditPageStyle {
+        let vp = v.vp()
+        let card_w = std.num.min<f32>(360.0, vp.w - 36.0)
+        let inner_w = std.num.max<f32>(120.0, card_w - 36.0)
+        dialog_shell(mut v, s, "Page style", Msg.CloseOverlay) { mut v, s =>
+            let b_st = v.style(text_style(font(11.5, ui.FACE_REGULAR), COL_MUTED))
+            v.text_box("hint", "Changes apply only to this page. Resizing scales its ink and text.", .Fill, .Hug, b_st)
+            paper_builder_ui(mut v, s, .EditPage, inner_w, 3u64, 80.0)
+            dialog_buttons(mut v, s, "Save", false, Msg.ConfirmEditPageStyle)
         }
     }
 }
@@ -1969,7 +1926,9 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         let pstamp = ink_stamp(s, nb0, pi, pg, area_w, area_h, false)
                         if v.begin_memo("paper_$pi", pstamp) is .Some(memo_g) {
                             let tsegs: Vec<Seg> = []
-                            template_segs(mut tsegs, tpl, pg, 1.0, nb0.page_w, nb0.page_h)
+                            let (pg_pw, pg_ph) = page_dims_at(nb0, pi)
+                            let pg_sp = page_spacing_at(nb0, pi)
+                            template_segs(mut tsegs, tpl, pg_sp, pg, 1.0, pg_pw, pg_ph)
                             let tpl_n = tsegs.len()
                             let tpl_chunks = std.num.max<u64>(1u64, (tpl_n + MAX_SEG - 1u64) / MAX_SEG)
                             v.col("paper_page_$pi", ui.Box { w: .Fixed(area_w), h: .Fixed(area_h) }) { mut v =>
@@ -2254,8 +2213,9 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
                         // A stylus/eraser touch picks the page under the pointer, so writing on
                         // any visible page of the vertical/horizontal strip just works.
                         if page_at_screen(s, ev.x, ev.y, area_w2, area_h2) is .Some((hit, pxp, pyp)) {
-                            let cx = std.num.clamp<f32>(pxp, 0.0, pw2)
-                            let cy = std.num.clamp<f32>(pyp, 0.0, ph2)
+                            let (hpw, hph) = s.page_size_at(hit)
+                            let cx = std.num.clamp<f32>(pxp, 0.0, hpw)
+                            let cy = std.num.clamp<f32>(pyp, 0.0, hph)
                             if hit != s.page_ix {
                                 return .Send(Msg.PressAt { page: hit, mode, x: cx, y: cy, p: s.input.pressure, t_ns: ev.time_ns })
                             }
@@ -2345,7 +2305,8 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
             pages_overlay(mut v, s)
         }
         if (s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage
-            || s.overlay == Overlay.AddPage || s.overlay == Overlay.PageJump) && !s.chrome_hidden {
+            || s.overlay == Overlay.AddPage || s.overlay == Overlay.PageJump
+            || s.overlay == Overlay.EditPageStyle) && !s.chrome_hidden {
             page_dialog(mut v, s)
         }
         if s.overlay == Overlay.DocMenu && !s.chrome_hidden {

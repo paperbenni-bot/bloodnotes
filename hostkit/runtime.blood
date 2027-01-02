@@ -77,7 +77,7 @@ pub fn page_for_thumb_bytes(mut s: bn.State, nb: bn.Notebook, pi: u64, load: |st
     if !ensure_archive_bytes(mut s, nb.id, nb.file, load) { return .None }
     let .Some(p) = bn.page_from_archive(s.host.nb_archive.view_of(), pi) else { return .None }
     let pg = p
-    pg.pdf_ix = ph.pdf_ix
+    bn.adopt_page_metadata(mut pg, ph)
     if pg.title.len() == 0u64 && ph.title.len() > 0u64 { pg.title = ph.title.clone() }
     .Some(move pg)
 }
@@ -91,7 +91,7 @@ pub fn inflate_one_page_bytes(mut s: bn.State, ix: u64, load: |str| -> Vec<u8>) 
     if !ensure_archive_bytes(mut s, nb.id, nb.file, load) { return false }
     let .Some(p) = bn.page_from_archive(s.host.nb_archive.view_of(), ix) else { return false }
     let pg = p
-    pg.pdf_ix = nb.pages[ix].pdf_ix
+    bn.adopt_page_metadata(mut pg, nb.pages[ix])
     s.doc.notebooks[ni].pages[ix] = move pg
     s.content_rev += 1u64
     true
@@ -197,7 +197,9 @@ pub fn build_folder_doc(
         let pages = bnpdf.count_pages(data.view_of())
         if pages == 0u32 { continue }
         let (pw, ph) = bnpdf.first_page_size(data.view_of())
-        if bn.import_pdf_notebook(mut doc, e.file, data.view_of(), pages, pw, ph, embed_new, now) is .Some(created) {
+        let max_n = std.num.min<u64>(pages.to_u64(), 400u64)
+        let dims = bnpdf.page_dims(data.view_of(), max_n)
+        if bn.import_pdf_notebook_sized(mut doc, e.file, data.view_of(), pages, dims.view_of(), pw, ph, embed_new, now) is .Some(created) {
             let (file_name, archive) = created
             let _ = write_note(file_name, archive)
         }
@@ -266,7 +268,7 @@ pub fn load_one_home_thumb_shared(
             if arch.len() > 0u64 {
                 if bn.page_from_archive(arch.view_of(), 0u64) is .Some(p) {
                     let pg = p
-                    pg.pdf_ix = pdf_page.pdf_ix
+                    bn.adopt_page_metadata(mut pg, pdf_page)
                     pdf_page = pg
                 }
             }
@@ -291,7 +293,7 @@ pub fn load_one_home_thumb_shared(
         if arch.len() > 0u64 {
             if bn.page_from_archive(arch.view_of(), 0u64) is .Some(p) {
                 let pg = p
-                pg.pdf_ix = loaded_page.pdf_ix
+                bn.adopt_page_metadata(mut pg, loaded_page)
                 let rgba = build_paper_thumb(nb, pg, dims, host, s.host.text_path_breaks)
                 let enc = bn.thumb_cache_encode(nb.updated_ns, dims.w, dims.h, rgba.view_of())
                 let _ = write_cache(cache_name, enc)
@@ -383,7 +385,7 @@ pub fn load_one_page_thumb_shared(
     if host == 0u64 { return 0u8 }
     let nb = s.doc.notebooks[ni].clone()
     let ph = nb.pages[pi]
-    let dims = page_manager_dims(nb)
+    let dims = page_manager_dims(nb, pi)
     let cname = bn.page_cache_name(nb.id, pi)
     if cache_enabled {
         let cached = read_cache(cname)
@@ -399,10 +401,11 @@ pub fn load_one_page_thumb_shared(
         // PDF previews render on the background worker; never call PDFium on the UI thread here.
         let worker_ok = s.pdf.worker_gen != 0u64 && s.pdf.doc_id == nb.id && s.pdf.doc_file == nb.pdf
         if !worker_ok { return 0u8 }
-        let sc = dims.w.to_f32() / std.num.max<f32>(nb.page_w, 1.0)
+        let (pw, ph_sz) = bn.page_dims(nb, ph)
+        let sc = dims.w.to_f32() / std.num.max<f32>(pw, 1.0)
         let req = bnpdf.worker_submit(
             s.pdf.worker_gen, ph.pdf_ix.to_u32(), dims.w, dims.h,
-            0.0, 0.0, sc, 1.0, nb.page_w, nb.page_h,
+            0.0, 0.0, sc, 1.0, pw, ph_sz,
         )
         if req == 0u64 { return 0u8 }
         mark_page_thumb_missing(mut s, host, nb.id, pi, ph.rev, dims.w, dims.h)
@@ -515,6 +518,16 @@ pub fn apply_page_followups_shared(mut s: bn.State, load: |str| -> Vec<u8>) -> b
             bn.fire(mut s, bn.Msg.ConfirmDeletePage)
         } else {
             bn.set_notice(mut s, "Could not read pages for deletion.")
+        }
+        changed = true
+    }
+    if s.host.load_style_page_ix_plus1 != 0u64 {
+        let ix = s.host.load_style_page_ix_plus1 - 1u64
+        s.host.load_style_page_ix_plus1 = 0u64
+        if inflate_one_page_bytes(mut s, ix, load) {
+            bn.fire(mut s, bn.Msg.OpenEditPageStyle(ix))
+        } else {
+            bn.set_notice(mut s, "Could not read this page.")
         }
         changed = true
     }

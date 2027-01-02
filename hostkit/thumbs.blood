@@ -81,9 +81,10 @@ pub fn mark_library_thumb_missing(mut s: bn.State, host: u64, nb_id: u64, update
     s.library.thumbs.push(bn.LibraryThumb { nb_id, updated_ns, image: 0u32, w: 0u32, h: 0u32 })
 }
 
-/// Dims of the home thumbnail for `nb`.
+/// Dims of the home thumbnail for `nb` (first page's aspect ratio).
 pub fn library_thumb_dims(nb: bn.Notebook) -> bn.ThumbDims {
-    bn.library_thumb_dims(nb.page_w, nb.page_h)
+    let (pw, ph) = bn.page_dims_at(nb, 0u64)
+    bn.library_thumb_dims(pw, ph)
 }
 
 /// Builds a paper-page thumbnail (template base + ink overlay) in memory.
@@ -91,8 +92,10 @@ pub fn build_paper_thumb(
     nb: bn.Notebook, page: bn.Page, dims: bn.ThumbDims, host: u64, path_breaks: bool,
 ) -> Vec<u8> needs { ui.WindowHost } {
     let tpl = bn.page_template(nb, page)
+    let (pw, ph) = bn.page_dims(nb, page)
+    let spacing = bn.page_spacing(nb, page)
     let layouts = page_text_layouts(host, page, path_breaks)
-    bn.render_paper_thumbnail_layouts(tpl, page, nb.page_w, nb.page_h, dims.w, dims.h, layouts.view_of())
+    bn.render_paper_thumbnail_layouts_spaced(tpl, spacing, page, pw, ph, dims.w, dims.h, layouts.view_of())
 }
 
 /// Builds a PDF-page thumbnail synchronously (mutex-serialized; call once per idle tick on a
@@ -107,16 +110,18 @@ pub fn build_pdf_thumb(
     path_breaks: bool,
 ) -> Option<Vec<u8>> needs { bnpdf.Pdfium, ui.WindowHost } {
     let base = bnpdf.render_page_thumbnail(pdf_data, pdf_ix, dims.w, dims.h) ?? return .None
+    let (pw, ph) = bn.page_dims(nb, page)
     let layouts = page_text_layouts(host, page, path_breaks)
-    .Some(bn.thumb_overlay_ink_layouts(base.view_of(), dims.w, dims.h, page, nb.page_w, nb.page_h, layouts.view_of()))
+    .Some(bn.thumb_overlay_ink_layouts(base.view_of(), dims.w, dims.h, page, pw, ph, layouts.view_of()))
 }
 
 // --- page manager grid previews ---------------------------------------------
 
 const PAGE_THUMB_CACHE_MAX: u64 = 256u64;
 
-pub fn page_manager_dims(nb: bn.Notebook) -> bn.ThumbDims {
-    bn.page_thumb_dims(nb.page_w, nb.page_h)
+pub fn page_manager_dims(nb: bn.Notebook, pi: u64) -> bn.ThumbDims {
+    let (pw, ph) = bn.page_dims_at(nb, pi)
+    bn.page_thumb_dims(pw, ph)
 }
 
 fn release_page_thumb_items(mut s: bn.State, host: u64) needs { ui.WindowHost, bnpdf.Pdfium } {
@@ -213,8 +218,9 @@ pub fn overlay_worker_thumb(
     base: [u8], nb: bn.Notebook, page: bn.Page, dims: bn.ThumbDims,
     host: u64, path_breaks: bool,
 ) -> Vec<u8> needs { ui.WindowHost } {
+    let (pw, ph) = bn.page_dims(nb, page)
     let layouts = page_text_layouts(host, page, path_breaks)
-    bn.thumb_overlay_ink_layouts(base, dims.w, dims.h, page, nb.page_w, nb.page_h, layouts.view_of())
+    bn.thumb_overlay_ink_layouts(base, dims.w, dims.h, page, pw, ph, layouts.view_of())
 }
 
 pub fn put_page_thumb(

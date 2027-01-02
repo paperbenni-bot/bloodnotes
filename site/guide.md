@@ -87,18 +87,24 @@
    Bloodnotes.
    Undo/redo keeps 40 steps per page. Pen width follows stylus pressure and each stroke is
    drawn as a smooth filled ribbon; settled highlighter curves render as one clean alpha layer.
-   The top-bar four-square **Pages** button opens the **Pages** sheet: a virtualized,
-   kinetic-scrolling grid that renders and caches only the page thumbnails currently visible
-   (per-page cache files are reused on later opens) to jump to a page, rename it, delete it
-   (PDF pages keep a stable PDF-page mapping; the original PDF file is untouched), add a page
-   or cycle the layout (**Single page → Vertical stack → Horizontal side by side**; PDFs default
-   to vertical and the choice is saved in notebook metadata). **Add page** opens a menu to pick
-   the placement (end, beginning or before the current page) and the page kind (duplicate the
-   current page, a ruled page or a completely blank page). The zoom pill (50–3200%; tap the
-   percentage to fit) is transient: it sits above the bottom colour bar on the right with the
-   current page number and zoom controls, appears after an actual scroll, zoom or page move
-   (drag, fling, pinch, page jump or scrubber), and fades out 1.2 s after activity stops. Tap the
-   page number in that pill for a Go to page dialog with a numeric keyboard.
+   **New notebook** asks for a name and uses the same paper builder as the page dialogs:
+   Blank / Ruled / Grid / Dots / Music templates, Sparse / Normal / Dense template spacing,
+   A4 / A5 / A6 / Letter / Legal / B5 page sizes and portrait/landscape orientation. Each page
+   stores its own template, density and size, so mixed documents work naturally: the **Pages**
+   sheet (top-bar four-square button) is a virtualized, kinetic-scrolling grid of real page
+   thumbnails (per-page cached on later opens) where you can jump to a page, rename it, restyle
+   a paper page (template, density, size/orientation; resizing scales ink and text as one undo
+   step), delete it (PDF pages keep a stable PDF-page mapping; the original PDF file is
+   untouched), add a page or cycle the layout (**Single page → Vertical stack → Horizontal side
+   by side**; PDFs default to vertical and the choice is saved in notebook metadata). **Add
+   page** preselects the current page's template, density and size and lets you pick the
+   placement (end, beginning or before the current page), a duplicate of the current page or any
+   paper template. Mixed-size pages and PDFs keep their real aspect ratios on screen and on
+   export. The zoom pill (50–3200%; tap the percentage to fit) is transient: it sits above the
+   bottom colour bar on the right with the current page number and zoom controls, appears after
+   an actual scroll, zoom or page move (drag, fling, pinch, page jump or scrubber), and fades
+   out 1.2 s after activity stops. Tap the page number in that pill for a Go to page dialog with
+   a numeric keyboard.
    On desktop use Ctrl/Cmd + wheel to zoom, or Ctrl/Cmd + `=` / `-` / `0` to zoom in, out or fit;
    plain mouse wheel scrolls continuous layouts, pans a zoomed page, or turns pages at fit zoom.
    Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z undo/redo, Esc goes back and Delete/Backspace removes the

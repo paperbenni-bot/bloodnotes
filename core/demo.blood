@@ -325,7 +325,7 @@ pub fn load_demo(mut s: State, name: str) {
     }
     let first = seed_demo_doc(mut s)
     if name == "templates" {
-        s.screen = Screen.Templates
+        open_new_notebook_screen(mut s)
     } else if name == "editor" || name == "pen" {
         open_notebook(mut s, first)
     } else if name == "highlight" {

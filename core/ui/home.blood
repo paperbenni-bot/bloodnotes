@@ -11,7 +11,7 @@ fn meta_text(nb: Notebook) -> str {
     if nb.pdf_pages > 0u32 {
         "${pages} ${plural(pages, "page", "pages")} · PDF"
     } else {
-        "${template_name(nb.template)} · ${pages} ${plural(pages, "page", "pages")}"
+        "${pages} ${plural(pages, "page", "pages")}"
     }
 }
 
@@ -71,13 +71,10 @@ fn note_card(mut v: ui.View<Msg>, s: State, nb: Notebook, card_w: f32, ix: u64) 
     let base_h = home_preview_h_for(card_w)
     let card_h = home_card_h_for(card_w)
     let area_st = v.style(ui.Style { bg: .Some(COL_CHIP_OFF), radius: 10.0, clip_children: true, border_w: 1.0, border: .Some(COL_LINE) })
-    let (pw, ph) = (if nb.page_w >= 50.0 { nb.page_w } else { PAGE_W }, if nb.page_h >= 50.0 { nb.page_h } else { PAGE_H })
+    let (pw, ph) = page_dims_at(nb, 0u64)
     // Crop-to-fill thumbnail: cover the preview box and let the rounded container clip the
     // overflow. No letterboxed white/black bars, and the page is never squashed.
-    let src_aspect = pw / ph
-    let area_aspect = inner_w / base_h
-    let cover_w = if src_aspect < area_aspect { inner_w } else { base_h * src_aspect }
-    let cover_h = if src_aspect < area_aspect { inner_w / src_aspect } else { base_h }
+    let (cover_w, cover_h) = page_cover_dims(pw, ph, inner_w, base_h)
     let raw = s.library_thumb_image(nb.id, nb.updated_ns)
     v.col("nb_${nb.id}", ui.Box { w: .Fixed(card_w), h: .Fixed(card_h), style: card_st, gap: 5.0 }) { mut v =>
         v.row("info", ui.Box { w: .Fixed(inner_w), h: .Hug, gap: 4.0, align: .Start }) { mut v =>
@@ -358,7 +355,7 @@ fn plus_menu_overlay(mut v: ui.View<Msg>, s: State) {
         pad: ui.Insets { left: 20.0, top: 0.0, right: 18.0, bottom: s.view.safe_bottom + 92.0 }
     }) { mut v =>
         v.col("plus_menu", ui.Box { w: .Fixed(272.0), h: .Hug, style: menu_st, gap: 1.0 }) { mut v =>
-            menu_item(mut v, s, "new_note", ICON_PEN, "New note", "Start a blank or ruled notebook", Msg.NewNotebook)
+            menu_item(mut v, s, "new_note", ICON_PEN, "New note", "Name it and choose paper and page size", Msg.NewNotebook)
             menu_item(mut v, s, "new_folder", ICON_FOLDER_PLUS, "New folder", "Group notes by subject or project", Msg.OpenNewFolder)
             menu_item(mut v, s, "import_pdf", ICON_FILE_TEXT, "Import PDF", "Annotate a PDF with your ink", Msg.ImportPdf)
             embed_choice(mut v, s)

@@ -576,10 +576,21 @@ fn undo_redo_ready(s: State) -> bool {
     s.input.gesture == Gesture.Idle
 }
 
-pub fn create_notebook(mut s: State, template: u8) {
+/// Opens the new-notebook setup screen with fresh defaults and an empty name field.
+pub fn open_new_notebook_screen(mut s: State) {
+    s.plus_menu_open = false
+    s.screen = Screen.Templates
+    s.paper = PaperDraft { template: TEMPLATE_RULED, spacing_ix: 1u64, size_ix: 0u64, landscape: false }
+    s.overlay_text = ""
+}
+
+pub fn create_notebook_sized(
+    mut s: State, title: str, template: u8, spacing: f32, pw: f32, ph: f32
+) {
     stop_fling_for_touch(mut s)
     let t = std.num.min<u64>(template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
-    let id = add_notebook(mut s.doc, t, std.perf.now_ns())
+    let sp = if spacing_valid(spacing) { spacing } else { 0.0 }
+    let id = add_notebook_sized(mut s.doc, t, title, sp, pw, ph, std.perf.now_ns())
     if s.view.page_layout_auto { s.view.page_layout = PageLayout.Single }
     s.open_id = id
     s.page_ix = 0u64
@@ -599,9 +610,16 @@ pub fn create_notebook(mut s: State, template: u8) {
         if notebook_index(s.doc, id) is .Some(nbi) { s.doc.notebooks[nbi].folder = s.home_folder }
     }
     s.overlay = Overlay.Closed
+    s.overlay_id = 0u64
+    s.overlay_text = ""
     s.pages_open = false
     s.host.save_id = id
     mark_dirty(mut s)
+}
+
+pub fn create_notebook(mut s: State, template: u8) {
+    let count = s.doc.notebooks.len() + 1u64
+    create_notebook_sized(mut s, new_title(count), template, 0.0, PAGE_W, PAGE_H)
 }
 
 pub fn open_notebook(mut s: State, id: u64) {
@@ -1105,11 +1123,47 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     }
     match move msg {
         .NewNotebook => {
-            s.plus_menu_open = false
-            if s.screen == Screen.Home { s.screen = Screen.Templates }
+            if s.screen == Screen.Home {
+                open_new_notebook_screen(mut s)
+                cmds.focus(ui.key("tpl_root_stack").child("tpl_root").child("name_box").child("tpl_name_field"))
+            }
         }
         .CreateNotebook(template) => {
             create_notebook(mut s, template)
+        }
+        .ConfirmNewNotebook => {
+            if s.screen == Screen.Templates {
+                let t = std.num.min<u64>(s.paper.template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
+                let sp = template_spacing_option(t, std.num.min<u64>(s.paper.spacing_ix, 2u64))
+                let ix = if s.paper.size_ix < PAGE_SIZE_COUNT { s.paper.size_ix } else { 0u64 }
+                let (pw, ph) = page_size_oriented(ix, s.paper.landscape)
+                create_notebook_sized(mut s, s.overlay_text.clone(), t, sp, pw, ph)
+            }
+        }
+        .PaperSetTemplate(template) => {
+            if s.screen == Screen.Templates || s.overlay == Overlay.EditPageStyle {
+                let t = std.num.min<u64>(template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
+                s.paper.template = t
+            }
+        }
+        .PaperSetDensity(ix) => {
+            if s.screen == Screen.Templates || s.overlay == Overlay.EditPageStyle {
+                s.paper.spacing_ix = std.num.min<u64>(ix, 2u64)
+            }
+        }
+        .PaperSetSize(ix) => {
+            if s.screen == Screen.Templates || s.overlay == Overlay.EditPageStyle {
+                if ix == PAGE_SIZE_KEEP {
+                    if s.overlay == Overlay.EditPageStyle { s.paper.size_ix = PAGE_SIZE_KEEP }
+                } else if ix < PAGE_SIZE_COUNT {
+                    s.paper.size_ix = ix
+                }
+            }
+        }
+        .PaperSetLandscape(value) => {
+            if s.screen == Screen.Templates || s.overlay == Overlay.EditPageStyle {
+                s.paper.landscape = value
+            }
         }
         .OpenNotebook(id) => {
             s.plus_menu_open = false
@@ -1968,14 +2022,22 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .OpenAddPageMenu => {
-            if s.screen == Screen.Editor && s.page_slot() is .Some(_)
+            if s.screen == Screen.Editor && s.page_slot() is .Some((ni, pi))
                 && s.input.gesture == Gesture.Idle {
                 pie_close(mut s)
                 if s.text.active { finish_text_edit(mut s, true) }
+                let nb = s.doc.notebooks[ni]
+                let tpl = if page_has_pdf(nb, pi) {
+                    if nb.template < TEMPLATE_COUNT.to_u8() { nb.template } else { TEMPLATE_RULED }
+                } else { page_template(nb, nb.pages[pi]) }
+                let (pw, ph) = page_dims_at(nb, pi)
                 s.overlay = Overlay.AddPage
                 s.overlay_id = 0u64
                 s.page_mgr.add_pos = .End
-                s.page_mgr.add_kind = .Ruled
+                s.page_mgr.add_kind = add_kind_for_template(tpl)
+                s.page_mgr.add_spacing_ix = template_spacing_index(tpl, page_spacing_at(nb, pi))
+                s.page_mgr.add_size_ix = PAGE_SIZE_KEEP
+                s.page_mgr.add_landscape = pw > ph
             }
         }
         .SetAddPagePosition(pos) => {
@@ -1983,6 +2045,18 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .SetAddPageKind(kind) => {
             if s.overlay == Overlay.AddPage { s.page_mgr.add_kind = kind }
+        }
+        .SetAddPageDensity(ix) => {
+            if s.overlay == Overlay.AddPage { s.page_mgr.add_spacing_ix = std.num.min<u64>(ix, 2u64) }
+        }
+        .SetAddPageSize(ix) => {
+            if s.overlay == Overlay.AddPage {
+                if ix == PAGE_SIZE_KEEP { s.page_mgr.add_size_ix = PAGE_SIZE_KEEP }
+                else if ix < PAGE_SIZE_COUNT { s.page_mgr.add_size_ix = ix }
+            }
+        }
+        .SetAddPageLandscape(value) => {
+            if s.overlay == Overlay.AddPage { s.page_mgr.add_landscape = value }
         }
         .ConfirmAddPage => {
             if s.overlay == Overlay.AddPage && s.input.gesture == Gesture.Idle {
@@ -2003,10 +2077,24 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                             pg.loaded = true
                             pg.rev = 0u64
                             pg
-                        } else if kind == .Blank {
-                            Page { template: TEMPLATE_BLANK, pdf_ix: -1i32, strokes: [], texts: [] }
                         } else {
-                            Page { template: TEMPLATE_RULED, pdf_ix: -1i32, strokes: [], texts: [] }
+                            let tpl = template_for_add_kind(kind)
+                            let sp = template_spacing_option(tpl, s.page_mgr.add_spacing_ix)
+                            let (pw, ph) = if s.page_mgr.add_size_ix == PAGE_SIZE_KEEP {
+                                page_dims_at(s.doc.notebooks[ni], pi)
+                            } else {
+                                let ix = std.num.min<u64>(s.page_mgr.add_size_ix, PAGE_SIZE_COUNT - 1u64)
+                                page_size_oriented(ix, s.page_mgr.add_landscape)
+                            }
+                            Page {
+                                template: tpl
+                                spacing: sp
+                                page_w: pw
+                                page_h: ph
+                                pdf_ix: -1i32
+                                strokes: []
+                                texts: []
+                            }
                         }
                         let inserted = insert_page_at(
                             mut s.doc.notebooks[ni], at, move new_page, std.perf.now_ns())
@@ -2029,11 +2117,81 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 }
             }
         }
+        .OpenEditPageStyle(ix) => {
+            pie_close(mut s)
+            if s.screen == Screen.Editor && s.page_slot() is .Some((ni, _))
+                && ix < s.doc.notebooks[ni].pages.len() {
+                let nb = s.doc.notebooks[ni]
+                if page_has_pdf(nb, ix) {
+                    set_notice(mut s, "PDF pages keep their PDF background.")
+                } else if !nb.pages[ix].loaded {
+                    s.host.load_style_page_ix_plus1 = ix + 1u64
+                } else {
+                    let page = nb.pages[ix]
+                    let tpl = page_template(nb, page)
+                    let (pw, ph) = page_dims(nb, page)
+                    s.paper = PaperDraft {
+                        template: tpl
+                        spacing_ix: template_spacing_index(tpl, page_spacing(nb, page))
+                        size_ix: PAGE_SIZE_KEEP
+                        landscape: pw > ph
+                    }
+                    s.overlay = Overlay.EditPageStyle
+                    s.overlay_id = ix
+                }
+            }
+        }
+        .ConfirmEditPageStyle => {
+            if s.overlay == Overlay.EditPageStyle && s.page_slot() is .Some((ni, _)) {
+                let target = s.overlay_id
+                let nb = s.doc.notebooks[ni]
+                if target < nb.pages.len() && nb.pages[target].loaded && !page_has_pdf(nb, target) {
+                    let old_page = nb.pages[target].clone()
+                    let (old_w, old_h) = page_dims(nb, old_page)
+                    let tpl = std.num.min<u64>(s.paper.template.to_u64(), TEMPLATE_COUNT - 1u64).to_u8()
+                    let sp = template_spacing_option(tpl, std.num.min<u64>(s.paper.spacing_ix, 2u64))
+                    let (new_w, new_h) = if s.paper.size_ix == PAGE_SIZE_KEEP {
+                        (old_w, old_h)
+                    } else {
+                        let ix = std.num.min<u64>(s.paper.size_ix, PAGE_SIZE_COUNT - 1u64)
+                        page_size_oriented(ix, s.paper.landscape)
+                    }
+                    let entry = HistoryEntry {
+                        page_ix: target
+                        page: old_page.clone()
+                        before_ix: s.page_ix
+                        after_ix: s.page_ix
+                    }
+                    s.history.undo.push(move entry)
+                    if s.history.undo.len() > 40u64 {
+                        s.history.undo = s.history.undo.slice(1u64, s.history.undo.len())
+                    }
+                    s.history.redo.clear()
+                    let pg = old_page.clone()
+                    pg.template = tpl
+                    pg.spacing = sp
+                    pg.loaded = true
+                    resize_page_content(mut pg, old_w, old_h, new_w, new_h)
+                    pg.template = tpl
+                    pg.spacing = sp
+                    s.doc.notebooks[ni].pages[target] = move pg
+                    s.doc.notebooks[ni].updated_ns = std.perf.now_ns()
+                    invalidate_ink_cache(mut s)
+                    s.doc.notebooks[ni].pages[target].rev = s.ink.rev
+                    s.pdf.page_epoch += 1u64
+                    s.content_rev += 1u64
+                    if s.pages_open { prime_page_manager_scroll(mut s) }
+                    mark_dirty(mut s)
+                    s.overlay = Overlay.Closed
+                    s.overlay_id = 0u64
+                }
+            }
+        }
         .ClosePageManager => {
             s.pages_open = false
             reset_page_scroll(mut s)
             if s.overlay == Overlay.RenamePage || s.overlay == Overlay.DeletePage
-                || s.overlay == Overlay.AddPage {
+                || s.overlay == Overlay.AddPage || s.overlay == Overlay.EditPageStyle {
                 s.overlay = Overlay.Closed
                 s.overlay_id = 0u64
             }

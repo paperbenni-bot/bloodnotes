@@ -676,12 +676,13 @@ fn sync_ime_bridge(handle: u64, mut app: App, kind: u32) needs { AndroidImeHost,
     let editor_search_id = ui.key("editor_root").child("search_wrap").child("search_panel").child("search_row").child("search_field")
     let home_dialog_id = ui.key("home_root").child("dialog_wrap").child("dialog").child("dialog_field")
     let editor_dialog_id = ui.key("editor_root").child("dialog_wrap").child("dialog").child("dialog_field")
+    let tpl_name_id = ui.key("tpl_root_stack").child("tpl_root").child("name_box").child("tpl_name_field")
     let text_field_id = bn.page_text_editor_id(app.state.page_ix)
     let page_jump_field = app.state.screen == bn.Screen.Editor
         && app.state.overlay == bn.Overlay.PageJump && focused == editor_dialog_id
     let found_kind: u64 = if focused.is_none() { 0u64 }
         else if page_jump_field { 5u64 }
-        else if focused == home_dialog_id || focused == editor_dialog_id { 1u64 }
+        else if focused == home_dialog_id || focused == editor_dialog_id || focused == tpl_name_id { 1u64 }
         else if focused == search_id || focused == editor_search_id { 2u64 }
         else if app.state.text.active && focused == text_field_id { 4u64 }
         else { 0u64 }

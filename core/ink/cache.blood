@@ -276,16 +276,16 @@ struct TileRange {
     rows: u64 = 0u64
 }
 
-fn visible_tile_range(s: State, nb: Notebook, g: PageGeom, tile_page: f32) -> Option<TileRange> {
+fn visible_tile_range(s: State, pw: f32, ph: f32, g: PageGeom, tile_page: f32) -> Option<TileRange> {
     let area_w = std.num.max<f32>(1.0, s.view.width)
     let area_h = std.num.max<f32>(1.0, s.view.height)
-    let vx0 = std.num.clamp<f32>((0.0 - g.x) / g.scale, 0.0, nb.page_w)
-    let vx1 = std.num.clamp<f32>((area_w - g.x) / g.scale, 0.0, nb.page_w)
-    let vy0 = std.num.clamp<f32>((0.0 - g.y) / g.scale, 0.0, nb.page_h)
-    let vy1 = std.num.clamp<f32>((area_h - g.y) / g.scale, 0.0, nb.page_h)
+    let vx0 = std.num.clamp<f32>((0.0 - g.x) / g.scale, 0.0, pw)
+    let vx1 = std.num.clamp<f32>((area_w - g.x) / g.scale, 0.0, pw)
+    let vy0 = std.num.clamp<f32>((0.0 - g.y) / g.scale, 0.0, ph)
+    let vy1 = std.num.clamp<f32>((area_h - g.y) / g.scale, 0.0, ph)
     if !(vx1 > vx0 + 0.01 && vy1 > vy0 + 0.01) { return .None }
-    let mx = std.num.max<f32>(1.0, (nb.page_w / tile_page - 0.0001) + 1.0).to_u64()
-    let my = std.num.max<f32>(1.0, (nb.page_h / tile_page - 0.0001) + 1.0).to_u64()
+    let mx = std.num.max<f32>(1.0, (pw / tile_page - 0.0001) + 1.0).to_u64()
+    let my = std.num.max<f32>(1.0, (ph / tile_page - 0.0001) + 1.0).to_u64()
     let tx0 = (vx0 / tile_page).to_u64()
     let ty0 = (vy0 / tile_page).to_u64()
     let tx1 = ((vx1 - 0.001) / tile_page).to_u64()
@@ -356,7 +356,8 @@ fn prepare_page_cache(
         return
     }
 
-    let .Some(range) = visible_tile_range(s, nb, g, tile_page) else {
+    let (page_pw, page_ph) = page_dims(nb, page)
+    let .Some(range) = visible_tile_range(s, page_pw, page_ph, g, tile_page) else {
         c.view_active = false
         c.view_images.clear()
         return

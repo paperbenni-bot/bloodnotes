@@ -195,23 +195,24 @@ pub fn selection_live_bbox(s: State) -> Option<InkBBox> {
     }
 }
 
-/// Continuous-layout page-origin offset from `src` to `target` in page-point space.
+/// Continuous-layout page-origin offset from `src` to `target` in source page points. Uses
+/// the real per-page layout geometry so heterogeneous page sizes/gaps and per-page fit scales
+/// are accounted for centrally.
 pub fn selection_page_offset(s: State, target: u64, src: u64) -> (f32, f32) {
-    if !is_continuous_layout(s) || target == src { return (0.0, 0.0) }
-    let (pw, ph) = s.page_size()
-    let delta = target.to_f32() - src.to_f32()
-    if s.view.page_layout == PageLayout.Horizontal {
-        (delta * (pw + PAGE_GAP), 0.0)
-    } else {
-        (0.0, delta * (ph + PAGE_GAP))
-    }
+    if !is_continuous_layout(s) || target == src || s.page_slot() is .None { return (0.0, 0.0) }
+    let aw = std.num.max<f32>(1.0, s.view.width)
+    let ah = std.num.max<f32>(1.0, s.view.height)
+    let gs = continuous_page_geom(s, src, aw, ah)
+    let gt = continuous_page_geom(s, target, aw, ah)
+    let sc = std.num.max<f32>(gs.scale, 0.0001)
+    ((gt.x - gs.x) / sc, (gt.y - gs.y) / sc)
 }
 
 /// True when translating selection bbox `b` by `(dx, dy)` in `src` page coordinates places the
 /// entire selection on `target`'s page bounds (after subtracting the page-origin offset).
 pub fn selection_page_fits(s: State, b: InkBBox, target: u64, src: u64, dx: f32, dy: f32) -> bool {
     let (ox, oy) = selection_page_offset(s, target, src)
-    let (pw, ph) = s.page_size()
+    let (pw, ph) = s.page_size_at(target)
     let eps = 0.01f32
     let x0 = b.x0 + dx - ox
     let y0 = b.y0 + dy - oy

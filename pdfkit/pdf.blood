@@ -96,6 +96,34 @@ pub fn first_page_size(data: [u8]) -> (f32, f32) needs { Pdfium } {
     (Pdfium.page_width(page).to_f32(), Pdfium.page_height(page).to_f32())
 }
 
+/// Per-page sizes in PDF points for up to `max_pages` pages (invalid entries stay zero).
+pub fn page_dims(data: [u8], max_pages: u64) -> Vec<bn.PageDim> needs { Pdfium } {
+    let out: Vec<bn.PageDim> = []
+    if data.len() == 0u64 || max_pages == 0u64 { return out }
+    let doc = Pdfium.doc_from_mem(data, 0u64)
+    if doc == 0u64 { return out }
+    defer Pdfium.close_doc(doc)
+    let n = Pdfium.page_count(doc)
+    if n <= 0i32 { return out }
+    let total = std.num.min<u64>(n.to_u64(), max_pages)
+    for i in 0..total {
+        let page = Pdfium.load_page(doc, i.to_i32())
+        if page == 0u64 {
+            out.push(bn.PageDim {})
+            continue
+        }
+        let w = Pdfium.page_width(page).to_f32()
+        let h = Pdfium.page_height(page).to_f32()
+        Pdfium.close_page(page)
+        if bn.page_dims_valid(w, h) {
+            out.push(bn.PageDim { w, h })
+        } else {
+            out.push(bn.PageDim {})
+        }
+    }
+    move out
+}
+
 // --- background render worker wrappers ---------------------------------------
 // The worker owns its FPDF_DOCUMENT/FPDF_PAGE handles on a dedicated thread. All PDFium
 // calls are serialized by the shim's global mutex, so these are safe to call alongside
@@ -346,6 +374,7 @@ pub fn export_doc(
     defer { if font != 0u64 { Pdfium.close_font(font) } }
     for pi in 0..pages.len() {
         let page_rec = pages[pi]
+        let (page_lw, page_lh) = bn.page_wh(page_rec, lw, lh)
         let pdf_ix = page_rec.pdf_ix
         if pdf_ix >= 0i32 && pdf_ix < original_count {
             let page = Pdfium.load_page(doc, pdf_ix)
@@ -353,20 +382,20 @@ pub fn export_doc(
             let pw = Pdfium.page_width(page).to_f32()
             let ph = Pdfium.page_height(page).to_f32()
             if pw > 0.0 && ph > 0.0 {
-                let sx = pw / lw
-                let sy = ph / lh
-                draw_page_strokes(page, page_rec, sx, sy, lh)
-                draw_page_texts(page, page_rec, sx, sy, lh, doc, font, layout)
+                let sx = pw / page_lw
+                let sy = ph / page_lh
+                draw_page_strokes(page, page_rec, sx, sy, page_lh)
+                draw_page_texts(page, page_rec, sx, sy, page_lh, doc, font, layout)
                 let _ = Pdfium.generate_content(page)
             }
             Pdfium.close_page(page)
         } else if pdf_ix < 0i32 {
             // Paper page appended to a PDF notebook: append a matching PDF page with its ink.
             let new_index = Pdfium.page_count(doc)
-            let page = Pdfium.page_new(doc, new_index, lw, lh)
+            let page = Pdfium.page_new(doc, new_index, page_lw, page_lh)
             if page == 0u64 { continue }
-            draw_page_strokes(page, page_rec, 1.0, 1.0, lh)
-            draw_page_texts(page, page_rec, 1.0, 1.0, lh, doc, font, layout)
+            draw_page_strokes(page, page_rec, 1.0, 1.0, page_lh)
+            draw_page_texts(page, page_rec, 1.0, 1.0, page_lh, doc, font, layout)
             let _ = Pdfium.generate_content(page)
             Pdfium.close_page(page)
         }

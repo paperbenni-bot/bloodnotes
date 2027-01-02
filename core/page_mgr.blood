@@ -25,10 +25,6 @@ pub struct PageGridMetrics {
     pub rows: u64 = 0u64
     pub content_h: f32 = 0.0
     pub max_scroll: f32 = 0.0
-    pub page_w: f32 = PAGE_W
-    pub page_h: f32 = PAGE_H
-    pub cover_w: f32 = 0.0
-    pub cover_h: f32 = 0.0
 }
 
 pub fn page_grid_metrics(s: State) -> PageGridMetrics {
@@ -43,7 +39,6 @@ pub fn page_grid_metrics(s: State) -> PageGridMetrics {
         let card_w = std.num.min<f32>(520.0, vp_w - 24.0)
         return PageGridMetrics { total, card_w, card_h: 0.0 }
     }
-    let nb = s.doc.notebooks[ni]
     let card_w = std.num.min<f32>(520.0, vp_w - 24.0)
     let card_h = std.num.max<f32>(
         180.0,
@@ -67,15 +62,9 @@ pub fn page_grid_metrics(s: State) -> PageGridMetrics {
         rows.to_f32() * row_h + (rows - 1u64).to_f32() * gap
     }
     let max_scroll = std.num.max<f32>(0.0, content_h - view_h)
-    let page_w = if nb.page_w >= 50.0 { nb.page_w } else { PAGE_W }
-    let page_h = if nb.page_h >= 50.0 { nb.page_h } else { PAGE_H }
-    let page_aspect = page_w / page_h
-    let area_aspect = cell_w / std.num.max<f32>(prev_h, 1.0)
-    let cover_w = if page_aspect < area_aspect { cell_w } else { prev_h * page_aspect }
-    let cover_h = if page_aspect < area_aspect { cell_w / page_aspect } else { prev_h }
     PageGridMetrics {
         total, card_w, card_h, inner_w, cols, gap, cell_w, prev_h, row_h, view_w, view_h,
-        rows, content_h, max_scroll, page_w, page_h, cover_w, cover_h
+        rows, content_h, max_scroll
     }
 }
 
