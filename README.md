@@ -119,7 +119,10 @@ refreshed only for major visual releases, not for every app release.
   clamped to the page (in continuous layouts, dragging past a page edge hops the selection to the
   adjacent page once it fits entirely there, with one two-page undo step); use the icon-only Delete
   button (with hold tooltip) in the options pill
-  to remove the selection. Selected ink and text can be recolored from the stroke palette (outline
+  to remove the selection. A three-dot button beside the selection opens a reusable pie menu:
+  tap it for click-to-choose or hold it to drag toward an item and release. Selection actions
+  currently include Copy, Duplicate and Cut (all single undo steps for Duplicate/Cut; Duplicate
+  offsets and selects the copies). Selected ink and text can be recolored from the stroke palette (outline
   swatches), and selected closed shapes can be filled/refilled or switched back to No fill from
   the adjacent fill palette; each change is a single undoable edit. Strokes are filled variable-width ribbons with Catmull-Rom centrelines and adaptive
   tessellation. Committed ink is rasterized into tiles; the live stroke is drawn as GPU triangles.

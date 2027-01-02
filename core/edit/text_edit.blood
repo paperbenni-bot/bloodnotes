@@ -183,6 +183,7 @@ pub fn delete_text_edit(mut s: State) {
 /// Handles a text-tool tap at page point `(x, y)`: opens an existing box for editing or starts
 /// a new box at the tapped position. Returns true so the caller can focus the text editor.
 pub fn open_text_at(mut s: State, x: f32, y: f32) -> bool {
+    pie_close(mut s)
     if s.text.active {
         // A tap inside the active editing box keeps editing; a tap outside commits the draft
         // and is consumed so it dismisses the keyboard instead of creating another box.

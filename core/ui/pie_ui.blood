@@ -1,0 +1,218 @@
+/// Rendering and pointer plumbing for reusable pie/context menus: the selection context-menu
+/// trigger button and the animated pie overlay (radial bubbles, labels, overflow list).
+namespace bn
+
+fn pie_bubble_index_label(s: State, i: u64) -> str {
+    if i < s.pie.items.len() { s.pie.items[i].label.clone() } else { "" }
+}
+
+fn pie_bubble_node(
+    mut v: ui.View<Msg>, s: State, i: u64, cx: f32, cy: f32, open_k: f32,
+    area_w: f32, area_h: f32,
+) {
+    let item = s.pie.items[i]
+    let held = s.pie.mode == .Hold && s.pie.held == i
+    let size = PIE_ITEM_SIZE
+    let hit_st = v.style(ui.Style { bg: .Some(rgba(0xFFFFFF, 0.0)), radius: PIE_ITEM_RADIUS })
+    let disc_st = v.style(ui.Style {
+        bg: .Some(if held { COL_ACCENT } else { COL_SURFACE })
+        hover_bg: .Some(if held { COL_ACCENT } else { COL_ACCENT_SOFT })
+        pressed_bg: .Some(if held { COL_ACCENT_PRESSED } else { COL_ACCENT_SOFT_PRESSED })
+        radius: PIE_ITEM_RADIUS
+        border_w: if held { 1.6 } else { 1.2 }
+        border: .Some(if held { COL_ACCENT_DEEP } else { COL_LINE })
+        shadow_blur: 14.0
+        shadow_dy: 5.0
+        shadow_alpha: 0.18
+        opacity: std.num.clamp<f32>(open_k * 1.5, 0.0, 1.0)
+        scale: open_k
+    })
+    place_screen_element(mut v, "pie_b_$i", area_w, area_h, cx, cy, size, size) { mut v =>
+        v.stack("hit", ui.Box {
+            w: .Fixed(size), h: .Fixed(size), style: hit_st, align: .Center, justify: .Center
+        }) { mut v =>
+            if s.pie.mode == .Tap && open_k > 0.35 {
+                v.on_click(Msg.PieActivate(i))
+            }
+            let label = pie_bubble_index_label(s, i)
+            if label.len() > 0u64 { v.describe_label(label) }
+            v.stack("disc", ui.Box {
+                w: .Fixed(size), h: .Fixed(size), style: disc_st, align: .Center, justify: .Center
+            }) { mut v =>
+                v.decorative()
+                v.image("i", ui.Size { w: PIE_ITEM_ICON, h: PIE_ITEM_ICON }, s.icon_image(item.icon, held))
+            }
+        }
+    }
+}
+
+fn pie_label_node(
+    mut v: ui.View<Msg>, s: State, i: u64, cx: f32, cy: f32, label_alpha: f32,
+    area_w: f32, area_h: f32,
+) {
+    let item = s.pie.items[i]
+    if item.label.len() == 0u64 { return }
+    let lw = pie_label_width(item.label)
+    let lh = PIE_LABEL_H
+    let pill_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: lh * 0.5
+        border_w: 1.0
+        border: .Some(COL_LINE)
+        shadow_blur: 8.0
+        shadow_dy: 2.0
+        shadow_alpha: 0.12
+        opacity: label_alpha
+    })
+    let lbl_st = v.style(text_style(font(PIE_LABEL_FONT, ui.FACE_SEMIBOLD), COL_INK))
+    place_screen_element(mut v, "pie_l_$i", area_w, area_h, cx, cy, lw, lh) { mut v =>
+        v.row("pill", ui.Box {
+            w: .Fixed(lw), h: .Fixed(lh), style: pill_st, align: .Center, justify: .Center
+        }) { mut v =>
+            if s.pie.mode == .Tap && label_alpha > 0.5 {
+                v.on_click(Msg.PieActivate(i))
+            }
+            v.text("t", item.label, lbl_st)
+        }
+    }
+}
+
+fn pie_overflow_list(
+    mut v: ui.View<Msg>, s: State, g: PieGeom, label_alpha: f32, area_w: f32, area_h: f32,
+) {
+    if !g.overflow || g.list_rows == 0u64 || label_alpha <= 0.005 { return }
+    let card_st = v.style(ui.Style {
+        bg: .Some(COL_SURFACE)
+        radius: 16.0
+        border_w: 1.0
+        border: .Some(COL_LINE)
+        shadow_blur: 20.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.16
+        pad: ui.Insets.all(PIE_LIST_PAD_Y)
+        opacity: label_alpha
+    })
+    let row_hover = v.style(ui.Style {
+        bg: .Some(rgba(0xFFFFFF, 0.0))
+        hover_bg: .Some(COL_MENU_HOVER)
+        pressed_bg: .Some(COL_MENU_PRESSED)
+        radius: 12.0
+    })
+    let badge_st = v.style(ui.Style { bg: .Some(COL_ACCENT_SOFT), radius: PIE_LIST_ICON * 0.5 })
+    let lbl_st = v.style(text_style(font(13.5, ui.FACE_SEMIBOLD), COL_INK))
+    let lcx = g.list_x + g.list_w * 0.5
+    let lcy = g.list_y + g.list_h * 0.5
+    place_screen_element(mut v, "pie_list", area_w, area_h, lcx, lcy, g.list_w, g.list_h) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(g.list_w), h: .Fixed(g.list_h), style: card_st, gap: 0.0 }) { mut v =>
+            for j in 0..g.list_rows {
+                let ix = 3u64 + j
+                if ix >= s.pie.items.len() { continue }
+                let item = s.pie.items[ix]
+                v.row("row_$j", ui.Box {
+                    w: .Fill, h: .Fixed(PIE_LIST_ROW_H), style: row_hover, align: .Center,
+                    gap: PIE_LIST_ICON_GAP,
+                    pad: ui.Insets { left: PIE_LIST_ROW_PAD_X, top: 0.0, right: PIE_LIST_ROW_PAD_X, bottom: 0.0 }
+                }) { mut v =>
+                    if s.pie.mode == .Tap && label_alpha > 0.5 {
+                        v.on_click(Msg.PieActivate(ix))
+                    }
+                    let label = item.label
+                    if label.len() > 0u64 { v.describe_label(label.clone()) }
+                    v.row("badge", ui.Box {
+                        w: .Fixed(PIE_LIST_ICON), h: .Fixed(PIE_LIST_ICON), style: badge_st,
+                        align: .Center, justify: .Center
+                    }) { mut v =>
+                        v.decorative()
+                        v.image("i", ui.Size { w: 17.0, h: 17.0 }, s.icon_image(item.icon, false))
+                    }
+                    v.text("l", item.label, lbl_st)
+                }
+            }
+        }
+    }
+}
+
+/// Generic animated pie overlay. Reads `s.pie.items`/`pie_layout`; pointer activation in tap
+/// mode is handled by item nodes and the full-screen dismiss backdrop, while hold mode keeps
+/// reading pointer direction through the captured trigger drag.
+fn pie_overlay(
+    mut v: ui.View<Msg>, s: State, area_w: f32, area_h: f32, open_raw: f32, label_alpha: f32,
+) {
+    if !s.pie.active || s.pie.items.len() == 0u64 { return }
+    let k = std.num.clamp<f32>(open_raw, 0.0, 1.0)
+    let g = pie_layout(s)
+    let n = s.pie.items.len()
+    let root_st = v.style(ui.Style {
+        bg: .Some(rgba(0x1D1F24, 0.16 * k))
+        overlay: true
+        blocks_input: true
+    })
+    v.stack("pie_root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        if s.pie.mode == .Tap {
+            v.on_click(Msg.PieDismiss)
+        }
+        pie_overflow_list(mut v, s, g, label_alpha, area_w, area_h)
+        for i in 0..g.pie_count {
+            let a = pie_slot_angle(i, n)
+            let bcx = g.center_x + std.f32.cos(a) * g.radius * k
+            let bcy = g.center_y + std.f32.sin(a) * g.radius * k
+            pie_bubble_node(mut v, s, i, bcx, bcy, k, area_w, area_h)
+            let item = s.pie.items[i]
+            if item.label.len() > 0u64 && label_alpha > 0.005 {
+                let lw = pie_label_width(item.label)
+                let lx = bcx + (PIE_ITEM_RADIUS + PIE_LABEL_GAP) * k + lw * 0.5
+                pie_label_node(mut v, s, i, lx, bcy, label_alpha, area_w, area_h)
+            }
+        }
+    }
+}
+
+/// Selection context-menu trigger: three dots near the selection. A press starts the hold
+/// timer; a short tap opens tap mode on release, while holding opens hold mode and drags
+/// choose a direction. The node stays mounted (and is only faded) while a pie is open so the
+/// active drag capture survives the hold-mode opening.
+fn pie_selection_trigger(mut v: ui.View<Msg>, s: State, area_w: f32, area_h: f32) {
+    if s.screen != Screen.Editor || selection_count(s) == 0u64 { return }
+    if s.input.gesture != Gesture.Idle { return }
+    if s.text.active || s.search.open || s.pages_open || s.overlay != Overlay.Closed { return }
+    let g = editor_page_geom(s, area_w, area_h)
+    let (tx, ty) = pie_trigger_pos(s, g, area_w, area_h)
+    let pressed = s.pie.trigger_down && !s.pie.active
+    let hidden = if s.pie.active { 0.0 } else { 1.0 }
+    let hit_st = v.style(ui.Style { bg: .Some(rgba(0xFFFFFF, 0.0)), radius: PIE_TRIGGER_HIT * 0.5 })
+    let circle_st = v.style(ui.Style {
+        bg: .Some(if pressed { COL_ACCENT } else { COL_SURFACE })
+        hover_bg: .Some(if pressed { COL_ACCENT_PRESSED } else { COL_HOVER })
+        pressed_bg: .Some(COL_ACCENT_PRESSED)
+        radius: PIE_TRIGGER_SIZE * 0.5
+        border_w: 1.4
+        border: .Some(if pressed { COL_ACCENT_DEEP } else { COL_ACCENT })
+        shadow_blur: 10.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.18
+        opacity: hidden
+    })
+    place_screen_element(mut v, "sel_pie_trigger", area_w, area_h, tx, ty, PIE_TRIGGER_HIT, PIE_TRIGGER_HIT) { mut v =>
+        v.stack("hit", ui.Box {
+            w: .Fixed(PIE_TRIGGER_HIT), h: .Fixed(PIE_TRIGGER_HIT), style: hit_st,
+            align: .Center, justify: .Center
+        }) { mut v =>
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind {
+                    .Start => .Some(Msg.PieTriggerDown { menu: PieMenu.Selection, x: ev.x, y: ev.y })
+                    .Move => .Some(Msg.PieTriggerMove { x: ev.x, y: ev.y })
+                    .End => .Some(Msg.PieTriggerUp { x: ev.x, y: ev.y })
+                    .Cancel => .Some(Msg.PieTriggerCancel)
+                }
+            })
+            v.describe_label("Selection actions")
+            v.stack("disc", ui.Box {
+                w: .Fixed(PIE_TRIGGER_SIZE), h: .Fixed(PIE_TRIGGER_SIZE), style: circle_st,
+                align: .Center, justify: .Center
+            }) { mut v =>
+                v.decorative()
+                v.image("i", ui.Size { w: 18.0, h: 18.0 }, s.icon_image(ICON_MORE, pressed))
+            }
+        }
+    }
+}

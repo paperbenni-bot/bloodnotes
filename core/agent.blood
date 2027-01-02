@@ -179,6 +179,35 @@ fn run_cmd(mut s: State, cmd: str) {
         agent_select_lasso(mut s, parse_f32_list(cmd[13u64..cmd.len]).view_of())
     } else if cmd == "delete-selection" {
         fire(mut s, Msg.DeleteSelection)
+    } else if cmd == "selection-copy" {
+        let _ = selection_copy(mut s)
+    } else if cmd == "selection-duplicate" {
+        let _ = selection_duplicate(mut s)
+    } else if cmd == "selection-cut" {
+        let _ = selection_cut(mut s)
+    } else if cmd == "pie" || cmd == "pie-tap" || cmd.starts_with("pie-hold") {
+        if selection_count(s) > 0u64 && s.input.gesture == Gesture.Idle {
+            let pg = editor_page_geom(s, s.view.width, s.view.height)
+            let (tx, ty) = pie_trigger_pos(s, pg, s.view.width, s.view.height)
+            fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: tx, y: ty })
+            if cmd == "pie" || cmd == "pie-tap" {
+                fire(mut s, Msg.PieTriggerUp { x: tx, y: ty })
+            } else {
+                let seq = s.pie.trigger_seq
+                fire(mut s, Msg.PieHoldTick { seq })
+                let want = if cmd.starts_with("pie-hold ") {
+                    std.num.parse_u64(std.text.trim(cmd[9u64..cmd.len])) ?? 0u64
+                } else { PIE_NO_ITEM }
+                if want != PIE_NO_ITEM && want < s.pie.items.len() {
+                    let g = pie_layout(s)
+                    let a = pie_slot_angle(want, s.pie.items.len())
+                    fire(mut s, Msg.PieTriggerMove {
+                        x: g.center_x + std.f32.cos(a) * 72.0,
+                        y: g.center_y + std.f32.sin(a) * 72.0
+                    })
+                }
+            }
+        }
     } else if cmd.starts_with("selection-move ") {
         let vals = parse_f32_list(cmd[15u64..cmd.len])
         if vals.len() >= 2u64 { agent_selection_move(mut s, vals[0], vals[1], false) }

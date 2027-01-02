@@ -480,6 +480,10 @@ pub fn go_back(mut s: State) {
             return
         }
     } else if s.screen == Screen.Editor {
+        if s.pie.active || s.pie.trigger_down || s.pie.trigger_menu != .Closed {
+            pie_close(mut s)
+            return
+        }
         if s.overlay != Overlay.Closed {
             s.overlay = Overlay.Closed
             s.overlay_id = 0u64
@@ -697,6 +701,7 @@ pub fn pointer_scrolls(s: State) -> bool {
 
 /// Shared press handling for Msg.Press and Msg.PressAt.
 fn start_press(mut s: State, mode: Gesture, x: f32, y: f32, p: f32, t_ns: u64) -> bool {
+    if s.pie.active || s.pie.trigger_down { pie_close(mut s) }
     s.input.pressure = std.num.clamp<f32>(p, 0.0, 1.0)
     s.input.press_x = x
     s.input.press_y = y
@@ -916,6 +921,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .SetTool(tool) => {
             if tool <= TOOL_MAX && s.input.gesture == Gesture.Idle {
+                pie_close(mut s)
                 s.hold_tip = TIP_NONE
                 if s.text.active && tool != TOOL_TEXT { finish_text_edit(mut s, true) }
                 if tool != s.tool {
@@ -1489,6 +1495,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .OpenSearch => {
             if s.screen == Screen.Editor {
+                pie_close(mut s)
                 if s.search.open {
                     s.search.open = false
                     s.search_text = ""
@@ -1697,6 +1704,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .OpenPageManager => {
             if s.screen == Screen.Editor && s.page_slot() is .Some(_) {
+                pie_close(mut s)
                 if s.text.active { finish_text_edit(mut s, true) }
                 s.pages_open = true
                 s.overlay = Overlay.Closed
@@ -1779,6 +1787,27 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
             schedule_scroll_tick(mut s, area, mut cmds)
         }
+        .PieTriggerDown { menu, x, y } => {
+            pie_trigger_down(mut s, menu, x, y, mut cmds)
+        }
+        .PieTriggerMove { x, y } => {
+            pie_trigger_move(mut s, x, y)
+        }
+        .PieTriggerUp { x, y } => {
+            pie_trigger_up(mut s, x, y)
+        }
+        .PieTriggerCancel => {
+            pie_trigger_cancel(mut s)
+        }
+        .PieHoldTick { seq } => {
+            pie_hold_tick(mut s, seq)
+        }
+        .PieActivate(ix) => {
+            pie_activate(mut s, ix)
+        }
+        .PieDismiss => {
+            pie_close(mut s)
+        }
         .DeleteSelection => {
             if s.input.gesture == Gesture.Idle && selection_count(s) > 0u64 {
                 if s.page_slot() is .Some((ni, pi)) {
@@ -1811,6 +1840,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .OpenRenamePage(ix) => {
+            pie_close(mut s)
             if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
                 if !s.doc.notebooks[ni].pages[ix].loaded {
                     s.host.load_page_ix_plus1 = ix + 1u64
@@ -1822,6 +1852,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .OpenDeletePage(ix) => {
+            pie_close(mut s)
             if s.page_slot() is .Some((ni, _)) && ix < s.doc.notebooks[ni].pages.len() {
                 if s.doc.notebooks[ni].pages.len() > 1u64 {
                     s.overlay = Overlay.DeletePage

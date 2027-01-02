@@ -2761,3 +2761,236 @@ test "selection recolor and refill apply to strokes, shapes and text with undo" 
     fire(mut s, Msg.Undo)
     assert page_of(s).texts[0].color == 0x23262D
 }
+
+fn new_selection_editor() -> State {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 220.0, 150.0)
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 60.0, y: 80.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.Move { x: 280.0, y: 220.0, p: 0.55, t_ns: 1_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 1_200_000u64 })
+    s
+}
+
+fn pie_test_items(n: u64) -> Vec<PieItem> {
+    let items: Vec<PieItem> = []
+    for i in 0..n {
+        items.push(PieItem {
+            icon: ICON_COPY
+            label: if i % 2u64 == 0u64 { "Copy" } else { "Duplicate" }
+            action: .Noop
+        })
+    }
+    move items
+}
+
+test "pie layout fits up to eight items around the center, clamps near edges and overflows to a list" {
+    let items8 = pie_test_items(8u64)
+    let g = pie_layout_items(items8, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert !g.overflow && g.pie_count == 8u64 && g.radius > 0.0
+    // Every bubble fits in the safe screen bounds.
+    assert g.bounds_x0 >= 10.0 - 0.01 && g.bounds_y0 >= 10.0 - 0.01
+    assert g.bounds_x1 <= 401.0 + 0.01 && g.bounds_y1 <= 850.0 + 0.01
+    // Even spacing and no overlapping bubbles.
+    for i in 0..8u64 {
+        let ai = pie_slot_angle(i, 8u64)
+        let xi = g.center_x + std.f32.cos(ai) * g.radius
+        let yi = g.center_y + std.f32.sin(ai) * g.radius
+        for j in i + 1u64..8u64 {
+            let aj = pie_slot_angle(j, 8u64)
+            let xj = g.center_x + std.f32.cos(aj) * g.radius
+            let yj = g.center_y + std.f32.sin(aj) * g.radius
+            let dx = xi - xj
+            let dy = yi - yj
+            assert dx * dx + dy * dy >= (PIE_ITEM_SIZE * 0.999) * (PIE_ITEM_SIZE * 0.999)
+        }
+    }
+    // Pushing the anchor into the top-left and bottom-right corners shifts the whole menu inside.
+    let edge_tl = pie_layout_items(items8, 0.0, 0.0, 411.0, 860.0, 20.0, 30.0, 15.0, 40.0)
+    assert edge_tl.bounds_x0 >= 20.0 + 10.0 - 0.01 && edge_tl.bounds_y0 >= 30.0 + 10.0 - 0.01
+    let edge_br = pie_layout_items(items8, 411.0, 860.0, 411.0, 860.0, 20.0, 30.0, 15.0, 40.0)
+    assert edge_br.bounds_x1 <= 411.0 - 15.0 - 10.0 + 0.01
+    assert edge_br.bounds_y1 <= 860.0 - 40.0 - 10.0 + 0.01
+    assert edge_br.bounds_x0 >= 20.0 + 10.0 - 0.01 && edge_br.bounds_y0 >= 30.0 + 10.0 - 0.01
+    // Menus with more than 8 items keep 3 upper bubbles (top, up-right, up-left) plus a list.
+    let items11 = pie_test_items(11u64)
+    let og = pie_layout_items(items11, 205.5, 430.0, 411.0, 860.0, 0.0, 0.0, 0.0, 0.0)
+    assert og.overflow && og.pie_count == 3u64 && og.list_rows == 8u64 && og.list_h > 0.0
+    assert std.f32.abs(pie_slot_angle(0u64, 11u64) - (-1.57079632679f32)) < 0.001
+    assert pie_slot_angle(1u64, 11u64) > pie_slot_angle(0u64, 11u64)
+    assert pie_slot_angle(2u64, 11u64) < pie_slot_angle(0u64, 11u64)
+    assert og.list_y > og.center_y
+    assert og.list_y > og.center_y + std.f32.sin(pie_slot_angle(1u64, 11u64)) * og.radius + PIE_ITEM_RADIUS
+    assert og.bounds_y1 >= og.list_y + og.list_h - 0.01
+    assert og.bounds_x0 >= 10.0 - 0.01 && og.bounds_x1 <= 401.0 + 0.01
+    // Hit testing finds bubbles, labels and overflow list rows.
+    let s = new_editor()
+    s.pie.items = pie_test_items(11u64)
+    s.pie.active = true
+    s.pie.anchor_x = 205.5
+    s.pie.anchor_y = 430.0
+    let lg = pie_layout(s)
+    let a1 = pie_slot_angle(1u64, 11u64)
+    let b1x = lg.center_x + std.f32.cos(a1) * lg.radius
+    let b1y = lg.center_y + std.f32.sin(a1) * lg.radius
+    assert pie_item_hit(s, b1x, b1y) == 1u64
+    let l0 = pie_label_width(s.pie.items[0].label)
+    assert pie_item_hit(s, lg.center_x + PIE_ITEM_RADIUS + PIE_LABEL_GAP + l0 * 0.5, lg.center_y - lg.radius) == 0u64
+    let row_y = lg.list_y + PIE_LIST_PAD_Y + PIE_LIST_ROW_H * 2.5
+    assert pie_item_hit(s, lg.list_x + lg.list_w * 0.5, row_y) == 5u64
+    assert pie_item_hit(s, 1.0, 1.0) == PIE_NO_ITEM
+    // The initial selection menu exposes copy, duplicate and cut.
+    let sel_items = pie_menu_items(.Selection)
+    assert sel_items.len() == 3u64
+    assert sel_items[0].action == .CopySelection && sel_items[1].action == .DuplicateSelection && sel_items[2].action == .CutSelection
+    assert sel_items[0].label == "Copy" && sel_items[1].label == "Duplicate" && sel_items[2].label == "Cut"
+    assert sel_items[0].icon == ICON_COPY && sel_items[1].icon == ICON_DUPLICATE && sel_items[2].icon == ICON_CUT
+    // Trigger placement stays inside the stage near the selection.
+    let ts = new_selection_editor()
+    let pg = editor_page_geom(ts, ts.view.width, ts.view.height)
+    let (tx, ty) = pie_trigger_pos(ts, pg, ts.view.width, ts.view.height)
+    assert tx >= PIE_TRIGGER_HIT * 0.5 && tx <= ts.view.width - PIE_TRIGGER_HIT * 0.5
+    assert ty >= PIE_TRIGGER_HIT * 0.5 && ty <= ts.view.height - PIE_TRIGGER_HIT * 0.5
+}
+
+test "pie tap mode needs an explicit item click while hold mode triggers from drag direction" {
+    let s = new_selection_editor()
+    assert selection_count(s) == 1u64
+    assert s.clipboard.strokes.len() == 0u64
+    // Short press + release opens a persistent tap-mode menu; stale hold ticks are ignored.
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    assert s.pie.trigger_down && !s.pie.active
+    let seq_tap = s.pie.trigger_seq
+    fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Tap && s.pie.menu == .Selection
+    assert s.pie.items.len() == 3u64
+    fire(mut s, Msg.PieHoldTick { seq: seq_tap })
+    assert s.pie.active && s.pie.mode == .Tap
+    // Moving over an item and releasing (or releasing the trigger there) does not activate it.
+    let tg = pie_layout(s)
+    let a0 = pie_slot_angle(0u64, 3u64)
+    let ix = tg.center_x + std.f32.cos(a0) * tg.radius
+    let iy = tg.center_y + std.f32.sin(a0) * tg.radius
+    fire(mut s, Msg.PieTriggerMove { x: ix, y: iy })
+    fire(mut s, Msg.PieTriggerUp { x: ix, y: iy })
+    assert s.pie.active && s.pie.mode == .Tap && s.clipboard.strokes.len() == 0u64
+    assert pie_item_hit(s, ix, iy) == 0u64
+    assert pie_item_hit(s, ix, iy + tg.radius) == PIE_NO_ITEM
+    fire(mut s, Msg.PieActivate(0u64))
+    assert !s.pie.active && s.pie.mode == .Idle && s.pie.items.len() == 0u64
+    assert s.clipboard.strokes.len() == 1u64 && selection_count(s) == 1u64
+    // Hold: opening on the timer, highlighting the dragged direction and releasing triggers it.
+    let undo_before = s.history.undo.len()
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    let seq_hold = s.pie.trigger_seq
+    fire(mut s, Msg.PieHoldTick { seq: seq_hold })
+    assert s.pie.active && s.pie.mode == .Hold && s.pie.held == PIE_NO_ITEM
+    let hg = pie_layout(s)
+    let a1 = pie_slot_angle(1u64, 3u64)
+    let dx1 = std.f32.cos(a1)
+    let dy1 = std.f32.sin(a1)
+    fire(mut s, Msg.PieTriggerMove { x: hg.center_x + dx1 * 72.0, y: hg.center_y + dy1 * 72.0 })
+    assert s.pie.held == 1u64
+    fire(mut s, Msg.PieTriggerMove { x: 205.0, y: 430.0 })
+    assert s.pie.held == PIE_NO_ITEM
+    fire(mut s, Msg.PieTriggerMove { x: hg.center_x + dx1 * 72.0, y: hg.center_y + dy1 * 72.0 })
+    let before_dup = page_of(s)
+    fire(mut s, Msg.PieTriggerUp { x: hg.center_x + dx1 * 72.0, y: hg.center_y + dy1 * 72.0 })
+    assert !s.pie.active && !s.pie.trigger_down && s.pie.mode == .Idle
+    let after_dup = page_of(s)
+    assert after_dup.strokes.len() == before_dup.strokes.len() + 1u64
+    assert std.f32.abs(after_dup.strokes[1].points[0].x - (before_dup.strokes[0].points[0].x + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 1u64
+    assert s.history.undo.len() == undo_before + 1u64
+    // Cancel aborts a pending hold and invalidates its timer.
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    let seq_cancel = s.pie.trigger_seq
+    fire(mut s, Msg.PieTriggerCancel)
+    assert !s.pie.trigger_down && !s.pie.active
+    fire(mut s, Msg.PieHoldTick { seq: seq_cancel })
+    assert !s.pie.active && s.pie.mode == .Idle
+}
+
+test "selection copy, duplicate and cut work with strokes and text as single undo steps" {
+    let s = new_editor()
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    draw_line(mut s, 100.0, 120.0, 220.0, 150.0)
+    fire(mut s, Msg.SetTool(TOOL_TEXT))
+    fire(mut s, Msg.Press { mode: Gesture.Text, x: 80.0, y: 260.0, p: 0.55, t_ns: 1_000_000u64 })
+    fire(mut s, Msg.SetTextDraft("Clipboard me"))
+    fire(mut s, Msg.CommitText)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    fire(mut s, Msg.SetTool(TOOL_SELECT_RECT))
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 50.0, y: 80.0, p: 0.55, t_ns: 2_000_000u64 })
+    fire(mut s, Msg.Move { x: 360.0, y: 420.0, p: 0.55, t_ns: 2_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 2_200_000u64 })
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    let orig = page_of(s)
+    let orig_txt = orig.texts[0]
+    // Copy fills the in-memory clipboard without changing the page or undo history.
+    let undo0 = s.history.undo.len()
+    assert selection_copy(mut s)
+    assert s.clipboard.strokes.len() == 1u64 && s.clipboard.texts.len() == 1u64
+    assert s.clipboard.texts[0].text == "Clipboard me"
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    assert s.history.undo.len() == undo0
+    // Duplicate offsets both strokes and text, selects the copies and is one undoable edit.
+    assert selection_duplicate(mut s)
+    let dup = page_of(s)
+    assert dup.strokes.len() == 2u64 && dup.texts.len() == 2u64
+    assert std.f32.abs(dup.strokes[1].points[0].x - (orig.strokes[0].points[0].x + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert std.f32.abs(dup.strokes[1].points[0].y - (orig.strokes[0].points[0].y + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert std.f32.abs(dup.texts[1].x - (orig_txt.x + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert std.f32.abs(dup.texts[1].y - (orig_txt.y + SELECTION_DUPLICATE_OFFSET)) < 0.001
+    assert dup.texts[1].text == orig_txt.text && dup.texts[1].w == orig_txt.w
+    assert s.input.selection.len() == 1u64 && s.input.selection[0] == 1u64
+    assert s.input.text_selection.len() == 1u64 && s.input.text_selection[0] == 1u64
+    assert s.history.undo.len() == undo0 + 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    assert selection_count(s) == 0u64
+    fire(mut s, Msg.Redo)
+    assert page_of(s).strokes.len() == 2u64 && page_of(s).texts.len() == 2u64
+    // Reselect the original objects and cut them via the tap-mode pie menu.
+    fire(mut s, Msg.Undo)
+    fire(mut s, Msg.Press { mode: Gesture.Select, x: 50.0, y: 80.0, p: 0.55, t_ns: 3_000_000u64 })
+    fire(mut s, Msg.Move { x: 360.0, y: 420.0, p: 0.55, t_ns: 3_100_000u64 })
+    fire(mut s, Msg.ReleaseAt { t_ns: 3_200_000u64 })
+    assert s.input.selection.len() == 1u64 && s.input.text_selection.len() == 1u64
+    let undo_cut = s.history.undo.len()
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Tap
+    fire(mut s, Msg.PieActivate(2u64))
+    assert !s.pie.active && selection_count(s) == 0u64
+    assert page_of(s).strokes.len() == 0u64 && page_of(s).texts.len() == 0u64
+    assert s.clipboard.strokes.len() == 1u64 && s.clipboard.texts.len() == 1u64
+    assert s.clipboard.texts[0].text == "Clipboard me"
+    assert s.history.undo.len() == undo_cut + 1u64
+    fire(mut s, Msg.Undo)
+    assert page_of(s).strokes.len() == 1u64 && page_of(s).texts.len() == 1u64
+    assert page_of(s).texts[0].text == "Clipboard me"
+    assert selection_count(s) == 0u64
+}
+
+test "pie closes on back, tool changes and selection clear without losing the selection on escape" {
+    let s = new_selection_editor()
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
+    assert s.pie.active && s.pie.mode == .Tap
+    // Back dismisses the open pie first and keeps the selection on the editor.
+    fire(mut s, Msg.Back)
+    assert !s.pie.active && s.screen == Screen.Editor && selection_count(s) == 1u64
+    fire(mut s, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    fire(mut s, Msg.PieTriggerUp { x: 205.0, y: 430.0 })
+    assert s.pie.active
+    fire(mut s, Msg.SetTool(TOOL_PEN))
+    assert !s.pie.active && selection_count(s) == 0u64
+    // Clearing selection also closes and cancels a pending trigger.
+    let s2 = new_selection_editor()
+    fire(mut s2, Msg.PieTriggerDown { menu: .Selection, x: 205.0, y: 430.0 })
+    assert s2.pie.trigger_down
+    clear_selection(mut s2)
+    assert !s2.pie.trigger_down && !s2.pie.active && selection_count(s2) == 0u64
+}

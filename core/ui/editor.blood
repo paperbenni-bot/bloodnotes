@@ -1747,6 +1747,11 @@ fn search_panel_overlay(mut v: ui.View<Msg>, s: State) {
 }
 
 fn editor_screen(mut v: ui.View<Msg>, s: State) {
+    // Asked every frame, even while closed, so the first open animates from 0 instead of
+    // starting at its target. Labels fade in only after the bubbles have expanded enough room.
+    let pie_open = v.spring("pie_open", if s.pie.active { 1.0 } else { 0.0 }, motion.SETTLE)
+    let pie_label_target = if s.pie.active && pie_open >= PIE_LABEL_FADE_AT { 1.0 } else { 0.0 }
+    let pie_labels = v.spring("pie_labels", pie_label_target, motion.SWIFT)
     let vp = v.vp()
     let area_w = std.num.max<f32>(1.0, vp.w)
     let area_h = std.num.max<f32>(1.0, vp.h)
@@ -2213,5 +2218,7 @@ fn editor_screen(mut v: ui.View<Msg>, s: State) {
         if s.overlay == Overlay.ColorPicker && !s.chrome_hidden {
             color_picker_overlay(mut v, s)
         }
+        pie_selection_trigger(mut v, s, area_w, area_h)
+        pie_overlay(mut v, s, area_w, area_h, pie_open, pie_labels)
     }
 }

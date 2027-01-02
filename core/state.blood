@@ -93,6 +93,69 @@ pub enum SelectionHandle {
     ScaleLeft
 }
 
+/// Reusable pie/context menu identifier. New menus add a variant and an item catalog entry.
+@derive(Copy, Eq, Show)
+pub enum PieMenu {
+    Closed
+    Selection
+}
+
+/// How an open pie menu is being driven: hold-drag-release or persistent tap-to-click.
+@derive(Copy, Eq, Show)
+pub enum PieInputMode {
+    Idle
+    Hold
+    Tap
+}
+
+/// Action performed when a pie item is triggered.
+@derive(Copy, Eq, Show)
+pub enum PieAction {
+    Noop
+    CopySelection
+    DuplicateSelection
+    CutSelection
+}
+
+/// Sentinel for `PieState.held` when no directional item is highlighted.
+pub const PIE_NO_ITEM: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+/// One pie menu entry: circular icon bubble plus optional label to its right, or a normal
+/// context-menu row when the menu has more than 8 items.
+pub struct PieItem {
+    pub icon: u64 = 0u64
+    pub label: str = ""
+    pub action: PieAction = .Noop
+}
+
+/// Reusable pie menu runtime state (opening, hold/tap trigger tracking, highlight, items).
+pub struct PieState {
+    pub active: bool = false
+    pub mode: PieInputMode = .Idle
+    pub menu: PieMenu = .Closed
+    /// Trigger press location in stage points (anchor for the menu before edge shifting).
+    pub anchor_x: f32 = 0.0
+    pub anchor_y: f32 = 0.0
+    /// Latest pointer position in stage points while the trigger is held.
+    pub pointer_x: f32 = 0.0
+    pub pointer_y: f32 = 0.0
+    /// Highlighted pie item during hold mode, or PIE_NO_ITEM.
+    pub held: u64 = PIE_NO_ITEM
+    pub trigger_down: bool = false
+    pub trigger_menu: PieMenu = .Closed
+    pub trigger_x: f32 = 0.0
+    pub trigger_y: f32 = 0.0
+    /// Monotonic token checked by PieHoldTick so stale timers never open a menu.
+    pub trigger_seq: u64 = 0u64
+    pub items: Vec<PieItem> = []
+}
+
+/// Internal object clipboard for selection copy/cut (used by future paste too).
+pub struct SelectionClipboard {
+    pub strokes: Vec<Stroke> = []
+    pub texts: Vec<TextBox> = []
+}
+
 /// Host-reported pointer kind, mapped from Android `MotionEvent.TOOL_TYPE_*` at the boundary.
 @derive(Copy, Eq, Show)
 pub enum PointerKind {
@@ -242,6 +305,14 @@ pub enum Msg {
     ToggleSelAspect
     SetEraserPartial(bool)
     DeleteSelection
+    // --- reusable pie / context menus ---------------------------------------
+    PieTriggerDown { menu: PieMenu, x: f32, y: f32 }
+    PieTriggerMove { x: f32, y: f32 }
+    PieTriggerUp { x: f32, y: f32 }
+    PieTriggerCancel
+    PieHoldTick { seq: u64 }
+    PieActivate(u64)
+    PieDismiss
 }
 
 /// Full-page low-res PDF preview for a visible non-active page in continuous layout.
@@ -811,6 +882,8 @@ pub struct State {
     pub page_thumbs: PageThumbState = PageThumbState {}
     pub page_mgr: PageManagerState = PageManagerState {}
     pub text: TextEditState = TextEditState {}
+    pub pie: PieState = PieState {}
+    pub clipboard: SelectionClipboard = SelectionClipboard {}
     /// Host-measured wrapped text layouts (keyed by text/size/width/path_breaks).
     pub text_layouts: TextLayoutCache = TextLayoutCache {}
     /// Linux fallback textures for rotated text boxes (empty on Android).

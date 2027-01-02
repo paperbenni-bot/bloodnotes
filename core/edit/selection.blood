@@ -178,6 +178,7 @@ pub fn select_strokes_in_lasso(page: Page, path: [Pt]) -> Vec<u64> {
 }
 
 pub fn clear_selection(mut s: State) {
+    pie_close(mut s)
     s.input.selection.clear()
     s.input.text_selection.clear()
     s.input.select_path.clear()
@@ -351,6 +352,117 @@ pub fn apply_selection_fill(mut s: State, fill: u32) {
     note_ink_structural(mut s)
     s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
     mark_dirty(mut s)
+}
+
+/// Page-point offset applied to duplicated selection copies so they are visibly distinct.
+pub const SELECTION_DUPLICATE_OFFSET: f32 = 16.0;
+
+/// Copies the selected strokes and text boxes into the in-memory object clipboard.
+pub fn selection_copy(mut s: State) -> bool {
+    if selection_count(s) == 0u64 { return false }
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    let page = s.doc.notebooks[ni].pages[pi]
+    let strokes: Vec<Stroke> = []
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx < page.strokes.len() { strokes.push(page.strokes[idx].clone()) }
+    }
+    let texts: Vec<TextBox> = []
+    for k in 0..s.input.text_selection.len() {
+        let idx = s.input.text_selection[k]
+        if idx < page.texts.len() { texts.push(page.texts[idx].clone()) }
+    }
+    if strokes.len() == 0u64 && texts.len() == 0u64 { return false }
+    s.clipboard.strokes = move strokes
+    s.clipboard.texts = move texts
+    s.content_rev += 1u64
+    true
+}
+
+/// Duplicates the current selection offset by `SELECTION_DUPLICATE_OFFSET` as one undo step and
+/// selects the new copies.
+pub fn selection_duplicate(mut s: State) -> bool {
+    if selection_count(s) == 0u64 || s.input.gesture != Gesture.Idle { return false }
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    let page = s.doc.notebooks[ni].pages[pi].clone()
+    let new_strokes: Vec<Stroke> = []
+    for k in 0..s.input.selection.len() {
+        let idx = s.input.selection[k]
+        if idx >= page.strokes.len() { continue }
+        let st = page.strokes[idx].clone()
+        for j in 0..st.points.len() {
+            st.points[j].x += SELECTION_DUPLICATE_OFFSET
+            st.points[j].y += SELECTION_DUPLICATE_OFFSET
+        }
+        new_strokes.push(move st)
+    }
+    let new_texts: Vec<TextBox> = []
+    for k in 0..s.input.text_selection.len() {
+        let idx = s.input.text_selection[k]
+        if idx >= page.texts.len() { continue }
+        let tb = page.texts[idx].clone()
+        new_texts.push(TextBox {
+            x: tb.x + SELECTION_DUPLICATE_OFFSET
+            y: tb.y + SELECTION_DUPLICATE_OFFSET
+            w: tb.w
+            text: tb.text.clone()
+            size: tb.size
+            color: tb.color
+            rot: tb.rot
+        })
+    }
+    if new_strokes.len() == 0u64 && new_texts.len() == 0u64 { return false }
+    snapshot_page(mut s)
+    let base_s = s.doc.notebooks[ni].pages[pi].strokes.len()
+    let base_t = s.doc.notebooks[ni].pages[pi].texts.len()
+    for k in 0..new_strokes.len() {
+        s.doc.notebooks[ni].pages[pi].strokes.push(new_strokes[k].clone())
+    }
+    for k in 0..new_texts.len() {
+        s.doc.notebooks[ni].pages[pi].texts.push(new_texts[k].clone())
+    }
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    commit_pending(mut s)
+    clear_selection(mut s)
+    for k in 0..new_strokes.len() { s.input.selection.push(base_s + k) }
+    for k in 0..new_texts.len() { s.input.text_selection.push(base_t + k) }
+    s.content_rev += 1u64
+    true
+}
+
+/// Cuts the current selection: copies it to the object clipboard, removes it from the page as
+/// one undo step, and clears the selection.
+pub fn selection_cut(mut s: State) -> bool {
+    if selection_count(s) == 0u64 || s.input.gesture != Gesture.Idle { return false }
+    let .Some((ni, pi)) = s.page_slot() else { return false }
+    if !selection_copy(mut s) { return false }
+    let page = s.doc.notebooks[ni].pages[pi].clone()
+    snapshot_page(mut s)
+    let kept: Vec<Stroke> = []
+    for i in 0..page.strokes.len() {
+        let sel = for k in 0..s.input.selection.len() {
+            if s.input.selection[k] == i { break true }
+        } else { false }
+        if !sel { kept.push(page.strokes[i].clone()) }
+    }
+    let kept_t: Vec<TextBox> = []
+    for i in 0..page.texts.len() {
+        let sel = for k in 0..s.input.text_selection.len() {
+            if s.input.text_selection[k] == i { break true }
+        } else { false }
+        if !sel { kept_t.push(page.texts[i].clone()) }
+    }
+    s.doc.notebooks[ni].pages[pi].strokes = move kept
+    s.doc.notebooks[ni].pages[pi].texts = move kept_t
+    s.doc.notebooks[ni].pages[pi].loaded = true
+    note_ink_structural(mut s)
+    s.doc.notebooks[ni].pages[pi].rev = s.ink.rev
+    commit_pending(mut s)
+    clear_selection(mut s)
+    s.content_rev += 1u64
+    true
 }
 
 /// Selection-tool palette tap: applies a color to the selection, or opens the picker when the
